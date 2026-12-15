@@ -111,8 +111,7 @@ int mpeg2_test(struct channel *c, const char *dir, const char *sample, const cha
     if (split) {
         if (mpeg1 || peer)
             CHECK(-ENOTSUP, "Kepler MPEG-2 readback only");
-        rc = kepler_video_open(&k, c, va, SURFACE_COUNT,
-                                    TEST_WIDTH, TEST_HEIGHT, TEST_UV_OFFSET);
+        rc = kepler_video_open(&k, c, va, SURFACE_COUNT);
         if (rc) {
             result->step = k.step;
             goto done;

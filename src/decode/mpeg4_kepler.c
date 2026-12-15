@@ -45,7 +45,7 @@ int mpeg4_kepler_submit(struct kepler_video *k, struct channel *bsp, unsigned in
         return -EINVAL;
     if (bytes + STREAM_PADDING > K_STREAM_BYTES)
         return -EOVERFLOW;
-    if (((dest | forward | backward) >> 40) || ((k->va + K_WORKSPACE) >> 40))
+    if ((dest | forward | backward) >> 40)
         return -EOVERFLOW;
 
     unsigned width = (p->FrameWidth + 15) & ~15u;

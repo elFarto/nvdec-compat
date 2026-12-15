@@ -43,7 +43,7 @@ int vc1_kepler_submit(struct kepler_video *k, struct channel *bsp, unsigned inde
         return -EINVAL;
     if (bytes + STREAM_PADDING > K_STREAM_BYTES)
         return -EOVERFLOW;
-    if (((dest | ref) >> 40) || ((k->va + K_WORKSPACE) >> 40))
+    if ((dest | ref) >> 40)
         return -EOVERFLOW;
 
     unsigned width = (p->FrameWidth + 15) & ~15u;

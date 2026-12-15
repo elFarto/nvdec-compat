@@ -7,7 +7,6 @@
 #include <string.h>
 #include <inttypes.h>
 #include <stdio.h>
-#include <stdlib.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <EGL/egl.h>
@@ -92,27 +91,14 @@ EGLDisplay dmabuf_open_egl(int drm)
     PFNEGLGETPLATFORMDISPLAYEXTPROC get_display = (void *)eglGetProcAddress("eglGetPlatformDisplayEXT");
     EGLDeviceEXT devices[NV_MAX_DEVICES];
     EGLint count;
-    struct stat target, card = {0};
+    struct stat target;
     if (!query_devices || !query_string || !get_display || fstat(drm, &target) ||
         !query_devices(NV_MAX_DEVICES, devices, &count))
         return EGL_NO_DISPLAY;
-    /* R470 advertises EGL_DRM_DEVICE_FILE_EXT but not the render-node string. */
-    drmDevicePtr device = NULL;
-    if (!drmGetDevice2(drm, 0, &device)) {
-        if ((device->available_nodes & (1u << DRM_NODE_PRIMARY)) &&
-            stat(device->nodes[DRM_NODE_PRIMARY], &card))
-            memset(&card, 0, sizeof card);
-        drmFreeDevice(&device);
-    }
     for (EGLint i = 0; i < count; ++i) {
-        const char *render_node = query_string(devices[i], EGL_DRM_RENDER_NODE_FILE_EXT);
-        const char *card_node = query_string(devices[i], EGL_DRM_DEVICE_FILE_EXT);
+        const char *node = query_string(devices[i], EGL_DRM_RENDER_NODE_FILE_EXT);
         struct stat candidate;
-        bool match = render_node && !stat(render_node, &candidate) &&
-                     candidate.st_rdev == target.st_rdev;
-        if (!match && card.st_rdev && card_node && !stat(card_node, &candidate))
-            match = candidate.st_rdev == card.st_rdev;
-        if (match) {
+        if (node && !stat(node, &candidate) && candidate.st_rdev == target.st_rdev) {
             EGLDisplay display = get_display(EGL_PLATFORM_DEVICE_EXT, devices[i], NULL);
             if (display != EGL_NO_DISPLAY && eglInitialize(display, NULL, NULL))
                 return display;
@@ -142,24 +128,15 @@ int dmabuf_export_kms(const struct rm_device *rm, int drm, NvHandle handle,
                     NV0000_CTRL_CMD_OS_UNIX_EXPORT_OBJECT_TO_FD, &export, sizeof export);
     if (rc)
         return rc;
-    /* R470 validates the import payload at 0x20 bytes; newer drivers use the
-     * exact current struct size. Zero the trailing compatibility bytes. */
-    const char *h = getenv("KEP_H");
-    struct {
-        struct NvKmsKapiPrivImportMemoryParams params;
-        uint8_t padding[0x20 - sizeof(struct NvKmsKapiPrivImportMemoryParams)];
-    } layout = {
-        .params = {
-            .memFd = *rm_fd,
-            .surfaceParams = {
-                .layout = block_linear ? NvKmsSurfaceMemoryLayoutBlockLinear : NvKmsSurfaceMemoryLayoutPitch,
-                .blockLinear = { .log2GobsPerBlock.y = h ? atoi(h) : 1, .pitchInBlocks = pitch / 64 },
-            },
+    struct NvKmsKapiPrivImportMemoryParams layout = {
+        .memFd = *rm_fd,
+        .surfaceParams = {
+            .layout = block_linear ? NvKmsSurfaceMemoryLayoutBlockLinear : NvKmsSurfaceMemoryLayoutPitch,
+            .blockLinear = { .log2GobsPerBlock.y = 1, .pitchInBlocks = pitch / 64 },
         },
     };
     struct drm_nvidia_gem_import_nvkms_memory_params gem = {
-        .mem_size = size, .nvkms_params_ptr = (uintptr_t)&layout,
-        .nvkms_params_size = rm->branch == 470 ? 0x20 : sizeof layout.params,
+        .mem_size = size, .nvkms_params_ptr = (uintptr_t)&layout, .nvkms_params_size = sizeof layout,
     };
     if (drmIoctl(drm, DRM_IOCTL_NVIDIA_GEM_IMPORT_NVKMS_MEMORY, &gem))
         return -errno;
@@ -172,41 +149,15 @@ int dmabuf_export_kms(const struct rm_device *rm, int drm, NvHandle handle,
     return rc;
 }
 
-struct drm_nvidia_get_dev_info_params_470 {
-    uint32_t gpu_id;
-    uint32_t primary_index;
-    uint32_t generic_page_kind;
-    uint32_t page_kind_generation;
-    uint32_t sector_layout;
-};
-
-static int get_dev_info(const struct rm_device *rm, int drm,
-                        struct drm_nvidia_get_dev_info_params *info)
-{
-    if (rm->branch > 470)
-        return drmIoctl(drm, DRM_IOCTL_NVIDIA_GET_DEV_INFO, info) ? -errno : 0;
-    /* R470 lacks mig_device and supports_alloc; the ioctl payload is 20 bytes. */
-    struct drm_nvidia_get_dev_info_params_470 legacy = {0};
-    if (drmIoctl(drm, DRM_IOWR(DRM_COMMAND_BASE + DRM_NVIDIA_GET_DEV_INFO, legacy),
-                 &legacy))
-        return -errno;
-    info->gpu_id = legacy.gpu_id;
-    info->primary_index = legacy.primary_index;
-    info->generic_page_kind = legacy.generic_page_kind;
-    info->page_kind_generation = legacy.page_kind_generation;
-    info->sector_layout = legacy.sector_layout;
-    info->supports_alloc = 1;
-    return 0;
-}
-
 static int open_device(const struct rm_device *rm, uint64_t *modifier, bool preflight)
 {
     int drm = open_render_node(&rm->card.pci_info, preflight);
     if (drm < 0)
         return drm;
     struct drm_nvidia_get_dev_info_params info = {0};
-    int rc = get_dev_info(rm, drm, &info);
-    if (rc) {
+    int rc = 0;
+    if (drmIoctl(drm, DRM_IOCTL_NVIDIA_GET_DEV_INFO, &info)) {
+        rc = -errno;
         if (preflight)
             printf("  DRM NVIDIA_GET_DEV_INFO failed (%s)\n", strerror(-rc));
     } else if (info.gpu_id != rm->card.gpu_id) {
@@ -221,14 +172,8 @@ static int open_device(const struct rm_device *rm, uint64_t *modifier, bool pref
         close(drm);
         return rc;
     }
-    const char *h = getenv("KEP_H");
-    const char *s = getenv("KEP_S");
-    *modifier = DRM_FORMAT_MOD_NVIDIA_BLOCK_LINEAR_2D(0, s ? atoi(s) : info.sector_layout,
-        info.page_kind_generation, info.generic_page_kind, h ? atoi(h) : 1);
-    const char *m = getenv("KEP_MOD");
-    if (m)
-        *modifier = !strcmp(m, "tegra") ? DRM_FORMAT_MOD_NVIDIA_TEGRA_TILED
-                                         : strtoull(m, NULL, 0);
+    *modifier = DRM_FORMAT_MOD_NVIDIA_BLOCK_LINEAR_2D(0, info.sector_layout,
+        info.page_kind_generation, info.generic_page_kind, 1);
     return drm;
 }
 

@@ -12,29 +12,21 @@ enum {
     K_COMM = 0x30000, K_TEMP = 0x50000, K_MBHIST = 0x250000,
     K_MBHIST_BYTES = 0x1100, K_BUCKET = K_MBHIST + K_MBHIST_BYTES,
     K_RING = 0x270000, K_STREAM = 0x370000, K_STREAM_BYTES = 0x400000,
-    K_WORKSPACE = K_STREAM + K_STREAM_BYTES, K_SURFACE_STRIDE = 0x60000,
-    K_MAX_SURFACES = 4, K_SURFACE_HANDLE_BASE = 0x71,
+    K_SURFACES = K_STREAM + K_STREAM_BYTES, K_SURFACE_STRIDE = 0x60000,
 };
-
-struct dmabuf_display;
 
 struct kepler_video {
     const char *step;
     struct channel vp;
     rm_mapping memory;
     uint64_t va;
-    struct dmabuf_display *display;
-    rm_mapping surfaces[K_MAX_SURFACES];
-    NvHandle surface_handle[K_MAX_SURFACES];
-    unsigned surface_count, width, height, uv_offset;
 };
 
-int kepler_video_open(struct kepler_video *k, struct channel *bsp, uint64_t *surfaces,
-                      unsigned count, unsigned width, unsigned height, unsigned uv_offset);
+int kepler_video_open(struct kepler_video *k, struct channel *bsp, uint64_t *surfaces, unsigned count);
 void kepler_video_close(struct kepler_video *k);
-int kepler_video_compare(struct kepler_video *k, unsigned slot, FILE *expected,
+int kepler_video_compare(const struct kepler_video *k, unsigned slot, FILE *expected,
                          struct decode_result *result);
-int kepler_video_compare_format(struct kepler_video *k, unsigned slot,
+int kepler_video_compare_format(const struct kepler_video *k, unsigned slot,
                                 unsigned width, unsigned height, unsigned uv_offset,
                                 FILE *expected, struct decode_result *result);
 void kepler_stream_params(struct kepler_video *k, unsigned bytes, unsigned eos);
