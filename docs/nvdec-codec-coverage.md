@@ -76,7 +76,7 @@ The native EGL suite compares rendered RGB against dav1d. On RTX 5070 all 191 di
 
 ## MPEG-4 Part 2
 
-The direct suite uses two moving 640×360 elementary streams and imports the original NV12 VRAM into EGL. GP106 on 580.196.11 and GB205 on 615.78.08 each matched VDPAU in display order with zero differing RGB pixels across all 12 Simple and 16 Advanced Simple frames, including ten B-VOPs. [MPEG-4 Part 2 implementation and verification](mpeg4-nvdec.md)
+The direct suite uses two moving 640×360 elementary streams and imports the original NV12 VRAM into EGL. GP106 on 580.196.11 and GB205 on 615.78.08 each matched VDPAU in display order with zero differing RGB pixels across all 12 Simple and 16 Advanced Simple frames, including ten B-VOPs. [MPEG-4 Part 2 implementation and verification](mpeg4-nvdec.md) The GK104 R470 split-engine path implements the compact MSVLD/MSPDEC descriptors from the [GTX 760 trace](nvdec-compat.md#gtx-760-trace-on-r470) and compares NV12 readback; a GTX 760 run remains open.
 
 | Feature to cover | Support and fixture notes |
 | --- | --- |
@@ -91,7 +91,7 @@ The direct suite uses two moving 640×360 elementary streams and imports the ori
 
 ## VC-1
 
-GP106 on 580.196.11 and GB205 on 615.78.08 matched VDPAU on all 12 progressive Advanced Profile pictures from FFmpeg FATE through native NV12 EGL sampling. Each run displayed one I, six coded P and five skipped pictures using two shared VRAM surfaces. [VC-1 implementation and verification](vc1-nvdec.md)
+GP106 on 580.196.11 and GB205 on 615.78.08 matched VDPAU on all 12 progressive Advanced Profile pictures from FFmpeg FATE through native NV12 EGL sampling. Each run displayed one I, six coded P and five skipped pictures using two shared VRAM surfaces. [VC-1 implementation and verification](vc1-nvdec.md) The GK104 R470 split-engine path implements the compact MSVLD/MSPDEC descriptors from the [GTX 760 trace](nvdec-compat.md#gtx-760-trace-on-r470) and compares NV12 readback; a GTX 760 run remains open.
 
 | Feature to cover | Support and fixture notes |
 | --- | --- |

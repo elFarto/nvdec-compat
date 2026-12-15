@@ -265,7 +265,8 @@ int h264_test(struct channel *channel, const char *dir, const char *sample, cons
     }
 
     if (channel->profile->reconstruction_class) {
-        rc = kepler_video_open(&run.kepler, channel, run.surface_va, SURFACES);
+        rc = kepler_video_open(&run.kepler, channel, run.surface_va, SURFACES,
+                                 TEST_WIDTH, TEST_HEIGHT, TEST_UV_OFFSET);
         if (rc) {
             result->step = run.kepler.step;
             goto done;

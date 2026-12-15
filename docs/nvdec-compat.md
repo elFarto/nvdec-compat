@@ -260,10 +260,13 @@ The tracer checks for delayed submissions after `cuvidMapVideoFrame64`
 (`callback=map`). For a split-engine capture to pass, `capture.txt` must
 show pushbuffers from all three engines and readable setups from both
 MSVLD and MSPDEC. The [GK104 direct decoder](rm-portability.md#mpeg-2-on-kepler)
-runs the two MPEG-2 fixtures and [H.264 I/P](h264-nvdec.md#kepler-on-r470) on R470. It checks NV12 by reading the surfaces
-in display order. It does not need DRM preflight or an EGL display. A run
-with all three fixtures passing reports `PARTIAL` because the other 23 decoder
-tests are outside the profile.
+runs the two MPEG-2 fixtures, [H.264 I/P](h264-nvdec.md#kepler-on-r470),
+[MPEG-4 Part 2](mpeg4-nvdec.md#kepler-on-r470) and
+[VC-1](vc1-nvdec.md#kepler-on-r470) on R470. It checks NV12 by reading the
+surfaces in display order. It does not need DRM preflight or an EGL display.
+The MPEG-4 Part 2 and VC-1 paths are implemented from the trace but have not
+yet been run on a GTX 760. A run with the first three fixtures passing reports
+`PARTIAL` because the other 23 decoder tests are outside the profile.
 
 
 ## What the suite exercises

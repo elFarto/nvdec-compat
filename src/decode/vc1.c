@@ -1,6 +1,7 @@
 #include "codec.h"
 #include "dmabuf.h"
 #include "dmabuf_display.h"
+#include "kepler_video.h"
 #include <classes/video/nvdec_drv.h>
 
 #define GST_USE_UNSTABLE_API
@@ -25,6 +26,7 @@ struct vc1_run {
     struct channel *channel;
     struct decode_result *result;
     struct dmabuf_display *display;
+    struct kepler_video kepler;
     FILE *expected;
     rm_mapping scratch;
     uint64_t scratch_va, surface_va[SURFACES];
@@ -107,12 +109,13 @@ static int decode_picture(struct vc1_run *run, const uint8_t *data, size_t size,
         (!intra && (!run->have_reference || (!skipped && frame->ptype != GST_VC1_PICTURE_TYPE_P))))
         return -ENOTSUP;
     unsigned slot = run->have_reference ? run->last_slot ^ 1 : 0;
-    if (size > SCRATCH_BYTES - STREAM - STREAM_PADDING)
+    bool split = run->kepler.memory.ptr != NULL;
+    size_t limit = split ? K_STREAM_BYTES : SCRATCH_BYTES - STREAM;
+    if (size > limit - STREAM_PADDING)
         return -EOVERFLOW;
 
     uint8_t *scratch = run->scratch.ptr;
-    nvdec_vc1_pic_s *desc = (void *)(scratch + SETUP);
-    *desc = (nvdec_vc1_pic_s) {
+    nvdec_vc1_pic_s desc = {
         .explicitEOSPresentFlag = 1,
         .stream_len = size + STREAM_PADDING,
         .slice_count = 1,
@@ -146,23 +149,41 @@ static int decode_picture(struct vc1_run *run, const uint8_t *data, size_t size,
         .fastuvmc = entry->fastuvmc,
         .output_memory_layout = 0, /* Progressive NV12. */
     };
-    /* Firmware parses the picture syntax from the start-coded payload. */
-    *(uint32_t *)(scratch + SLICES) = 0;
-    memcpy(scratch + STREAM, data, size);
-    memset(scratch + STREAM + size, 0, STREAM_PADDING);
-    memset(scratch + STATUS, 0, sizeof(nvdec_status_s));
-    run->result->step = "submit/wait VC-1 picture";
-    int rc = submit_picture(run, slot, intra ? slot : run->last_slot);
-    if (rc)
-        return rc;
-    const nvdec_status_s *status = (const void *)(scratch + STATUS);
-    run->result->step = "check VC-1 firmware status";
-    if (status->mbs_in_error || status->error_status || status->slice_header_error_code ||
-        (!skipped && status->mbs_correctly_decoded != (WIDTH / 16) * (HEIGHT / 16)))
-        return -EIO;
+    if (split) {
+        /* The R470 trace binds both reference slots to the previous picture,
+         * including the latest reference rather than the destination. */
+        int rc = vc1_kepler_submit(&run->kepler, run->channel, ++run->submissions, &desc,
+                                   data, size, run->surface_va[slot],
+                                   run->surface_va[intra ? slot : run->last_slot]);
+        if (rc) {
+            run->result->step = run->kepler.step;
+            return rc;
+        }
+    } else {
+        *(nvdec_vc1_pic_s *)(scratch + SETUP) = desc;
+        /* Firmware parses the picture syntax from the start-coded payload. */
+        *(uint32_t *)(scratch + SLICES) = 0;
+        memcpy(scratch + STREAM, data, size);
+        memset(scratch + STREAM + size, 0, STREAM_PADDING);
+        memset(scratch + STATUS, 0, sizeof(nvdec_status_s));
+        run->result->step = "submit/wait VC-1 picture";
+        int rc = submit_picture(run, slot, intra ? slot : run->last_slot);
+        if (rc)
+            return rc;
+        const nvdec_status_s *status = (const void *)(scratch + STATUS);
+        run->result->step = "check VC-1 firmware status";
+        if (status->mbs_in_error || status->error_status || status->slice_header_error_code ||
+            (!skipped && status->mbs_correctly_decoded != (WIDTH / 16) * (HEIGHT / 16)))
+            return -EIO;
+    }
     run->have_reference = true;
     run->last_slot = slot;
     ++run->result->types[skipped ? 0 : intra ? 1 : 2];
+    if (split) {
+        run->result->step = "compare VC-1 NV12";
+        return kepler_video_compare_format(&run->kepler, slot, WIDTH, HEIGHT, UV_OFFSET,
+                                           run->expected, run->result);
+    }
     return dmabuf_display_compare(run->display, slot, H_SURFACE + slot, run->expected, run->result);
 }
 
@@ -256,18 +277,27 @@ int vc1_test(struct channel *channel, const char *dir, const char *sample, const
         rc = data ? -EIO : -ENOMEM;
         goto done;
     }
-    CHECK(channel_sysmem(channel, H_SCRATCH, SCRATCH_BYTES, &run.scratch), "allocate VC-1 scratch");
-    memset(run.scratch.ptr, 0, SCRATCH_BYTES);
-    CHECK(channel_map(channel, H_SCRATCH, SCRATCH_BYTES, DMA_4KB | DMA_COHERENT, &run.scratch_va),
-          "map VC-1 scratch");
-    for (unsigned i = 0; i < SURFACES; ++i) {
-        CHECK(dmabuf_alloc_vram(channel->rm, H_SURFACE + i, SURFACE_BYTES), "allocate VC-1 VRAM");
-        CHECK(channel_map(channel, H_SURFACE + i, SURFACE_BYTES, DMA_DEFER_TLB | DMA_4KB, &run.surface_va[i]),
-              "map VC-1 VRAM");
+    if (channel->profile->reconstruction_class) {
+        rc = kepler_video_open(&run.kepler, channel, run.surface_va, SURFACES,
+                                 WIDTH, HEIGHT, UV_OFFSET);
+        if (rc) {
+            result->step = run.kepler.step;
+            goto done;
+        }
+    } else {
+        CHECK(channel_sysmem(channel, H_SCRATCH, SCRATCH_BYTES, &run.scratch), "allocate VC-1 scratch");
+        memset(run.scratch.ptr, 0, SCRATCH_BYTES);
+        CHECK(channel_map(channel, H_SCRATCH, SCRATCH_BYTES, DMA_4KB | DMA_COHERENT, &run.scratch_va),
+              "map VC-1 scratch");
+        for (unsigned i = 0; i < SURFACES; ++i) {
+            CHECK(dmabuf_alloc_vram(channel->rm, H_SURFACE + i, SURFACE_BYTES), "allocate VC-1 VRAM");
+            CHECK(channel_map(channel, H_SURFACE + i, SURFACE_BYTES, DMA_DEFER_TLB | DMA_4KB, &run.surface_va[i]),
+                  "map VC-1 VRAM");
+        }
+        CHECK(channel_invalidate(channel), "invalidate VC-1 GPU TLB");
+        CHECK(dmabuf_display_open(&run.display, channel, WIDTH, HEIGHT, UV_OFFSET, 8, SURFACES, SURFACE_BYTES,
+                                  &result->display_native_modifier, true, false), "open VC-1 EGL renderer");
     }
-    CHECK(channel_invalidate(channel), "invalidate VC-1 GPU TLB");
-    CHECK(dmabuf_display_open(&run.display, channel, WIDTH, HEIGHT, UV_OFFSET, 8, SURFACES, SURFACE_BYTES,
-                              &result->display_native_modifier, true, false), "open VC-1 EGL renderer");
     rc = decode_stream(&run, data, size);
     if (rc)
         goto done;
@@ -277,6 +307,7 @@ int vc1_test(struct channel *channel, const char *dir, const char *sample, const
           ? -EIO : 0, "check VC-1 reference frame count");
 done:
     dmabuf_display_close(run.display);
+    kepler_video_close(&run.kepler);
     if (run.scratch.base)
         munmap(run.scratch.base, run.scratch.maplen);
     if (run.expected)

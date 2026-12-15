@@ -1,5 +1,6 @@
 #include "kepler_video.h"
 #include "mpeg2_ts.h"
+#include <stdlib.h>
 #include <string.h>
 
 enum {
@@ -39,7 +40,7 @@ int mpeg2_kepler_submit(struct kepler_video *k, struct channel *bsp, unsigned in
      * and no NVDEC tile-format flags. */
     nvdec_mpeg2_pic_s header = *p;
     header.FrameHeight = p->FrameHeightInMbs * 16;
-    header.tileFormat = 0;
+    header.tileFormat = getenv("KEP_TF") ? atoi(getenv("KEP_TF")) : 0;
     enum { HEADER_OFFSET = offsetof(nvdec_mpeg2_pic_s, FrameWidth) };
     _Static_assert(offsetof(nvdec_mpeg2_pic_s, f_code) == HEADER_OFFSET + 12, "MSVLD f_code");
     memcpy(mem + K_SETUP, (const uint8_t *)&header + HEADER_OFFSET, 16);
@@ -50,11 +51,17 @@ int mpeg2_kepler_submit(struct kepler_video *k, struct channel *bsp, unsigned in
         .y_bottom = p->luma_bot_offset, .uv_top = p->chroma_top_offset,
         .uv_bottom = p->chroma_bot_offset, .uv_frame = p->chroma_frame_offset,
         .bucket_size = 3 * p->PicWidthInMbs, .ring_size = RING_BYTES >> 8,
+        .layout = getenv("KEP_LAYOUT") ? atoi(getenv("KEP_LAYOUT")) : 0,
         .alternate_scan = p->alternate_scan, .structure = p->picture_structure,
         .intra = p->picture_coding_type == MPEG2_PICTURE_I, .type = p->picture_coding_type,
         .precision = p->intra_dc_precision, .q_scale = p->q_scale_type,
         .top_first = p->top_field_first,
     };
+    if (getenv("KEP_PROG")) {
+        vp.y_bottom = 0;
+        vp.uv_bottom = vp.uv_top;
+        vp.uv_frame = vp.uv_top;
+    }
     for (unsigned i = 0; i < 4; ++i)
         vp.f_code[i] = p->f_code[i];
     memcpy(vp.intra_matrix, p->quant_mat_8x8intra, 64);

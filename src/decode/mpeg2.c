@@ -111,7 +111,8 @@ int mpeg2_test(struct channel *c, const char *dir, const char *sample, const cha
     if (split) {
         if (mpeg1 || peer)
             CHECK(-ENOTSUP, "Kepler MPEG-2 readback only");
-        rc = kepler_video_open(&k, c, va, SURFACE_COUNT);
+        rc = kepler_video_open(&k, c, va, SURFACE_COUNT,
+                                    TEST_WIDTH, TEST_HEIGHT, TEST_UV_OFFSET);
         if (rc) {
             result->step = k.step;
             goto done;
@@ -157,6 +158,7 @@ int mpeg2_test(struct channel *c, const char *dir, const char *sample, const cha
                 result->step = k.step;
                 goto done;
             }
+
         } else {
             uint32_t *offsets = (uint32_t *)((char *)picture.ptr + SLICE_TABLE_OFFSET);
             int bytes = mpeg2_fill_slices(&parsed, offsets, (SETUP_BYTES - SLICE_TABLE_OFFSET) / 4,

@@ -70,7 +70,7 @@ struct rm_profile rm_select_profile(const struct gpu_info *gpu, unsigned branch)
         return (struct rm_profile){
             .fifo = KEPLER_CHANNEL_GPFIFO_A, .decoder = GK104_MSVLD,
             .engine = NV2080_ENGINE_TYPE_BSP, .reconstruction_class = GK104_MSPDEC,
-            .suite = RM_TEST_MPEG12 | RM_TEST_H264,
+            .suite = RM_TEST_MPEG12 | RM_TEST_H264 | RM_TEST_VC1 | RM_TEST_MPEG4,
         };
     /* R470 has only been exercised with the split GK104 path. */
     if (branch == 470)

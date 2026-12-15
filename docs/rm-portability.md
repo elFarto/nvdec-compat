@@ -99,7 +99,11 @@ uses the existing [TS parser](../src/decode/mpeg2_ts.c) and
 
 [H.264 on Kepler](h264-nvdec.md#kepler-on-r470) uses the same
 [channel pair, workspace and surface comparison](../src/decode/kepler_video.c)
-with codec-specific setup buffers and reference slots.
+with codec-specific setup buffers and reference slots. The
+[MPEG-4 Part 2](mpeg4-nvdec.md#kepler-on-r470) and
+[VC-1](vc1-nvdec.md#kepler-on-r470) paths use the same workspace and
+readback comparison; both mirror the compact split-engine descriptors from
+the GTX 760 trace and still need a hardware run.
 
 The VDPAU files were generated on an earlier test machine. FFmpeg CUDA
 hardware downloads on the GTX 760 matched both files byte for byte.

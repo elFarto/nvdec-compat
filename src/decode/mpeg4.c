@@ -1,6 +1,7 @@
 #include "codec.h"
 #include "dmabuf.h"
 #include "dmabuf_display.h"
+#include "kepler_video.h"
 #include <classes/video/nvdec_drv.h>
 
 #define GST_USE_UNSTABLE_API
@@ -26,6 +27,7 @@ struct mpeg4_run {
     struct channel *channel;
     struct decode_result *result;
     struct dmabuf_display *display;
+    struct kepler_video kepler;
     FILE *expected;
     rm_mapping scratch;
     uint64_t scratch_va, surface_va[SURFACES];
@@ -79,18 +81,26 @@ static int submit_picture(struct mpeg4_run *run, unsigned slot, unsigned forward
     return channel_submit_picture(run->channel, words, sizeof words / sizeof *words, fence);
 }
 
+static int compare_picture(struct mpeg4_run *run, unsigned slot, struct decode_result *result)
+{
+    if (run->kepler.memory.ptr)
+        return kepler_video_compare(&run->kepler, slot, run->expected, result);
+    return dmabuf_display_compare(run->display, slot, H_SURFACE + slot, run->expected, result);
+}
+
 static int decode_picture(struct mpeg4_run *run, const uint8_t *data, size_t size,
                           const GstMpeg4VideoObjectPlane *vop)
 {
     bool intra = vop->coding_type == GST_MPEG4_I_VOP;
     bool bidirectional = vop->coding_type == GST_MPEG4_B_VOP;
+    bool split = run->kepler.memory.ptr != NULL;
     if (!vop->coded || (!intra && !run->submitted) ||
         (!intra && !bidirectional && vop->coding_type != GST_MPEG4_P_VOP) ||
         (bidirectional && !run->have_older))
         return -ENOTSUP;
     if (vop->time_increment >= run->vol.vop_time_increment_resolution)
         return -EINVAL;
-    if (size > STREAM_BYTES - STREAM_PADDING)
+    if (size > (split ? K_STREAM_BYTES : STREAM_BYTES) - STREAM_PADDING)
         return -EOVERFLOW;
 
     int64_t base = bidirectional ? run->previous_base : run->time_base;
@@ -108,8 +118,7 @@ static int decode_picture(struct mpeg4_run *run, const uint8_t *data, size_t siz
     unsigned forward = bidirectional ? run->older : intra ? slot : run->latest;
     unsigned backward = bidirectional ? run->latest : slot;
     uint8_t *scratch = run->scratch.ptr;
-    nvdec_mpeg4_pic_s *desc = (void *)(scratch + SETUP);
-    *desc = (nvdec_mpeg4_pic_s) {
+    nvdec_mpeg4_pic_s desc = {
         .stream_len = size + STREAM_PADDING,
         .slice_count = 1,
         .scratch_pic_buffer_size = PIC_SCRATCH_BYTES,
@@ -132,35 +141,47 @@ static int decode_picture(struct mpeg4_run *run, const uint8_t *data, size_t siz
         .vop_fcode_backward = bidirectional ? vop->fcode_backward : 1,
         .curr_output_memory_layout = 0,
         /* VDPAU submits both reference picture types with ptype 0 on C2B0 and CFB0. */
-        .ptype = bidirectional ? GST_MPEG4_B_VOP : GST_MPEG4_I_VOP,
+        .ptype = split ? vop->coding_type :
+                 bidirectional ? GST_MPEG4_B_VOP : GST_MPEG4_I_VOP,
         .rnd = vop->rounding_type,
         .ref_memory_layout = {0, 0},
     };
-    memcpy(scratch + STREAM, data, size);
-    memset(scratch + STREAM + size, 0, STREAM_PADDING);
-    memset(scratch + STATUS, 0, sizeof(nvdec_status_s));
-    run->result->step = "submit/wait MPEG-4 picture";
-    int rc = submit_picture(run, slot, forward, backward);
-    if (rc)
-        return rc;
-    const nvdec_status_s *status = (const void *)(scratch + STATUS);
-    run->result->step = "check MPEG-4 firmware status";
-    /* CFB0 can report status 8 after a complete B-VOP matching VDPAU. */
-    bool status_ok = !status->error_status ||
-                     (bidirectional && status->error_status == B_VOP_END_STATUS);
-    if (!status_ok || status->mbs_in_error || status->slice_header_error_code ||
-        status->mbs_correctly_decoded != (TEST_WIDTH / 16) * ((TEST_HEIGHT + 15) / 16))
-        return -EIO;
+    int rc;
+    if (split) {
+        rc = mpeg4_kepler_submit(&run->kepler, run->channel, run->submitted + 1, &desc,
+                                 data, size, run->surface_va[slot], run->surface_va[forward],
+                                 run->surface_va[backward]);
+        if (rc) {
+            run->result->step = run->kepler.step;
+            return rc;
+        }
+    } else {
+        *(nvdec_mpeg4_pic_s *)(scratch + SETUP) = desc;
+        memcpy(scratch + STREAM, data, size);
+        memset(scratch + STREAM + size, 0, STREAM_PADDING);
+        memset(scratch + STATUS, 0, sizeof(nvdec_status_s));
+        run->result->step = "submit/wait MPEG-4 picture";
+        rc = submit_picture(run, slot, forward, backward);
+        if (rc)
+            return rc;
+        const nvdec_status_s *status = (const void *)(scratch + STATUS);
+        run->result->step = "check MPEG-4 firmware status";
+        /* CFB0 can report status 8 after a complete B-VOP matching VDPAU. */
+        bool status_ok = !status->error_status ||
+                         (bidirectional && status->error_status == B_VOP_END_STATUS);
+        if (!status_ok || status->mbs_in_error || status->slice_header_error_code ||
+            status->mbs_correctly_decoded != (TEST_WIDTH / 16) * ((TEST_HEIGHT + 15) / 16))
+            return -EIO;
+    }
     ++run->result->types[vop->coding_type + 1];
     if (bidirectional) {
         ++run->submitted;
-        return dmabuf_display_compare(run->display, slot, H_SURFACE + slot, run->expected, run->result);
+        return compare_picture(run, slot, run->result);
     }
 
     /* The latest reference stays pending until the next reference is decoded. */
     if (run->submitted) {
-        rc = dmabuf_display_compare(run->display, run->latest, H_SURFACE + run->latest,
-                                    run->expected, run->result);
+        rc = compare_picture(run, run->latest, run->result);
         if (rc)
             return rc;
         run->have_older = true;
@@ -253,29 +274,38 @@ int mpeg4_test(struct channel *channel, const char *dir, const char *sample, con
         rc = data ? -EIO : -ENOMEM;
         goto done;
     }
-    CHECK(channel_sysmem(channel, H_SCRATCH, SCRATCH_BYTES, &run.scratch), "allocate MPEG-4 scratch");
-    memset(run.scratch.ptr, 0, SCRATCH_BYTES);
-    CHECK(channel_map(channel, H_SCRATCH, SCRATCH_BYTES, DMA_4KB | DMA_COHERENT, &run.scratch_va),
-          "map MPEG-4 scratch");
-    for (unsigned i = 0; i < SURFACES; ++i) {
-        CHECK(dmabuf_alloc_vram(channel->rm, H_SURFACE + i, SURFACE_BYTES), "allocate MPEG-4 VRAM");
-        CHECK(channel_map(channel, H_SURFACE + i, SURFACE_BYTES, DMA_DEFER_TLB | DMA_4KB, &run.surface_va[i]),
-              "map MPEG-4 VRAM");
+    if (channel->profile->reconstruction_class) {
+        rc = kepler_video_open(&run.kepler, channel, run.surface_va, SURFACES,
+                                 TEST_WIDTH, TEST_HEIGHT, TEST_UV_OFFSET);
+        if (rc) {
+            result->step = run.kepler.step;
+            goto done;
+        }
+    } else {
+        CHECK(channel_sysmem(channel, H_SCRATCH, SCRATCH_BYTES, &run.scratch), "allocate MPEG-4 scratch");
+        memset(run.scratch.ptr, 0, SCRATCH_BYTES);
+        CHECK(channel_map(channel, H_SCRATCH, SCRATCH_BYTES, DMA_4KB | DMA_COHERENT, &run.scratch_va),
+              "map MPEG-4 scratch");
+        for (unsigned i = 0; i < SURFACES; ++i) {
+            CHECK(dmabuf_alloc_vram(channel->rm, H_SURFACE + i, SURFACE_BYTES), "allocate MPEG-4 VRAM");
+            CHECK(channel_map(channel, H_SURFACE + i, SURFACE_BYTES, DMA_DEFER_TLB | DMA_4KB, &run.surface_va[i]),
+                  "map MPEG-4 VRAM");
+        }
+        CHECK(channel_invalidate(channel), "invalidate MPEG-4 GPU TLB");
+        CHECK(dmabuf_display_open(&run.display, channel, TEST_WIDTH, TEST_HEIGHT, TEST_UV_OFFSET, 8, SURFACES, SURFACE_BYTES,
+                                  &result->display_native_modifier, true, false), "open MPEG-4 EGL renderer");
     }
-    CHECK(channel_invalidate(channel), "invalidate MPEG-4 GPU TLB");
-    CHECK(dmabuf_display_open(&run.display, channel, TEST_WIDTH, TEST_HEIGHT, TEST_UV_OFFSET, 8, SURFACES, SURFACE_BYTES,
-                              &result->display_native_modifier, true, false), "open MPEG-4 EGL renderer");
     rc = decode_stream(&run, data, size);
     if (rc)
         goto done;
     CHECK(!result->types[1] || !result->types[2] || expect_b != (result->types[3] != 0)
               ? -EINVAL : 0, "check MPEG-4 picture coverage");
-    CHECK(dmabuf_display_compare(run.display, run.latest, H_SURFACE + run.latest, run.expected, result),
-          "compare final MPEG-4 reference");
+    CHECK(compare_picture(&run, run.latest, result), "compare final MPEG-4 reference");
     CHECK(result->frames != run.submitted || fgetc(run.expected) != EOF || ferror(run.expected)
           ? -EIO : 0, "check MPEG-4 reference frame count");
 done:
     dmabuf_display_close(run.display);
+    kepler_video_close(&run.kepler);
     if (run.scratch.base)
         munmap(run.scratch.base, run.scratch.maplen);
     if (run.expected)

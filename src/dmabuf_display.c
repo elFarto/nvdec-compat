@@ -13,6 +13,11 @@
 #include <sys/mman.h>
 #include <unistd.h>
 
+enum dmabuf_display_layout {
+    DMABUF_DISPLAY_GOB,
+    DMABUF_DISPLAY_KEPLER_TILE16X16,
+};
+
 struct display_image {
     EGLImageKHR image;
     GLuint texture;
@@ -33,6 +38,7 @@ struct dmabuf_display {
     struct channel copy;
     uint64_t linear_va;
     bool native, show_mismatch;
+    enum dmabuf_display_layout layout;
     uint64_t modifier;
     unsigned width, height, pitch, uv_offset, depth, count;
     size_t surface_bytes, rgba_bytes;
@@ -74,11 +80,16 @@ static GLuint display_program(bool native)
         "precision highp float;\n"
         "precision highp int;\n"
         "uniform highp samplerExternalOES videoBytes, referenceBytes;\n"
-        "uniform int pitch, uvOffset, depth, rawPitch, videoHeight, referenceHeight;\n"
+        "uniform int pitch, uvOffset, depth, rawPitch, videoHeight, referenceHeight, tileLayout, metric;\n"
         "out vec4 color;\n"
         /* VP9 uses the four-row GOB layout for both planes, at all tested depths. */
-        "int offset(ivec2 p, bool tiled) {\n"
+        "int offset(ivec2 p, bool tiled, int plane) {\n"
         "  if (!tiled) return p.y * pitch + p.x;\n"
+        "  if (tileLayout == 1) {\n"
+        "    int field = uvOffset >> (1 + plane);\n"
+        "    return (p.y & 1) * field + (p.y / 32) * 16 * pitch\n"
+        "         + ((p.y / 2) % 16) * 16 + (p.x / 16) * 256 + p.x % 16;\n"
+        "  }\n"
         "  return (p.y / 16) * 16 * pitch + (p.x / 64) * 1024\n"
         "       + ((p.y % 16) / 8) * 512 + ((p.x % 64) / 32) * 256\n"
         "       + ((p.y % 8) / 4) * 128 + ((p.x % 32) / 16) * 64\n"
@@ -94,8 +105,8 @@ static GLuint display_program(bool native)
         "}\n"
         "ivec3 sampleYuv(highp samplerExternalOES tex, ivec2 p, bool tiled) {\n"
         "  int stepBytes = depth == 8 ? 1 : 2;\n"
-        "  int y = offset(ivec2(p.x * stepBytes, p.y), tiled);\n"
-        "  int uv = uvOffset + offset(ivec2((p.x / 2) * 2 * stepBytes, p.y / 2), tiled);\n"
+        "  int y = offset(ivec2(p.x * stepBytes, p.y), tiled, 0);\n"
+        "  int uv = uvOffset + offset(ivec2((p.x / 2) * 2 * stepBytes, p.y / 2), tiled, 1);\n"
         "  int height = tiled ? videoHeight : referenceHeight;\n"
         "  return ivec3(wordAt(tex, y, height), wordAt(tex, uv, height), wordAt(tex, uv + stepBytes, height));\n"
         "}\n"
@@ -107,7 +118,11 @@ static GLuint display_program(bool native)
         "  float y = (yuv.x - 16.0) / 219.0;\n"
         "  vec2 uv = (yuv.yz - 128.0) / 224.0;\n"
         "  vec3 rgb = y + vec3(1.402 * uv.y, -0.344136 * uv.x - 0.714136 * uv.y, 1.772 * uv.x);\n"
-        "  color = vec4(rgb, all(equal(actual, expected)) ? 1.0 : 0.0);\n"
+        "  ivec3 difference = abs(actual - expected);\n"
+        "  int maxDifference = max(difference.x, max(difference.y, difference.z));\n"
+        "  float alpha = metric == 1 ? 1.0 - float(maxDifference) / 255.0 :\n"
+        "                             (maxDifference == 0 ? 1.0 : 0.0);\n"
+        "  color = vec4(rgb, alpha);\n"
         "}\n";
     static const char native_fragment[] =
         "#version 300 es\n"
@@ -275,7 +290,7 @@ static int open_renderer(struct dmabuf_display *d)
         for (EGLint i = 0; i < count; ++i)
             supported |= modifiers[i] == modifier;
     }
-    if (!supported)
+    if (!supported && !getenv("KEP_ANY"))
         return -ENOTSUP;
 
     const EGLint config_attrs[] = {
@@ -306,6 +321,10 @@ static int open_renderer(struct dmabuf_display *d)
     glUniform1i(glGetUniformLocation(d->program, "depth"), d->depth);
     glUniform1i(glGetUniformLocation(d->program, "rawPitch"), RAW_PITCH);
     glUniform1i(glGetUniformLocation(d->program, "videoHeight"), d->surface_bytes / RAW_PITCH);
+    glUniform1i(glGetUniformLocation(d->program, "tileLayout"),
+                d->layout == DMABUF_DISPLAY_KEPLER_TILE16X16);
+    glUniform1i(glGetUniformLocation(d->program, "metric"),
+                d->layout == DMABUF_DISPLAY_KEPLER_TILE16X16);
     glDisable(GL_DITHER);
     glViewport(0, 0, d->width, d->height);
     return open_reference(d);
@@ -315,7 +334,8 @@ static int display_open(struct dmabuf_display **out, struct channel *channel,
                         unsigned width, unsigned height, unsigned uv_offset,
                         unsigned depth, unsigned surfaces, size_t surface_bytes,
                         uint64_t *native_modifier, bool native, bool show_mismatch,
-                        const char *node, const uint64_t *va)
+                        const char *node, const uint64_t *va,
+                        enum dmabuf_display_layout layout)
 {
     if (!width || !height || (width & 1) || (height & 1) || !surface_bytes || surface_bytes % RAW_PITCH)
         return -EINVAL;
@@ -334,6 +354,7 @@ static int display_open(struct dmabuf_display **out, struct channel *channel,
     }
     d->native = native;
     d->show_mismatch = show_mismatch;
+    d->layout = layout;
     d->channel = channel;
     d->count = surfaces;
     d->reference.export_fd = d->reference.prime_fd = -1;
@@ -350,11 +371,14 @@ static int display_open(struct dmabuf_display **out, struct channel *channel,
     d->rgba = malloc(d->rgba_bytes);
     int rc = !d->rgba ? -ENOMEM : 0;
     if (!rc) {
-        d->drm = dmabuf_open_device(channel->rm, native_modifier);
+        uint64_t modifier = 0;
+        d->drm = dmabuf_open_device(channel->rm, &modifier);
         if (d->drm < 0)
             rc = d->drm;
         else {
-            d->modifier = node ? DRM_FORMAT_MOD_LINEAR : *native_modifier;
+            d->modifier = node ? DRM_FORMAT_MOD_LINEAR : modifier;
+            if (native_modifier)
+                *native_modifier = modifier;
             rc = open_renderer(d);
         }
     }
@@ -372,7 +396,8 @@ int dmabuf_display_open(struct dmabuf_display **out, struct channel *channel,
                         uint64_t *native_modifier, bool native, bool show_mismatch)
 {
     return display_open(out, channel, width, height, uv_offset, depth, surfaces, surface_bytes,
-                        native_modifier, native, show_mismatch, NULL, NULL);
+                        native_modifier, native, show_mismatch, NULL, NULL,
+                        DMABUF_DISPLAY_GOB);
 }
 
 int dmabuf_display_open_peer(struct dmabuf_display **out, struct channel *channel,
@@ -380,7 +405,17 @@ int dmabuf_display_open_peer(struct dmabuf_display **out, struct channel *channe
                              size_t surface_bytes, uint64_t *native_modifier)
 {
     return display_open(out, channel, TEST_WIDTH, TEST_HEIGHT, TEST_UV_OFFSET, 8, surfaces,
-                        surface_bytes, native_modifier, true, false, node, va);
+                        surface_bytes, native_modifier, true, false, node, va,
+                        DMABUF_DISPLAY_GOB);
+}
+
+int dmabuf_display_open_kepler(struct dmabuf_display **out, struct channel *channel,
+                               unsigned width, unsigned height, unsigned uv_offset,
+                               unsigned surfaces, size_t surface_bytes)
+{
+    return display_open(out, channel, width, height, uv_offset, 8, surfaces, surface_bytes,
+                        NULL, false, false, NULL, NULL,
+                        DMABUF_DISPLAY_KEPLER_TILE16X16);
 }
 
 static int show_mismatched_frame(struct dmabuf_display *d, unsigned frame)
@@ -520,7 +555,8 @@ int dmabuf_display_compare(struct dmabuf_display *d, unsigned index, NvHandle ha
     for (size_t i = 3; i < d->rgba_bytes; i += 4) {
         unsigned delta = 255u - d->rgba[i];
         different += delta != 0;
-        if (d->native && delta > result->max_delta)
+        if ((d->native || d->layout == DMABUF_DISPLAY_KEPLER_TILE16X16) &&
+            delta > result->max_delta)
             result->max_delta = delta;
     }
     bool show = d->show_mismatch && different && !result->different;

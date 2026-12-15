@@ -107,7 +107,8 @@ static void check_kepler(void)
             NV2080_ENGINE_TYPE_BSP, NV2080_ENGINE_TYPE_VP } },
     };
     struct rm_profile p = rm_select_profile(&gpu, 470);
-    assert(p.suite == (RM_TEST_MPEG12 | RM_TEST_H264) && p.decoder == GK104_MSVLD);
+    assert(p.suite == (RM_TEST_MPEG12 | RM_TEST_H264 | RM_TEST_VC1 | RM_TEST_MPEG4) &&
+           p.decoder == GK104_MSVLD);
     assert(p.reconstruction_class == GK104_MSPDEC && !p.usermode && !p.copy_class);
     assert(!rm_select_profile(&gpu, 580).suite);
     union rm_channel_params params = {0};

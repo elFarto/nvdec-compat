@@ -84,7 +84,8 @@ static struct test_result run_codec(void *context)
     bool mpeg4 = test->coverage == MPEG4_INTER || test->coverage == MPEG4_B;
     bool mpeg2 = test->coverage == MPEG2_INTER;
     bool av1 = !vp9 && !(h264 || hevc || vc1 || vp8 || mpeg4 || mpeg2);
-    bool direct_display = !vp9 && !profile->reconstruction_class;
+    bool direct_display = !vp9;
+    bool direct_native = direct_display && !profile->reconstruction_class;
     const char *reference = vdpau && test->vdpau_ref ? test->vdpau_ref : test->software_ref;
     bool explicit_display = vp9_display;
     if (vp9 && (!profile->video.vp9_firmware_parser ||
@@ -266,8 +267,8 @@ static struct test_result run_codec(void *context)
                    result.display_imports, result.display_copies, UINT64_C(0), result.display_native_modifier);
         else if (display)
             printf(" egl-imports=%u view=%s modifier=0x%016" PRIx64 " kms-modifier=0x%016" PRIx64,
-                   result.display_imports, (native_display || direct_display) ? "native-YUV" : "R8:linear",
-                   (native_display || direct_display) ? result.display_native_modifier : UINT64_C(0), result.display_native_modifier);
+                   result.display_imports, (native_display || direct_native) ? "native-YUV" : "R8:linear",
+                   (native_display || direct_native) ? result.display_native_modifier : UINT64_C(0), result.display_native_modifier);
         if (vc1)
             printf(" I/P/skipped=%u/%u/%u", result.types[1], result.types[2], result.types[0]);
         else if (!av1 && !vp9)
@@ -380,7 +381,7 @@ static int run_report(const struct report_options *options)
                        abi == RM_CHANNEL_610 ? "R610" : "unknown",
                        !profile.suite ? "disabled" : profile.usermode ? "token" : "GPPut");
             if (profile.reconstruction_class)
-                printf("  MSVLD + MSPDEC (%04x)  NV12 readback, DMA-BUF/EGL untested\n",
+                printf("  MSVLD + MSPDEC (%04x)  16x16 tiled surfaces, EGL via linear DMA-BUF\n",
                        profile.reconstruction_class);
             if (options->peer && !profile.copy_class) {
                 printf("  interop FAIL (no verified copy engine on this profile)\n");
@@ -417,15 +418,12 @@ static int run_report(const struct report_options *options)
                     { "VP9 10-bit moving", "vp9-inter-10bit.ivf", "vp9-inter-10bit.p010", NULL, 10, true, VP9_INTER, NULL },
                     { "VP9 12-bit moving", "vp9-inter-12bit.ivf", "vp9-inter-12bit.p012", NULL, 12, true, VP9_INTER, NULL },
                 };
-                bool split = profile.reconstruction_class != 0;
                 bool ready = true;
-                if (!split) {
-                    struct drm_preflight check = { &rm, options->peer };
-                    struct test_result drm = run_isolated("DRM preflight", options->timeout,
-                                                          dmabuf_preflight, &check);
-                    ready = drm.status == TEST_PASS;
-                    errors += drm.status == TEST_FAIL;
-                }
+                struct drm_preflight check = { &rm, options->peer };
+                struct test_result drm = run_isolated("DRM preflight", options->timeout,
+                                                      dmabuf_preflight, &check);
+                ready = drm.status == TEST_PASS;
+                errors += drm.status == TEST_FAIL;
                 if (ready)
                     puts("\n  Decode");
                 else {
@@ -462,7 +460,7 @@ static int run_report(const struct report_options *options)
                         count_result(&plans, run_isolated(name, options->timeout, run_plan, &plan));
                     }
                 }
-                if (!options->peer && !split) {
+                if (!options->peer) {
                     ran_dma = true;
                     if (ready) {
                         putchar('\n');
