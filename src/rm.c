@@ -160,8 +160,7 @@ static int map_fd(int fd, uint64_t cookie, size_t size, rm_mapping *map)
     return 0;
 }
 
-int rm_map_cpu(int ctl, int minor, NvHandle client, NvHandle subdevice, NvHandle mem,
-               size_t size, rm_mapping *map)
+int rm_map_cpu(int ctl, int minor, NvHandle client, NvHandle subdevice, NvHandle mem, size_t size, rm_mapping *map)
 {
     int fd = open_gpu(minor);
     if (fd < 0)
@@ -172,14 +171,12 @@ int rm_map_cpu(int ctl, int minor, NvHandle client, NvHandle subdevice, NvHandle
     };
     int rc = rm_ioctl(ctl, NV_ESC_RM_MAP_MEMORY, &args, sizeof args);
     if (!rc)
-        rc = args.params.status ? (int)args.params.status :
-            map_fd(fd, (uintptr_t)args.params.pLinearAddress, size, map);
+        rc = args.params.status ? (int)args.params.status : map_fd(fd, (uintptr_t)args.params.pLinearAddress, size, map);
     close(fd);
     return rc;
 }
 
-int rm_sysmem_alloc(int gpu, NvHandle client, NvHandle device, NvHandle mem,
-                    size_t size, NvU32 flags, rm_mapping *map)
+int rm_sysmem_alloc(int gpu, NvHandle client, NvHandle device, NvHandle mem, size_t size, NvU32 flags, rm_mapping *map)
 {
     int fd = open("/dev/nvidiactl", O_RDWR | O_CLOEXEC);
     if (fd < 0)
@@ -213,8 +210,7 @@ int rm_map_memory_dma(const struct rm_device *rm, NvHandle device, NvHandle dma,
             NvU32 status;
         } legacy = { .hClient = client, .hDevice = device, .hDma = dma, .hMemory = mem,
                      .offset = offset, .length = size, .flags = flags };
-        _Static_assert(sizeof legacy == 56 && offsetof(typeof(legacy), dmaOffset) == 40,
-                       "R470 DMA map ABI");
+        _Static_assert(sizeof legacy == 56 && offsetof(typeof(legacy), dmaOffset) == 40, "R470 DMA map ABI");
         int rc = rm_ioctl(fd, NV_ESC_RM_MAP_MEMORY_DMA, &legacy, sizeof legacy);
         if (!rc && !legacy.status)
             *va = legacy.dmaOffset;

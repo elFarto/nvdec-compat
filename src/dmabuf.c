@@ -231,9 +231,9 @@ static bool probe_egl(EGLDisplay display, const struct image_format *format, int
     EGLint count = 0;
     bool advertised = false, external_only = false;
     if (query(display, format->fourcc, 256, mods, external, &count)) {
-        //for (EGLint i = 0; i < count; ++i) {
-        //    printf("Got supported DMA-BUF modifier: %lx\n", mods[i]);
-        //}
+        for (EGLint i = 0; i < count; ++i) {
+            printf("Got supported DMA-BUF modifier: %lx\n", mods[i]);
+        }
         for (EGLint i = 0; i < count; ++i)
             if (mods[i] == modifier) {
                 advertised = true;

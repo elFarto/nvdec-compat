@@ -2,12 +2,12 @@
 
 Status: **working from userspace on a GeForce GTX 760 (GK104, arch `0xe0`) under
 the R470 blob driver (470.256.02).** This document records how the MSPPP engine
-is driven, the exact method sequence, the blockers, and two verified output
-paths: *tile16×16 → pitch-linear* (bit 10 of `0x700` cleared) and *tile16×16 →
-block* (bit 10 set — the encoding the real codec ids use). Both layouts were
-verified byte-exact on hardware at two geometries and both fields. Note the
-block output is **not** the KBL 4-row-GOB layout the display path consumes, nor
-Tile16×16 — see *Output format*.
+is driven, the exact method sequence, the blockers, and the output formats. A
+full sweep of the `0x700` low 16 bits plus follow-up separate-field and
+unique-tile runs shows they form a packed layout descriptor with **eight full
+valid layouts**, split by bit 4 into combined-field and separate-field modes.
+None of them matches an EGL-importable block-linear NV12 modifier; only
+`LINEAR` works. See *Output format*.
 
 All addresses, strides and offsets below were validated against live hardware, not
 just against nouveau. Where nouveau and the blob driver agree, that is noted.
@@ -65,9 +65,9 @@ SET_WATCHDOG_TIMER  (method 0x204) = 0x0effffff           /* or 0; blob trace us
 
 `codec` (the low field of `0x700`): H.264 `0x1413`, VC-1 `0x1412`,
 MPEG-1/2 `0x1410 | mpeg2`. `stride_out = stride_in = dec_w = (W+15)/16`,
-`dec_h = (H+15)/16`. **Note:** these `0x14xx` ids set bit 10 of `0x700`, which
-selects the *block* output layout; clearing that bit selects the pitch-linear
-de-tile — see *Output format*.
+`dec_h = (H+15)/16`. **Note:** the `0x14xx` ids encode bit 4 = 1 and `S = 100`
+(separate-field 64×16 block layout); the low codec nibble itself is inert on
+MSPPP. See *Output format*.
 
 The `0x240` semaphore is released by the engine when the picture completes, so it
 is a clean completion signal (nouveau uses the same method as its debug fence).
@@ -132,111 +132,125 @@ out0 = Y_base                 out1 = Y_base  + y_field
 out2 = C_base                 out3 = C_base  + c_field
 ```
 
-## Output format: bit 10 of `0x700` selects pitch-linear or block
+## Output format: the `0x700` low field is a packed layout descriptor
 
-MSPPP has two distinct destination layouts, selected by **bit 10 of the `0x700`
-low field** — not by `caps`, not by `0x704`. Both were verified byte-exact on
-hardware with unique-valued synthetic inputs at 640×360 and 256×240. In both
-modes the even field goes to output resource 0 (the first `y_bytes` of the Y
-destination) and the odd field to resource 1 (the second `y_bytes`), each with
-the same internal layout.
+The low 16 bits of the `0x700` low field (`codec`) are not independent flags and
+not a codec selector. A full 4096-point sweep (`0x0000..0xfff0`, step `0x10`)
+followed by separate-field and unique-valued-tile runs show they behave as a
+**packed format descriptor** with eight full valid layouts. The documented low
+codec nibble `bits[3:0]` is inert on MSPPP: all 16 values give byte-identical Y
+and CbCr output in every layout family.
 
-**Correction.** The first revision of this document reported the destination as
-*block-linear* from data-preservation checks alone; the second reported the
-pitch-linear de-tile as the only mode and called the `0x14xx` (bit 10 set)
-output "degenerate". Position-resolved analysis of unique-valued tiles shows
-both modes are real and both are fully characterised below.
+### Bit model (verified on GK104)
 
-### Pitch-linear de-tile (bit 10 = 0) — proven
+- **bit 15 (`0x8000`)**: global kill. Set → nothing written / channel dies,
+  regardless of everything else.
+- **bit 12 (`0x1000`)**: global enable. Clear → nothing written. (`0x0000`
+  appeared to be an alias for the separate-field 64×16 block layout in the
+  sweep, but `src/msppp_probe.c` resolves `--low700 0` back to the default codec
+  `0x1413`, so that alias is unconfirmed for a raw `0x0000` write.)
+- **bits 10, 9, 8 (`S`)**: 3-bit layout selector; the resulting layout depends
+  on bit 4 (table below).
+- **bit 4 (`0x0010`)**: codec-class / field-mode switch.
+  - `bit 4 = 1` with `bits 5..7 = 0` (old `[7:4] = 1` nibble): valid class;
+    output holds **two separate 640-wide field planes** at offsets `0` and
+    `y_field` (the odd field goes to `out1`, as originally assumed).
+  - `bit 4 = 0`: `bits 5..7` are ignored; output is a **single combined,
+    640-pitch surface containing both fields**.
+  - `bit 4 = 1` with any of `bits 5..7` set: invalid-codec path — small partial
+    write or nothing (see below).
+- **bit 13 (`0x2000`)**: luma is written correctly but chroma is left untouched
+  and completion hangs (channel DEAD-or-STUCK). Harmful.
+- **bits 11 and 14 (`0x0800`, `0x4000`)**: don't-care for every valid layout and
+  every partial-write type; only participate in the invalid-codec gate.
+- **bits 5..7 (`0x0020..0x0080`)**: ignored when `bit 4 = 0`; must be 0 when
+  `bit 4 = 1` for a full layout; when `bit 4 = 1` and nonzero they select a
+  non-separable partial-write/no-write lookup together with bits 11/13/14 and
+  `S`. These are error paths, not useful formats.
 
-With bit 10 cleared, the engine emits a **pitch-linear (row-major) de-tile** of
-the tile16×16 input — the layout a CPU/Optimus consumer needs. For luma row
-`Y` and 16-pixel cell `X` at width `W`:
+### The eight full layouts
 
-```
-out[Y*W + X .. +16] == input tile (Y/16, X/16)     /* stride W */
-```
+All eight write `ceil(H/32)*16 - 8` rows per field (184 rows at H=360, 120 at
+H=240) and leave the rest of the allocation untouched; the edge rule was
+confirmed for every family. Within each field there is **no tile-row,
+tile-column or field-row permutation**: input tile `(tr, tc)` maps to output
+position `(tr, tc)`. The two fields have the same internal layout.
 
-Verified with 0 mismatches at 640×360 (7360 cells) and at 256×240 (both fields,
-rows 0–119, every cell unique-valued). Allocate the destination in system memory
-(`rm_sysmem_alloc` + a DMA map) for the Optimus path.
-
-### Block output (bit 10 = 1) — proven
-
-With bit 10 set (what the real `0x14xx` codec ids do), the engine writes a
-**block layout** instead. The full picture is written, organised into 1024-byte
-blocks:
-
-- one block per **16 pixel rows × 64 pixel columns** (four tile columns);
-- blocks in row-major order: block `b = (y/16) * (W/64) + (x/64)`;
-- within a block, plain row-major: pixel row `k` at `k*64`, tile column `q` at
-  `q*16`.
-
-For 8-bit luma at output pixel `(x, y)`, with `W` a multiple of 64:
-
-```
-out[(y/16)*(W/64)*1024 + (x/64)*1024 + (y%16)*64 + ((x%64)/16)*16 + (x%16)]
-    == input tile (y/16, x/16), byte (y%16, x%16)
-```
-
-Verified byte-exact at 640×360 (30 unique marker tiles plus all 480 tile
-positions) and at 256×240 (all 128 tiles of each field unique-valued): every
-fully-written tile of both output resources matches the formula. The destination
-`_FORMAT` allocation attribute does not change the bytes: `PITCH`, `SWIZZLED`
-and `BLOCK_LINEAR` allocations produce identical output in both modes.
-
-**Chroma uses the same block layout.** With unique-valued chroma tiles
-(640×360: 240 tiles = 40×6 per field), the CbCr output matches the identical
-formula — same 1024-byte blocks, same `b = tr*(W/64) + tc/4` placement, 0
-mismatching 16-byte rows in the written region. The tile *grid* is confirmed;
-the Cb/Cr byte arrangement *inside* a 256-byte chroma tile is not (the fill is
-constant per tile, so it cannot be resolved this way). Capture: 
-`reports/msppp/msppp_nv12_block_640x360.bin`.
-
-**Edge rule.** The engine writes `ceil(H/32)*16 - 8` rows per field — the last
-tile row contributes only its first 8 pixel rows (360 → 184 rows, 240 → 120
-rows; the remainder is left untouched). Observed for heights with a partial
-final macroblock row only; `H % 32 == 0` is untested. The same rule bounds the
-pitch-linear mode. Chroma halves the count: 92 rows per field at H=360 (last
-chroma tile row contributes 12 of its 16 rows), consistent with 4:2:0.
-
-**This layout is none of the repo's known tile formats.** It is not the
-`Tile16x16` input format (no 256-byte input tiles survive in the output), and
-it is not the KBL 4-row-GOB layout the display path consumes
-(`docs/nvdec-surfaces.md`, `detile_4row_gob` in `src/decode/codec.c`): the two
-share the 1 KB / pitch-in-64-blocks outer structure, but KBL interleaves rows
-inside each block (GOB / half-GOB ordering) while MSPPP writes them row-major —
-direct comparison against the KBL formula mismatches 75% of 16-byte cells.
-Whether any GPU consumer (texturing, scanout, motion compensation) interprets
-this layout natively is unverified; treat it as *a tiled GPU-side output whose
-byte map is known*.
-
-### The selector lives in `0x700`, not `0x704`
-
-Bit 10 of the `0x700` low field selects the output layout; overriding `dec_w`/
-`stride_in` in `0x704` or the `stride_out` copies in `0x700` changed nothing.
-Sweeping the `0x700` low field at fixed geometry (256×240, unique-valued tiles):
-
-| `0x700` low | bit 10 | result |
+| `S` (`b10 b9 b8`) | `bit 4 = 0` (combined surface, bits 5-7 ignored) | `bit 4 = 1` (separate field planes) |
 |---|---|---|
-| `0x1413` / `0x1412` / `0x1411` (real codec ids) | 1 | block layout, full width |
-| `0x1c13` / `0x5413` (bits 11 / 14 also set) | 1 | block layout, unchanged |
-| `0x3413` (bit 13 set) | 1 | output written but semaphore never releases; channel ends DEAD-or-STUCK |
-| `0x9413` (bit 15 set) | 1 | no output; channel dies |
-| `0x1013` / `0x1012` / `0x1011` | 0 | **pixel-perfect pitch-linear de-tile** |
-| `0x1813` (bit 11 also set) | 0 | pitch-linear, unchanged |
-| `0x1000` / `0x1003` | 0 | garbage — the `[7:4]` nibble must be `1` (valid codec class) |
+| `000`, `001` | pitch-linear, 640-byte pitch, fields woven by line: line `2*r` = field 0 row `r`, line `2*r+1` = field 1 row `r` (`0x1000`) | pitch-linear, 640-byte pitch, fields at `0` and `y_field` (`0x1010`) |
+| `010` | tiled 32×8, combined within each tile row: left 16 px field 0, right 16 px field 1 (`0x1200`) | tiled 16×16, separate fields (`0x1210`) |
+| `011` | 128×8 blocks of 4×4 **32×2** subtiles, combined 16+16 px within each subtile row (`0x1300`) | 64×16 blocks of 4×4 **16×4** subtiles, separate fields (`0x1310`) |
+| `100` | 128×8 plain row-major blocks, combined per row: first 4 tiles field 0, last 4 field 1 (`0x1400`) | 64×16 plain row-major blocks, separate fields (`0x1410`, alias of `0x1413`) |
+| `101`, `110`, `111` | invalid override: first 16 bytes only | first 16 bytes only |
 
-So for a pitch-linear destination program
-`0x700 = (stride_out << 24) | (stride_out << 16) | 0x1000 | codec` with
-`codec ∈ {0x11, 0x12, 0x13}` — the real codec ids **with bit 10 cleared**; for a
-block destination the real codec ids work as-is. The codec byte does not affect
-the luma layout (`0x1011/0x1012/0x1013` all match bit-exactly); it presumably
-selects chroma handling. Bits 11 and 14 are don't-care; bits 13 and 15 are
-harmful.
+Notes:
 
-`ppp_caps` (`0x734`) does **not** select the output format — sweeping it produced
-no layout change. It only gates whether the engine runs at all.
+- `bit 10` alone does **not** select the block layout; `S` is the selector.
+  `bit 10 = 1` with either bit 8 or bit 9 set is an invalid override writing only
+  the first 16 bytes (`0x40..0x4f`), independent of bit 4, bits 5-7 and bits
+  11/13/14. That is why earlier spot checks saw bit 10 behave inconsistently.
+- With the same `S`, the `bit 4 = 0` layout is twice as wide in tiles/blocks and
+  half as tall as the `bit 4 = 1` layout (32×8 vs 16×16, 128×8 vs 64×16,
+  32×2 vs 16×4).
+- The destination `_FORMAT` allocation attribute (`PITCH`, `SWIZZLED`,
+  `BLOCK_LINEAR`) does not change the bytes.
+
+### Pitch-linear (`S = 000/001`) — proven
+
+`bit 4 = 0` (`0x1000`): one **640-byte-pitch** frame with the fields woven on
+alternating lines. Line `2*r` is even-field row `r`, line `2*r+1` is odd-field
+row `r`; the same parity rule applies to chroma. This is byte-identical to a
+normal interlaced NV12 frame layout, not a 1280-pixel-wide image (the earlier
+"pitch 1280" description was a grouping artefact).
+
+`bit 4 = 1` (`0x1010`): 640-byte-pitch, with field 0 and field 1 as separate
+planes at offsets `0` and `y_field` (`122880` at 640×360), each 184 rows.
+
+### Tile and block layouts — proven
+
+Every tile/block layout matches an explicit address formula byte-for-byte for
+both fields, verified with separate per-field values and unique-valued tiles.
+The 64×16 block families (`0x1310`, `0x1410`) are **not** KBL:
+`0x1310` stores the 4×4 grid of 16×4 subtiles row-major in the block (50% of
+16-byte cells differ from KBL), and `0x1410` is plain row-major inside each
+64×16 block (75% differ). Earlier claims that the 64×16 block was KBL were
+wrong.
+
+**Chroma layout.** Chroma follows the same field placement and tile/block
+formula as luma. The Cb/Cr byte order *inside* a 256-byte chroma tile is still
+unresolved because the probe fills chroma with a constant per field/tile.
+
+### Invalid-codec partial writes
+
+With `bit 4 = 1` and bits 5..7 nonzero, only a prefix is written or nothing at
+all. The partial-write shape is chosen by `S` (first 128/64/256 bytes etc.), while
+whether a write occurs at all is a high-entropy non-separable lookup on
+`x = bits 5..7` and `y = bits 11,13,14` for each `S`. These look like firmware
+fault/early-exit paths rather than intended formats; the never-write masks
+should be re-checked for repeatability before being treated as semantics.
+
+### EGL / DMA-BUF interoperability
+
+None of the eight full layouts matches any of the non-linear NV12 modifiers
+advertised by EGL on this GPU (see `tests/egl_modifiers.c`): MSPPP emits no KBL
+ordering at all, the `bit 4 = 0` layouts combine both fields into one surface
+(a DRM modifier describes a single frame plane), and the `bit 4 = 1` layouts
+place the two fields at separate offsets (`0` and `y_field`). The closest
+candidates are `0x1310` against `HEIGHT=1` KBL (50% byte mismatch) and `0x1410`
+(75% mismatch). The only directly importable format is **`LINEAR`**, which
+matches the combined pitch-640 family (or one field at a time for `bit 4 = 1`).
+Consuming a block-linear surface in EGL would need a detile/reorder step until
+an MSPPP option that emits KBL order is found.
+
+### Selector location
+
+The layout selector lives in the low 16 bits of `0x700`; overriding `dec_w`/
+`stride_in` in `0x704`, the `stride_out` copies in `0x700`, or `ppp_caps`
+(`0x734`) does not change the output format. The other methods (`0x704`,
+`0x734`, execute flag, application id, watchdog) are still largely unexplored
+and are the more likely place for scaling, deinterlacing or colour-space
+options.
 
 ## What the blob driver does for a linear copy (not MSPPP)
 
@@ -275,10 +289,13 @@ whether the `0x240` semaphore releases and whether the destination surfaces chan
 
 ## Reproducing
 
-A self-contained probe lives at `build/msppp_probe.c` (scratch; links
-`src/rm.c` + `src/report.c`). It allocates the channel/objects above, fills a
-tile16×16 input, runs one MSPPP picture, waits on the `0x240` semaphore, and
-dumps the de-tiled outputs. Build and run:
+A self-contained probe lives at `src/msppp_probe.c` (links `src/rm.c` +
+`src/report.c`). It allocates the channel/objects above, fills a tile16×16
+input, runs one MSPPP picture, waits on the `0x240` semaphore, and dumps the
+de-tiled outputs. The `output/` directory holds the sweep corpus used to derive
+the layout model above (`test_pixelramp_*`, `test_sep_field_*`,
+`test_tile_uniq_*`, each with `.y` and `.cbcr`; `results.txt` has the checksums).
+Build and run:
 
 ```sh
 gcc -std=gnu11 -D_GNU_SOURCE -I../src -I../open-gpu-doc \
@@ -294,11 +311,13 @@ Useful flags: `--codec {h264,vc1,mpeg2}`, `--caps N`, `--execute N`,
 `--subch N`, `--nowatchdog`, `--sysmem-in`, `--width N --height N`, `--dump PATH`,
 `--nv12out PATH` (one NV12-ordered file: Y resource — even then odd field —
 followed by the CbCr resource),
-`--low700 N` (override the `0x700` low field — `0x1013`/`0x1012`/`0x1011` give
-the pitch-linear de-tile, the real `0x14xx` ids the block layout), `--out-format
-N` (0=pitch, 1=swizzled, 2=block-linear), `--sysmem-out`, `--stride-out N`,
-`--decw N`, `--uniq` (unique per-tile values everywhere: odd-field Y offset
-by 128, both chroma fields on the same scheme as their luma counterparts).
+`--low700 N` (override the `0x700` low field; note `0` falls back to the default
+codec, so use an explicit value such as `0x1410` for the separate-field 64×16
+block layout or `0x1000`/`0x1010` for the combined pitch-640/separate pitch
+layouts), `--out-format N` (0=pitch, 1=swizzled, 2=block-linear), `--sysmem-out`,
+`--stride-out N`, `--decw N`, `--uniq` (unique per-tile values everywhere:
+odd-field Y offset by 128, both chroma fields on the same scheme as their luma
+counterparts).
 A successful
 run prints `semaphore released after execute=1` and non-`0xcc` output statistics.
 `--width 256 --height 240 --uniq` makes every tile of both fields uniquely
@@ -306,24 +325,32 @@ valued — the cleanest way to resolve output layouts.
 
 ## Open items
 
-- **Block layout identity.** The bit-10 block layout is byte-mapped above, but
-  it matches no documented NVIDIA tile format checked so far: not `Tile16x16`,
-  not KBL 4-row-GOB (`TBL` remains uncharacterised). Whether any GPU consumer
-  (texturing, scanout, motion compensation) interprets it natively is unverified.
-- **Chroma layout in both modes.** In block mode the chroma *tile placement*
-  is now verified (same 1024-byte block formula as luma, 40×6 tile grid at
-  640×360, 0 mismatches); the Cb/Cr byte arrangement inside a 256-byte chroma
-  tile is still unknown, and the pitch-mode chroma layout is unpinned.
-- **Interlace handling.** The engine maps input field 0/1 to separate output
-  resources in both modes; no field-combining (weave/bob) behaviour was observed.
-  Whether some `caps`/method combination combines fields is untested.
-- **Edge rule completeness.** `ceil(H/32)*16 - 8` rows written per field was
-  observed for H = 360 and 240 (both with partial final macroblock rows);
-  `H % 32 == 0` and other remainders are untested.
+- **All-zero exception.** Confirm with a raw `0x700` low-field write (not
+  `--low700 0`, which falls back to the default codec) whether `0x0000` aliases
+  the 64×16 block layout or is truly never-written. If never-written, bit 12 is
+  a strict enable and the exception disappears.
+- **Invalid-codec repeatability.** Re-run `bit 4 = 1`, bits 5..7 nonzero cases
+  (e.g. `0x1030`, `0x1830`, `0x1230`, `0x1430`) several times with a clean
+  channel to see whether the partial/never-write masks are stable or timing-
+  dependent fault paths.
+- **Geometry independence.** The 8-family model was established at fixed
+  geometry; sweep the family bases at other widths/heights (`256×240`, `320×240`, `640×360`,
+  a height with `H % 32 == 0`) and with `stride_out != mb_w` to distinguish a
+  fixed format id from encoded dimensions.
+- **Edge rule completeness.** `ceil(H/32)*16 - 8` rows per field was observed for
+  H = 360 and 240 (partial final macroblock rows); `H % 32 == 0` and other
+  remainders are untested.
+- **Chroma Cb/Cr order.** Chroma field placement and tile/block geometry are
+  confirmed, but the Cb/Cr byte arrangement inside a 256-byte chroma tile is
+  unresolved (probe chroma input is constant per field/tile). Needs unique per-
+  tile chroma and distinct Cb vs Cr values.
+- **Other methods.** `0x704` (`dec_w`/`dec_h`/`stride_in`), `0x734`
+  (`comm_seq`, `ppp_caps`), the execute flag bits, application id and watchdog
+  are essentially unexplored outside what is required for a basic picture.
+  Scaling, interlace/deinterlace or colour-space controls are more likely there
+  than in the `0x700` low bits.
 - **Real decoder integration.** The proof uses a synthetic input; chaining
   MSPDEC → MSPPP on a live decode is the remaining work. The R470 blob trace
   shows only MSPPP *init* messages, never a per-picture execute, and the blob
   driver's own linear copy uses a CUDA kernel rather than MSPPP — so nouveau is
   the only template for the per-picture sequence.
-- **`ppp_caps` values** other than `0x10` (e.g. VC-1 quantiser path via method
-  `0x400`) are untested; `caps` does not affect the output format.

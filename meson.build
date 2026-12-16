@@ -123,6 +123,13 @@ abi = executable('rm-abi', 'tests/rm_abi.c',
   include_directories: [headers, nv_headers],
   build_by_default: false,
 )
+egl_modifiers = executable('egl-modifiers', 'tests/egl_modifiers.c',
+  c_args: ['-D_GNU_SOURCE'],
+  dependencies: [
+    dependency('egl'),
+    dependency('libdrm'),
+  ],
+)
 test('check-rm-profile', profile_check)
 test('rm-abi', abi)
 test('trace-kepler', executable('trace-kepler', 'tests/trace_kepler.c', link_with: trace_core))

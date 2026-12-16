@@ -269,9 +269,9 @@ static int open_renderer(struct dmabuf_display *d)
     const uint32_t fourcc = d->native ? native_format : DRM_FORMAT_R8;
     const uint64_t modifier = d->native ? d->modifier : DRM_FORMAT_MOD_LINEAR;
     if (query(d->egl, fourcc, 256, modifiers, NULL, &count)) {
-        //for (EGLint i = 0; i < count; ++i) {
-        //    printf("Got supported DMA-BUF modifier: %lx\n", modifiers[i]);
-        //}
+        for (EGLint i = 0; i < count; ++i) {
+            printf("Got supported DMA-BUF modifier: %lx\n", modifiers[i]);
+        }
         for (EGLint i = 0; i < count; ++i)
             supported |= modifiers[i] == modifier;
     }
