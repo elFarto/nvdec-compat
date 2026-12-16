@@ -124,7 +124,7 @@ int dmabuf_export_kms(const struct rm_device *rm, int drm, NvHandle handle,
             .data.rmObject = { .hDevice = rm->device, .hParent = rm->device, .hObject = handle },
         },
     };
-    rc = rm_control(rm->ctl, rm->client, rm->client,
+    rc = rm_control(rm, rm->client,
                     NV0000_CTRL_CMD_OS_UNIX_EXPORT_OBJECT_TO_FD, &export, sizeof export);
     if (rc)
         return rc;

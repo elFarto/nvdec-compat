@@ -1,6 +1,6 @@
 project('nvdec-compat', 'c',
   meson_version: '>=1.3',
-  default_options: ['c_std=gnu11', 'warning_level=2', 'buildtype=debugoptimized'],
+  default_options: ['c_std=c23', 'warning_level=2', 'buildtype=debugoptimized'],
 )
 
 cc = meson.get_compiler('c')
@@ -69,7 +69,7 @@ trace_core = static_library('trace-core', 'src/trace/rmtrace.c', 'src/trace/subm
   include_directories: nv_headers,
   # Interpose both open and open64 (and their mmap/openat counterparts).
   c_args: ['-U_FILE_OFFSET_BITS'],
-  override_options: ['c_std=gnu23'],
+  override_options: ['c_std=c23'],
   pic: true,
 )
 dl = cc.find_library('dl')

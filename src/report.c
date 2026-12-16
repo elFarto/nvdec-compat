@@ -132,15 +132,15 @@ void report_gpu(const struct rm_device *rm, struct gpu_info *info, bool details)
     const nv_ioctl_card_info_t *card = &rm->card;
     const nv_pci_info_t *pci = &card->pci_info;
     struct gpu_name_before_595 name = {0};
-    NvU32 bytes = rm->branch < 595 ? sizeof name : sizeof(NV2080_CTRL_GPU_GET_NAME_STRING_PARAMS);
-    int rc = rm_control(rm->ctl, rm->client, rm->subdevice,
+    NvU32 bytes = rm->major_version < 595 ? sizeof name : sizeof(NV2080_CTRL_GPU_GET_NAME_STRING_PARAMS);
+    int rc = rm_control(rm, rm->subdevice,
                         NV2080_CTRL_CMD_GPU_GET_NAME_STRING, &name, bytes);
     name.text.ascii[sizeof name.text.ascii - 1] = 0;
     printf("GPU %u %04x:%02x:%02x.%u [%04x:%04x] id=%08x rm-instance=%u %s\n",
            card->minor_number, pci->domain, pci->bus, pci->slot, pci->function,
            pci->vendor_id, pci->device_id, card->gpu_id, rm->device_instance,
            rc ? "name unavailable" : (const char *)name.text.ascii);
-    rc = rm_control(rm->ctl, rm->client, rm->subdevice, NV2080_CTRL_CMD_MC_GET_ARCH_INFO,
+    rc = rm_control(rm, rm->subdevice, NV2080_CTRL_CMD_MC_GET_ARCH_INFO,
                     &info->arch, sizeof info->arch);
     if (rc) {
         printf("  architecture unavailable (%s)\n", rm_error(rc));
@@ -150,11 +150,11 @@ void report_gpu(const struct rm_device *rm, struct gpu_info *info, bool details)
                info->arch.implementation, info->arch.revision, info->arch.subRevision);
     }
     NV2080_CTRL_GSP_GET_FEATURES_PARAMS gsp = {0};
-    rc = rm_control(rm->ctl, rm->client, rm->subdevice, NV2080_CTRL_CMD_GSP_GET_FEATURES, &gsp, sizeof gsp);
+    rc = rm_control(rm, rm->subdevice, NV2080_CTRL_CMD_GSP_GET_FEATURES, &gsp, sizeof gsp);
     if (!rc && gsp.bValid)
         printf("  gsp=%.*s features=%#x\n", (int)sizeof gsp.firmwareVersion,
                (const char *)gsp.firmwareVersion, gsp.gspFeatures);
-    rc = rm_control(rm->ctl, rm->client, rm->device, NV0080_CTRL_CMD_GPU_GET_CLASSLIST_V2,
+    rc = rm_control(rm, rm->device, NV0080_CTRL_CMD_GPU_GET_CLASSLIST_V2,
                     &info->classes, sizeof info->classes);
     if (rc) {
         /* The legacy query uses an output pointer in its parameter block. */
@@ -162,7 +162,7 @@ void report_gpu(const struct rm_device *rm, struct gpu_info *info, bool details)
             .numClasses = NV0080_CTRL_GPU_CLASSLIST_MAX_SIZE,
             .classList = (NvP64)info->classes.classList,
         };
-        rc = rm_control(rm->ctl, rm->client, rm->device, NV0080_CTRL_CMD_GPU_GET_CLASSLIST,
+        rc = rm_control(rm, rm->device, NV0080_CTRL_CMD_GPU_GET_CLASSLIST,
                         &legacy, sizeof legacy);
         info->classes.numClasses = legacy.numClasses;
     }
@@ -170,14 +170,14 @@ void report_gpu(const struct rm_device *rm, struct gpu_info *info, bool details)
         info->classes.numClasses = 0;
     if (details || rc)
         print_list("classes", info->classes.classList, info->classes.numClasses, rc);
-    rc = rm_control(rm->ctl, rm->client, rm->subdevice, NV2080_CTRL_CMD_GPU_GET_ENGINES_V2,
+    rc = rm_control(rm, rm->subdevice, NV2080_CTRL_CMD_GPU_GET_ENGINES_V2,
                     &info->engines, sizeof info->engines);
     if (rc) {
         NV2080_CTRL_GPU_GET_ENGINES_PARAMS legacy = {
             .engineCount = NV2080_GPU_MAX_ENGINES_LIST_SIZE,
             .engineList = (NvP64)info->engines.engineList,
         };
-        rc = rm_control(rm->ctl, rm->client, rm->subdevice, NV2080_CTRL_CMD_GPU_GET_ENGINES,
+        rc = rm_control(rm, rm->subdevice, NV2080_CTRL_CMD_GPU_GET_ENGINES,
                         &legacy, sizeof legacy);
         info->engines.engineCount = legacy.engineCount;
     }
@@ -192,13 +192,13 @@ void report_gpu(const struct rm_device *rm, struct gpu_info *info, bool details)
         if (!NV2080_ENGINE_TYPE_IS_NVDEC(type))
             continue;
         NV0080_CTRL_NVDEC_GET_CAPS_PARAMS_V2 caps = { .instanceId = NV2080_ENGINE_TYPE_NVDEC_IDX(type) };
-        rc = rm_control(rm->ctl, rm->client, rm->device, NV0080_CTRL_CMD_NVDEC_GET_CAPS_V2, &caps, sizeof caps);
+        rc = rm_control(rm, rm->device, NV0080_CTRL_CMD_NVDEC_GET_CAPS_V2, &caps, sizeof caps);
         if (rc) {
             NV0080_CTRL_NVDEC_GET_CAPS_PARAMS legacy = {
                 .instanceId = caps.instanceId, .capsTbl = (NvP64)caps.capsTbl,
                 .capsTblSize = sizeof caps.capsTbl,
             };
-            rc = rm_control(rm->ctl, rm->client, rm->device, NV0080_CTRL_CMD_NVDEC_GET_CAPS,
+            rc = rm_control(rm, rm->device, NV0080_CTRL_CMD_NVDEC_GET_CAPS,
                             &legacy, sizeof legacy);
         }
         printf("  NVDEC%u engine=%#x capBits=", caps.instanceId, type);

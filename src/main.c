@@ -52,8 +52,7 @@ struct report_options {
 };
 
 struct codec_job {
-    const nv_ioctl_card_info_t *card;
-    unsigned branch;
+    const struct rm_device *device;
     const struct rm_profile *profile;
     const struct report_options *options;
     const struct codec_case *test;
@@ -69,9 +68,9 @@ static struct test_result run_codec(void *context)
     bool vdpau = opts->vdpau, show_mismatch = opts->show_mismatch;
     enum vp9_native_mode native_mode = opts->native_mode;
     bool vp9_display = (opts->vp9_display || native_mode) && test->coverage == VP9_INTER;
-    struct rm_device rm;
-    int rc = rm_open(&rm, job->card, job->branch);
-    const char *step = rm.step;
+    const struct rm_device* rm = job->device;
+    int rc = 0;
+    const char *step = rm->step;
     struct channel channel = {0};
     struct decode_result result = {0};
     bool vp9_inter = test->coverage == VP9_INTER || test->coverage == VP9_DISPLAY_ORDER ||
@@ -103,7 +102,7 @@ static struct test_result run_codec(void *context)
     else if (!vdpau && mpeg4)
         limit = MPEG4_SOFTWARE_MAX_RGB_DELTA;
     if (!rc) {
-        rc = channel_open(&channel, &rm, profile);
+        rc = channel_open(&channel, rm, profile);
         step = channel.step;
     }
     if (!rc) {
@@ -210,7 +209,6 @@ static struct test_result run_codec(void *context)
             notifier[i] = note[i];
     }
     channel_close(&channel);
-    rm_close(&rm);
     printf("  %-22s %s", test->name, skip ? "SKIP" : rc ? "FAIL" : "PASS");
     if (result.frames) {
         printf(" ref=%s frames=%u", test->vdpau_ref && vdpau ? "vdpau" : av1 ? "dav1d" : (vp8 || vp9) ? "libvpx" : "ffmpeg", result.frames);
@@ -322,35 +320,25 @@ static int run_report(const struct report_options *options)
     bool info_only = options->info_only;
     long minor = options->minor;
     struct utsname system;
-    printf("nvdec-compat 2");
+    rm_detect detect = {};
+    printf("nvdec-compat 3");
     if (!uname(&system))
         printf(" | %s %s %s", system.sysname, system.release, system.machine);
     putchar('\n');
-    printf("Build  project=%s open-gpu-doc=%s open-gpu-kernel-modules=%s\n",
-           PROJECT_REVISION, GPU_DOC_REVISION, GPU_KERNEL_REVISION);
-    int fd = open("/dev/nvidiactl", O_RDWR | O_CLOEXEC);
-    if (fd < 0) {
-        printf("RM discovery FAIL (%s)\nOverall FAIL (inventory unavailable)\n", rm_error(-errno));
-        return 1;
-    }
-    nv_ioctl_rm_api_version_t version = { .cmd = NV_RM_API_VERSION_CMD_QUERY };
-    nv_ioctl_card_info_t cards[NV_MAX_DEVICES] = {0};
-    int rc = rm_discover(fd, &version, cards);
-    close(fd);
+    printf("Build  project=%s open-gpu-doc=%s open-gpu-kernel-modules=%s\n", PROJECT_REVISION, GPU_DOC_REVISION, GPU_KERNEL_REVISION);
+
+    int rc = rm_probe(&detect);
     if (rc) {
-        printf("RM discovery FAIL (%s)\nOverall FAIL (inventory unavailable)\n", rm_error(rc));
+        printf("RM probe FAIL (%s)\nOverall FAIL (inventory unavailable)\n", rm_error(rc));
         return 1;
     }
-    version.versionString[sizeof version.versionString - 1] = '\0';
-    unsigned branch = 0;
-    sscanf(version.versionString, "%u", &branch);
-    printf("driver=%s RM-version-reply=%u\n", branch ? version.versionString : "unknown", version.reply);
+
+    printf("driver=%s RM-version-reply=%u\n", detect.major_version ? detect.version.versionString : "unknown", detect.version.reply);
     unsigned found = 0, failures = 0, passed = 0, skipped = 0;
     if (!info_only)
-        printf("Tests  mode=%s timeout=%us per test\n", options->peer ? "interop" :
-               options->vdpau ? "VDPAU references" : "standard", options->timeout);
+        printf("Tests  mode=%s timeout=%us per test\n", options->peer ? "interop" : options->vdpau ? "VDPAU references" : "standard", options->timeout);
     for (unsigned i = 0; i < NV_MAX_DEVICES; ++i) {
-        const nv_ioctl_card_info_t *card = &cards[i];
+        const nv_ioctl_card_info_t *card = &detect.cards[i];
         if (!card->valid || (minor >= 0 && card->minor_number != (unsigned long)minor))
             continue;
         ++found;
@@ -360,7 +348,7 @@ static int run_report(const struct report_options *options)
         bool ran_dma = false;
         unsigned errors = 0;
         struct rm_device rm;
-        rc = rm_open(&rm, card, branch);
+        rc = rm_open(&rm, &detect, i);
         if (rc) {
             const nv_pci_info_t *pci = &card->pci_info;
             printf("GPU %u %04x:%02x:%02x.%u [%04x:%04x] id=%08x inventory %s (%s: %s)\n",
@@ -371,8 +359,8 @@ static int run_report(const struct report_options *options)
         } else {
             struct gpu_info gpu = {0};
             report_gpu(&rm, &gpu, info_only || options->verbose);
-            const struct rm_profile profile = rm_select_profile(&gpu, branch);
-            enum rm_channel_abi abi = rm_channel_abi_for_branch(branch);
+            const struct rm_profile profile = rm_select_profile(&gpu, detect.major_version);
+            enum rm_channel_abi abi = rm_channel_abi_for_branch(detect.major_version);
             if (profile.fifo)
                 printf("  RM fifo=%04x decoder=%04x engine=%#x channel-abi=%s submission=%s\n",
                        profile.fifo, profile.decoder, profile.engine,
@@ -448,8 +436,15 @@ static int run_report(const struct report_options *options)
                             printf("  %-22s SKIP (outside decoder profile)\n", test->name);
                         continue;
                     }
-                    struct codec_job job = { card, branch, &profile, options, test };
+                    struct rm_device rm_test;
+                    if (rm_open(&rm_test, &detect, i)) {
+                        printf("Unable to open card");
+                        continue;
+                    }
+                    struct codec_job job = { &rm_test, &profile, options, test };
                     count_result(&decode, run_isolated(test->name, options->timeout, run_codec, &job));
+
+                    rm_close(&rm_test);
                 }
                 if (outside_profile && !options->verbose)
                     printf("  SKIP %u tests outside decoder profile (see --verbose)\n", outside_profile);
@@ -472,6 +467,7 @@ static int run_report(const struct report_options *options)
             }
         }
         rm_close(&rm);
+
         errors += decode.failed + plans.failed + (dma.status == TEST_FAIL);
         unsigned missing = decode.skipped + plans.skipped + (dma.status == TEST_SKIP);
         printf("\n  GPU %u summary  %s\n", card->minor_number,

@@ -50,8 +50,7 @@ static int initialize_context(struct vp8_run *run)
 {
     const struct rm_device *rm = run->channel->rm;
     rm_mapping map = {0};
-    int rc = rm_map_cpu(rm->ctl, rm->card.minor_number, rm->client, rm->subdevice,
-                        H_CONTEXT, CONTEXT_BYTES, &map);
+    int rc = rm_map_cpu(rm, rm->subdevice, H_CONTEXT, CONTEXT_BYTES, &map);
     if (rc)
         return rc;
     memset(map.ptr, 0, CONTEXT_BYTES);

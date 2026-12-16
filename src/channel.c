@@ -142,7 +142,6 @@ static int open_engine(struct channel *c, const struct rm_device *rm, const stru
     const NvHandle base = role * 0x100;
     NvHandle hClient = rm->client, hDev = rm->device, hSub = rm->subdevice;
     NvHandle hVA = H_VA, h;
-    int minor = rm->card.minor_number;
     uint64_t ring_va;
     /* ---- 2. VA space and usermode (doorbell) ---- */
     NV_MEMORY_VIRTUAL_ALLOCATION_PARAMS va_space = {0};
@@ -155,11 +154,11 @@ static int open_engine(struct channel *c, const struct rm_device *rm, const stru
         /* C361 takes no allocation parameters. */
         void *params = profile->usermode == HOPPER_USERMODE_A ? &usermode : NULL;
         CHECK(rm_alloc(rm, hSub, &h, profile->usermode, params, 0), "alloc usermode");
-        CHECK(rm_map_cpu(rm->ctl, minor, hClient, hSub, base + H_USERMODE, NVC361_NV_USERMODE__SIZE, &c->usermode), "map usermode");
+        CHECK(rm_map_cpu(rm, hSub, base + H_USERMODE, NVC361_NV_USERMODE__SIZE, &c->usermode), "map usermode");
     }
 
     /* ---- 3. error notifier: sysmem + VA map + ctx-dma ---- */
-    CHECK(rm_sysmem_alloc(rm->gpu_fd, hClient, hDev, base + H_ERRMEM, ERROR_NOTIFIER_BYTES,
+    CHECK(rm_sysmem_alloc(rm, base + H_ERRMEM, ERROR_NOTIFIER_BYTES,
                            SYS_NONCONTIGUOUS | DRF_DEF(OS02, _FLAGS, _COHERENCY, _WRITE_BACK),
                            &c->errnote), "alloc error notifier");
     CHECK(rm_map_memory_dma(rm, hDev, hVA, base + H_ERRMEM, 0, ERROR_NOTIFIER_BYTES, DMA_COHERENT, &c->err_va), "map error notifier");
@@ -186,7 +185,7 @@ static int open_engine(struct channel *c, const struct rm_device *rm, const stru
     if (!split)
         CHECK(rm_alloc(rm, hDev, &h, NV50_MEMORY_VIRTUAL, &pb_virtual, 0),
               "alloc push-buffer virtual range");
-    CHECK(rm_sysmem_alloc(rm->gpu_fd, hClient, hDev, base + H_PBMEM, PUSHBUFFER_BYTES,
+    CHECK(rm_sysmem_alloc(rm, base + H_PBMEM, PUSHBUFFER_BYTES,
                            SYS_NONCONTIGUOUS | DRF_DEF(OS02, _FLAGS, _COHERENCY, _WRITE_COMBINE),
                            &c->pb), "alloc push-buffer sysmem");
     CHECK(rm_map_memory_dma(rm, hDev, split ? hVA : base + H_PBVIRT, base + H_PBMEM, 0,
@@ -206,12 +205,12 @@ static int open_engine(struct channel *c, const struct rm_device *rm, const stru
         };
         h = base + H_USERD;
         CHECK(rm_alloc(rm, hDev, &h, NV01_MEMORY_LOCAL_USER, &userd, 0), "alloc USERD");
-        CHECK(rm_map_cpu(rm->ctl, minor, hClient, hSub, base + H_USERD, USERD_BYTES, &c->userd), "map USERD");
+        CHECK(rm_map_cpu(rm, hSub, base + H_USERD, USERD_BYTES, &c->userd), "map USERD");
     }
 
     /* ---- 6. the channel ---- */
     union rm_channel_params channel = {0};
-    void *params = rm_channel_init(&channel, rm->branch, base + H_ERRCTX, hVA, ring_va,
+    void *params = rm_channel_init(&channel, rm->major_version, base + H_ERRCTX, hVA, ring_va,
                                    RING_ENTRIES, doorbell ? base + H_USERD : 0, engine);
     if (!params)
         return -ENOTSUP;
@@ -219,25 +218,25 @@ static int open_engine(struct channel *c, const struct rm_device *rm, const stru
     CHECK(rm_alloc(rm, hDev, &h, profile->fifo, params, 0), "alloc channel");
 
     NVA06F_CTRL_BIND_PARAMS bind = { .engineType = engine };
-    CHECK(rm_control(rm->ctl, hClient, base + H_CHAN, NVA06F_CTRL_CMD_BIND, &bind, sizeof bind), "channel bind");
+    CHECK(rm_control(rm, base + H_CHAN, NVA06F_CTRL_CMD_BIND, &bind, sizeof bind), "channel bind");
 
     NVA06F_CTRL_GPFIFO_SCHEDULE_PARAMS schedule = { .bEnable = NV_TRUE };
     /* R470 predates bSkipEnable and checks the exact control size. */
-    size_t schedule_size = rm->branch == 470 ?
+    size_t schedule_size = rm->major_version == 470 ?
         offsetof(NVA06F_CTRL_GPFIFO_SCHEDULE_PARAMS, bSkipEnable) : sizeof schedule;
-    CHECK(rm_control(rm->ctl, hClient, base + H_CHAN, NVA06F_CTRL_CMD_GPFIFO_SCHEDULE,
+    CHECK(rm_control(rm, base + H_CHAN, NVA06F_CTRL_CMD_GPFIFO_SCHEDULE,
                      &schedule, schedule_size), "channel schedule");
 
     if (!doorbell) {
         /* RM owns the USERD area on A06F and C06F channels. */
-        CHECK(rm_map_cpu(rm->ctl, minor, hClient, hSub, base + H_CHAN, USERD_BYTES, &c->userd),
+        CHECK(rm_map_cpu(rm, hSub, base + H_CHAN, USERD_BYTES, &c->userd),
               "map channel USERD");
     } else {
         NVC36F_CTRL_GPFIFO_SET_WORK_SUBMIT_TOKEN_NOTIF_INDEX_PARAMS notify = { .index = WORK_SUBMIT_NOTIF_INDEX };
-        CHECK(rm_control(rm->ctl, hClient, base + H_CHAN, NVC36F_CTRL_CMD_GPFIFO_SET_WORK_SUBMIT_TOKEN_NOTIF_INDEX, &notify, sizeof notify), "set token notif index");
+        CHECK(rm_control(rm, base + H_CHAN, NVC36F_CTRL_CMD_GPFIFO_SET_WORK_SUBMIT_TOKEN_NOTIF_INDEX, &notify, sizeof notify), "set token notif index");
 
         NVC36F_CTRL_CMD_GPFIFO_GET_WORK_SUBMIT_TOKEN_PARAMS token = {0};
-        CHECK(rm_control(rm->ctl, hClient, base + H_CHAN, NVC36F_CTRL_CMD_GPFIFO_GET_WORK_SUBMIT_TOKEN, &token, sizeof token), "get work-submit token");
+        CHECK(rm_control(rm, base + H_CHAN, NVC36F_CTRL_CMD_GPFIFO_GET_WORK_SUBMIT_TOKEN, &token, sizeof token), "get work-submit token");
         c->token = token.workSubmitToken;
     }
 
@@ -259,10 +258,10 @@ static int open_engine(struct channel *c, const struct rm_device *rm, const stru
         CHECK(rm_alloc(rm, base + H_CHAN, &h, profile->decoder, &decoder, 0), "alloc NVDEC object");
     }
     NV906F_CTRL_GET_CLASS_ENGINEID_PARAMS engine_id = { .hObject = base + H_ENGINE };
-    CHECK(rm_control(rm->ctl, hClient, base + H_CHAN, NV906F_CTRL_GET_CLASS_ENGINEID, &engine_id, sizeof engine_id), "get class engine id");
+    CHECK(rm_control(rm, base + H_CHAN, NV906F_CTRL_GET_CLASS_ENGINEID, &engine_id, sizeof engine_id), "get class engine id");
 
     /* ---- 8. fence memory ---- */
-    CHECK(rm_sysmem_alloc(rm->gpu_fd, hClient, hDev, base + H_FENCEMEM, FENCE_BYTES, SYS_CACHED, &c->fence), "alloc fence memory");
+    CHECK(rm_sysmem_alloc(rm, base + H_FENCEMEM, FENCE_BYTES, SYS_CACHED, &c->fence), "alloc fence memory");
     CHECK(rm_map_memory_dma(rm, hSub, hVA, base + H_FENCEMEM, 0, FENCE_BYTES, DMA_4KB | DMA_COHERENT, &c->fence_va), "map fence memory");
     memset(c->fence.ptr, 0, FENCE_BYTES);
 
@@ -367,7 +366,7 @@ int channel_invalidate(const struct channel *c)
     NV0080_CTRL_DMA_INVALIDATE_TLB_PARAMS args = {
         .flags = DRF_DEF(0080, _CTRL_DMA_INVALIDATE_TLB, _ALL, _TRUE),
     };
-    return rm_control(c->rm->ctl, c->rm->client, c->rm->device, NV0080_CTRL_CMD_DMA_INVALIDATE_TLB, &args, sizeof args);
+    return rm_control(c->rm, c->rm->device, NV0080_CTRL_CMD_DMA_INVALIDATE_TLB, &args, sizeof args);
 }
 
 int channel_map(const struct channel *c, NvHandle handle, size_t bytes, NvU32 flags, uint64_t *va)
@@ -378,7 +377,7 @@ int channel_map(const struct channel *c, NvHandle handle, size_t bytes, NvU32 fl
 
 int channel_sysmem(const struct channel *c, NvHandle handle, size_t size, rm_mapping *map)
 {
-    return rm_sysmem_alloc(c->rm->gpu_fd, c->rm->client, c->rm->device, handle, size, SYS_CACHED, map);
+    return rm_sysmem_alloc(c->rm, handle, size, SYS_CACHED, map);
 }
 
 int channel_surface(const struct channel *c, NvHandle handle, size_t size, rm_mapping *map, uint64_t *va)
@@ -397,6 +396,6 @@ int channel_surface(const struct channel *c, NvHandle handle, size_t size, rm_ma
     int rc = rm_alloc(rm, rm->device, &handle, NV01_MEMORY_LOCAL_USER, &params, 0);
     if (rc)
         return rc;
-    rc = rm_map_cpu(rm->ctl, rm->card.minor_number, rm->client, rm->subdevice, handle, size, map);
+    rc = rm_map_cpu(rm, rm->subdevice, handle, size, map);
     return rc ? rc : channel_map(c, handle, size, DMA_DEFER_TLB | DMA_4KB, va);
 }
