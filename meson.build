@@ -94,7 +94,7 @@ if vdpau.found() and x11.found()
   executable('mpeg1_vdpau_ref',
     'src/trace/mpeg1_vdpau.c', 'src/decode/mpeg2_ts.c',
     include_directories: [headers, nv_headers],
-    dependencies: [vdpau, x11],
+    dependencies: [vdpau, x11, dependency('gstreamer-codecparsers-1.0')],
     build_by_default: false,
   )
 endif

@@ -1,5 +1,8 @@
 #include "mpeg2_ts.h"
 
+#define GST_USE_UNSTABLE_API
+#include <gst/codecparsers/gstmpegvideoparser.h>
+
 #include <errno.h>
 #include <limits.h>
 #include <stdio.h>
@@ -124,92 +127,59 @@ done:
     return rc;
 }
 
-struct bits {
-    const uint8_t *data;
-    size_t bytes, cursor;
-    int truncated;
-};
-
-static unsigned bits_get(struct bits *bits, unsigned count)
+static void quant_matrix_raster(uint8_t out[64], const guint8 zigzag[64])
 {
-    unsigned value = 0;
-    for (unsigned i = 0; i < count; ++i) {
-        size_t byte = bits->cursor / 8;
-        if (byte >= bits->bytes) {
-            bits->truncated = 1;
-            return 0;
-        }
-        value = (value << 1) | ((bits->data[byte] >> (7 - bits->cursor % 8)) & 1);
-        ++bits->cursor;
-    }
-    return value;
+    gst_mpeg_video_quant_matrix_get_raster_from_zigzag(out, zigzag);
 }
 
-static void read_matrix(struct bits *bits, uint8_t matrix[64])
+static int read_sequence(struct mpeg2_reader *reader, const GstMpegVideoPacket *packet)
 {
-    static const uint8_t zigzag[64] = {
-         0, 1, 8,16, 9, 2, 3,10, 17,24,32,25,18,11, 4, 5,
-        12,19,26,33,40,48,41,34, 27,20,13, 6, 7,14,21,28,
-        35,42,49,56,57,50,43,36, 29,22,15,23,30,37,44,51,
-        58,59,52,45,38,31,39,46, 53,60,61,54,47,55,62,63
-    };
-    for (unsigned i = 0; i < 64; ++i)
-        matrix[zigzag[i]] = bits_get(bits, 8);
-}
-
-static void read_sequence(struct mpeg2_reader *reader, struct bits *bits)
-{
-    static const uint8_t intra[64] = {
-         8,16,19,22,26,27,29,34, 16,16,22,24,27,29,34,37,
-        19,22,26,27,29,34,34,38, 22,22,26,27,29,34,37,40,
-        22,26,27,29,32,35,40,48, 26,27,29,32,35,40,48,58,
-        26,27,29,34,38,46,56,69, 27,29,35,38,46,56,69,83
-    };
+    GstMpegVideoSequenceHdr header = {0};
+    if (!gst_mpeg_video_packet_parse_sequence_header(packet, &header))
+        return -EINVAL;
     nvdec_mpeg2_pic_s *sequence = &reader->sequence;
     reader->progressive_420 = reader->mpeg1;
-    sequence->FrameWidth = bits_get(bits, 12);
-    sequence->FrameHeight = bits_get(bits, 12);
-    bits_get(bits, 27);
-    bits_get(bits, 10);
-    bits_get(bits, 1);
-    memcpy(sequence->quant_mat_8x8intra, intra, sizeof intra);
-    memset(sequence->quant_mat_8x8nonintra, 16, 64);
-    if (bits_get(bits, 1))
-        read_matrix(bits, sequence->quant_mat_8x8intra);
-    if (bits_get(bits, 1))
-        read_matrix(bits, sequence->quant_mat_8x8nonintra);
+    sequence->FrameWidth = header.width;
+    sequence->FrameHeight = header.height;
+    quant_matrix_raster(sequence->quant_mat_8x8intra, header.intra_quantizer_matrix);
+    quant_matrix_raster(sequence->quant_mat_8x8nonintra, header.non_intra_quantizer_matrix);
+    return 0;
 }
 
 static int read_extension(struct mpeg2_reader *reader, struct mpeg2_picture *picture,
-                          int have_picture, int *have_coding, struct bits *bits)
+                          int have_picture, int *have_coding,
+                          const GstMpegVideoPacket *packet, unsigned extension)
 {
     nvdec_mpeg2_pic_s *setup = &picture->setup;
-    switch (bits_get(bits, 4)) {
+    switch (extension) {
     case 1: {
         if (have_picture)
             return -EINVAL;
-        bits_get(bits, 8);
-        unsigned progressive = bits_get(bits, 1);
-        unsigned chroma = bits_get(bits, 2);
-        unsigned size_extension = bits_get(bits, 4);
-        reader->progressive_420 = progressive && chroma == 1 && !size_extension;
+        GstMpegVideoSequenceExt ext = {0};
+        if (!gst_mpeg_video_packet_parse_sequence_extension(packet, &ext))
+            return -EINVAL;
+        reader->progressive_420 = ext.progressive && ext.chroma_format == 1 &&
+                                  !ext.horiz_size_ext && !ext.vert_size_ext;
         break;
     }
     case 3: {
+        GstMpegVideoQuantMatrixExt ext = {0};
+        if (!gst_mpeg_video_packet_parse_quant_matrix_extension(packet, &ext))
+            return -EINVAL;
         nvdec_mpeg2_pic_s *sequence = &reader->sequence;
-        if (bits_get(bits, 1))
-            read_matrix(bits, sequence->quant_mat_8x8intra);
-        if (bits_get(bits, 1))
-            read_matrix(bits, sequence->quant_mat_8x8nonintra);
+        if (ext.load_intra_quantiser_matrix)
+            quant_matrix_raster(sequence->quant_mat_8x8intra, ext.intra_quantiser_matrix);
+        if (ext.load_non_intra_quantiser_matrix)
+            quant_matrix_raster(sequence->quant_mat_8x8nonintra, ext.non_intra_quantiser_matrix);
         /* The firmware's 4:2:0 descriptor has only one matrix of each kind. */
         uint8_t chroma[64];
-        if (bits_get(bits, 1)) {
-            read_matrix(bits, chroma);
+        if (ext.load_chroma_intra_quantiser_matrix) {
+            quant_matrix_raster(chroma, ext.chroma_intra_quantiser_matrix);
             if (memcmp(chroma, sequence->quant_mat_8x8intra, sizeof chroma))
                 return -ENOTSUP;
         }
-        if (bits_get(bits, 1)) {
-            read_matrix(bits, chroma);
+        if (ext.load_chroma_non_intra_quantiser_matrix) {
+            quant_matrix_raster(chroma, ext.chroma_non_intra_quantiser_matrix);
             if (memcmp(chroma, sequence->quant_mat_8x8nonintra, sizeof chroma))
                 return -ENOTSUP;
         }
@@ -219,26 +189,29 @@ static int read_extension(struct mpeg2_reader *reader, struct mpeg2_picture *pic
         }
         break;
     }
-    case 8:
+    case 8: {
         if (!have_picture || *have_coding)
             return -EINVAL;
-        for (unsigned i = 0; i < 4; ++i)
-            setup->f_code[i] = bits_get(bits, 4);
-        setup->intra_dc_precision = bits_get(bits, 2);
-        setup->picture_structure = bits_get(bits, 2);
-        setup->top_field_first = bits_get(bits, 1);
-        setup->frame_pred_frame_dct = bits_get(bits, 1);
-        setup->concealment_motion_vectors = bits_get(bits, 1);
-        setup->q_scale_type = bits_get(bits, 1);
-        setup->intra_vlc_format = bits_get(bits, 1);
-        setup->alternate_scan = bits_get(bits, 1);
-        unsigned repeat_first_field = bits_get(bits, 1);
-        bits_get(bits, 1);  /* chroma_420_type */
-        unsigned progressive_frame = bits_get(bits, 1);
-        if (setup->picture_structure != 3 || repeat_first_field || !progressive_frame)
+        GstMpegVideoPictureExt ext = {0};
+        if (!gst_mpeg_video_packet_parse_picture_extension(packet, &ext))
+            return -EINVAL;
+        setup->f_code[0] = ext.f_code[0][0];
+        setup->f_code[1] = ext.f_code[0][1];
+        setup->f_code[2] = ext.f_code[1][0];
+        setup->f_code[3] = ext.f_code[1][1];
+        setup->intra_dc_precision = ext.intra_dc_precision;
+        setup->picture_structure = ext.picture_structure;
+        setup->top_field_first = ext.top_field_first;
+        setup->frame_pred_frame_dct = ext.frame_pred_frame_dct;
+        setup->concealment_motion_vectors = ext.concealment_motion_vectors;
+        setup->q_scale_type = ext.q_scale_type;
+        setup->intra_vlc_format = ext.intra_vlc_format;
+        setup->alternate_scan = ext.alternate_scan;
+        if (setup->picture_structure != 3 || ext.repeat_first_field || !ext.progressive_frame)
             return -ENOTSUP;
         *have_coding = 1;
         break;
+    }
     }
     return 0;
 }
@@ -255,29 +228,42 @@ int mpeg2_next_picture(struct mpeg2_reader *reader, struct mpeg2_picture *pictur
 {
     int have_picture = 0, have_coding = 0;
     *picture = (struct mpeg2_picture){0};
-    size_t pos = start_code(reader->data, reader->size, reader->cursor);
+    size_t pos = reader->cursor;
     while (pos < reader->size) {
-        unsigned code = reader->data[pos + 3];
-        int is_slice = code >= 1 && code <= 0xaf;
-        if (have_picture && ((picture->slices && !is_slice) ||
-                             code == 0 || code == 0xb3 || code == 0xb8 || code == 0xb7))
+        if (pos > G_MAXUINT)
+            return -EOVERFLOW;
+        GstMpegVideoPacket packet = {0};
+        if (!gst_mpeg_video_parse(&packet, reader->data, reader->size, (guint)pos)) {
+            pos = reader->size;
             break;
-        size_t next = start_code(reader->data, reader->size, pos + 4);
-        struct bits bits = { .data = reader->data + pos + 4, .bytes = next - pos - 4 };
-        if (code == 0xb3)
-            read_sequence(reader, &bits);
-        else if (code == 0xb5) {
+        }
+        unsigned code = packet.type;
+        int is_slice = code >= 1 && code <= 0xaf;
+        size_t packet_start = packet.offset - 4;
+        if (have_picture && ((picture->slices && !is_slice) ||
+                             code == 0 || code == 0xb3 || code == 0xb8 || code == 0xb7)) {
+            pos = packet_start;
+            break;
+        }
+        size_t payload = packet.size < 0 ? reader->size - packet.offset : (size_t)packet.size;
+        int rc = 0;
+        if (code == 0xb3) {
+            rc = read_sequence(reader, &packet);
+        } else if (code == 0xb5) {
             if (reader->mpeg1)
                 return -ENOTSUP;
-            int rc = read_extension(reader, picture, have_picture, &have_coding, &bits);
-            if (rc)
-                return rc;
+            if (!payload)
+                return -EINVAL;
+            rc = read_extension(reader, picture, have_picture, &have_coding, &packet,
+                                reader->data[packet.offset] >> 4);
         } else if (code == 0) {
             if (!reader->progressive_420)
                 return -ENOTSUP;
+            GstMpegVideoPictureHdr header = {0};
+            if (!gst_mpeg_video_packet_parse_picture_header(&packet, &header))
+                return -EINVAL;
             picture->setup = reader->sequence;
-            bits_get(&bits, 10);  /* temporal_reference */
-            picture->setup.picture_coding_type = bits_get(&bits, 3);
+            picture->setup.picture_coding_type = header.pic_type;
             if (picture->setup.picture_coding_type < MPEG2_PICTURE_I ||
                 picture->setup.picture_coding_type > MPEG2_PICTURE_B)
                 return -ENOTSUP;
@@ -285,17 +271,16 @@ int mpeg2_next_picture(struct mpeg2_reader *reader, struct mpeg2_picture *pictur
                 nvdec_mpeg2_pic_s *setup = &picture->setup;
                 setup->picture_structure = 3;
                 setup->frame_pred_frame_dct = 1;
-                bits_get(&bits, 16); /* vbv_delay */
                 memset(setup->f_code, 15, sizeof setup->f_code);
                 if (setup->picture_coding_type != MPEG2_PICTURE_I) {
-                    setup->full_pel_fwd_vector = bits_get(&bits, 1);
-                    setup->f_code[0] = setup->f_code[1] = bits_get(&bits, 3);
+                    setup->full_pel_fwd_vector = header.full_pel_forward_vector;
+                    setup->f_code[0] = setup->f_code[1] = header.f_code[0][0];
                     if (!setup->f_code[0])
                         return -EINVAL;
                 }
                 if (setup->picture_coding_type == MPEG2_PICTURE_B) {
-                    setup->full_pel_bwd_vector = bits_get(&bits, 1);
-                    setup->f_code[2] = setup->f_code[3] = bits_get(&bits, 3);
+                    setup->full_pel_bwd_vector = header.full_pel_backward_vector;
+                    setup->f_code[2] = setup->f_code[3] = header.f_code[1][0];
                     if (!setup->f_code[2])
                         return -EINVAL;
                 }
@@ -303,16 +288,20 @@ int mpeg2_next_picture(struct mpeg2_reader *reader, struct mpeg2_picture *pictur
             }
             have_picture = 1;
         } else if (is_slice) {
-            if (!have_coding || !bits.bytes)
+            if (!have_coding || !payload)
                 return -EINVAL;
             if (!picture->slices)
-                picture->slices = reader->data + pos;
+                picture->slices = reader->data + packet_start;
             ++picture->setup.slice_count;
-            picture->slice_bytes = (reader->data + next) - picture->slices;
+            picture->slice_bytes = (reader->data + packet.offset + payload) - picture->slices;
         }
-        if (bits.truncated)
-            return -EINVAL;
-        pos = next;
+        if (rc)
+            return rc;
+        if (packet.size < 0) {
+            pos = reader->size;
+            break;
+        }
+        pos = packet.offset + packet.size;
     }
     reader->cursor = pos;
     if (!have_picture)
