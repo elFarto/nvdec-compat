@@ -97,6 +97,33 @@ static void check_ampere(void)
     assert(nvdec_encode(&p.video, words, 5, methods, 3) == -EINVAL);
 }
 
+static void check_ada(void)
+{
+    /* RTX 4080 SUPER (AD103): Ampere channel/usermode with the NVC9B0 decoder. */
+    struct gpu_info gpu = {
+        .classes = { .numClasses = 3, .classList = {
+            AMPERE_CHANNEL_GPFIFO_A, VOLTA_USERMODE_A, NVC9B0_VIDEO_DECODER } },
+        .engines = { .engineCount = 1, .engineList = { NV2080_ENGINE_TYPE_NVDEC0 } },
+    };
+    struct rm_profile p = rm_select_profile(&gpu, 620);
+    assert(p.fifo == AMPERE_CHANNEL_GPFIFO_A && p.usermode == VOLTA_USERMODE_A);
+    assert(p.decoder == NVC9B0_VIDEO_DECODER && p.suite == RM_FULL_SUITE);
+    assert(p.video.intra_top && !p.video.scratch_4dc && !p.video.vp9_firmware_parser);
+    assert(!p.video.native_nv12 && !p.video.vp9_extension && !p.video.extended_setup);
+    assert(!p.video.wide_addresses);
+    /* Ada must not fall through to the Ampere NVC7B0 profile. */
+    assert(p.decoder != NVC7B0_VIDEO_DECODER);
+    /* Every advertised class and the engine are required. */
+    for (unsigned i = 0; i < 3; ++i) {
+        NvU32 saved = gpu.classes.classList[i];
+        gpu.classes.classList[i] = 0;
+        assert(!rm_select_profile(&gpu, 620).suite);
+        gpu.classes.classList[i] = saved;
+    }
+    gpu.engines.engineCount = 0;
+    assert(!rm_select_profile(&gpu, 620).suite);
+}
+
 static void check_kepler(void)
 {
     struct gpu_info gpu = {
@@ -126,6 +153,7 @@ int main(void)
     check_kepler();
     check_channel_layouts();
     check_ampere();
+    check_ada();
     struct gpu_info gpu = {
         .arch = { .architecture = NV2080_CTRL_MC_ARCH_INFO_ARCHITECTURE_GB200,
                   .implementation = NV2080_CTRL_MC_ARCH_INFO_IMPLEMENTATION_GB205 },
