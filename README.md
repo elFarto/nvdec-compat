@@ -18,6 +18,7 @@ your GPU, [send a trace](#capture-a-trace-and-report-a-problem).
 | Rubin | Rubin GPU in Vera Rubin NVL72 | ❓ Untested | — |
 | Blackwell | **GeForce RTX 5070** | ✅ Verified | GB205 · `615.78.08`, `620.85.02` |
 | Blackwell | GeForce RTX 5080, RTX 5090, B200 | ❓ Untested | — |
+| Ada Lovelace | RTX 4080 SUPER | ✅ Verified | AD103 · `620.85.02` |
 | Ada Lovelace | GeForce RTX 4060, RTX 4070, RTX 4090 | ❓ Untested | — |
 | Hopper | H100, H200 | ❓ Untested | — |
 | Ampere | **GeForce RTX 3090** | ✅ Verified | GA102 · `620.70.10` |

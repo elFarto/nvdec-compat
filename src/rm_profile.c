@@ -25,6 +25,14 @@ static const struct rm_profile paths[] = {
         },
     },
     {
+        /* RTX 4080 SUPER (AD103). Same channel/usermode and video config as
+         * Ampere, but the decoder class is NVC9B0 rather than NVC7B0. */
+        .fifo = AMPERE_CHANNEL_GPFIFO_A, .usermode = VOLTA_USERMODE_A,
+        .decoder = NVC9B0_VIDEO_DECODER, .engine = NV2080_ENGINE_TYPE_NVDEC0,
+        .suite = RM_FULL_SUITE,
+        .video = { .intra_top = true },
+    },
+    {
         /* RTX 3090, issue #2. Application 9 for all VP9 depths. */
         .fifo = AMPERE_CHANNEL_GPFIFO_A, .usermode = VOLTA_USERMODE_A,
         .decoder = NVC7B0_VIDEO_DECODER, .engine = NV2080_ENGINE_TYPE_NVDEC0,
