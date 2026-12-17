@@ -1,0 +1,495 @@
+#include "memory.h"
+
+#include <errno.h>
+#include <stddef.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+
+#include <class/cl0002.h>
+#include <class/cl003e.h>
+#include <class/cl0040.h>
+#include <class/cl0070.h>
+#include <class/cl50a0.h>
+
+#include "transport.h"
+
+typedef struct rm_error_context_size {
+    char bytes[0xb0];
+} rm_error_context_size;
+
+static bool add_overflow(uint64_t a, uint64_t b, uint64_t *out)
+{
+    if (a > UINT64_MAX - b) {
+        return true;
+    }
+    *out = a + b;
+    return false;
+}
+
+int rm_va_space_create(rm_device *dev, rm_va_space **out)
+{
+    if (!dev || !out) {
+        return -EINVAL;
+    }
+    rm_va_space *space = calloc(1, sizeof *space);
+    if (!space) {
+        return -ENOMEM;
+    }
+    space->dev = dev;
+    NV_MEMORY_VIRTUAL_ALLOCATION_PARAMS params = {0};
+    int rc = rm_object_alloc(dev, NULL, NV01_MEMORY_VIRTUAL, &params, 0,
+                             &space->object);
+    if (rc) {
+        free(space);
+        return rc;
+    }
+    *out = space;
+    return 0;
+}
+
+void rm_va_space_destroy(rm_va_space *space)
+{
+    if (!space) {
+        return;
+    }
+    space->mappings = NULL;
+    rm_object_free(&space->object);
+    free(space);
+}
+
+int rm_va_range_alloc(rm_device *dev, rm_va_range *range,
+                      uint64_t size, uint64_t alignment, uint32_t owner,
+                      bool virtual_object)
+{
+    if (!dev || !range) {
+        return -EINVAL;
+    }
+    *range = (rm_va_range){0};
+    range->dev = dev;
+    if (!virtual_object || !dev->profile.virtual_ranges) {
+        if (!dev->va_space) {
+            return -EINVAL;
+        }
+        range->object = dev->va_space->object;
+        range->owns_object = false;
+        return 0;
+    }
+    NV_MEMORY_ALLOCATION_PARAMS params = {
+        .owner = owner,
+        .type = NVOS32_TYPE_DMA,
+        .flags = NVOS32_ALLOC_FLAGS_VIRTUAL |
+                 NVOS32_ALLOC_FLAGS_ALIGNMENT_FORCE,
+        .size = size,
+        .alignment = alignment,
+    };
+    int rc = rm_object_alloc(dev, NULL, NV50_MEMORY_VIRTUAL, &params, 0,
+                             &range->object);
+    if (rc) {
+        return rc;
+    }
+    range->owns_object = true;
+    return 0;
+}
+
+void rm_va_range_free(rm_va_range *range)
+{
+    if (!range) {
+        return;
+    }
+    if (range->owns_object) {
+        rm_object_free(&range->object);
+    }
+    *range = (rm_va_range){0};
+}
+
+static void local_params(rm_device *dev, uint64_t size,
+                         uint64_t alignment, uint32_t flags,
+                         NV_MEMORY_ALLOCATION_PARAMS *params)
+{
+    *params = (NV_MEMORY_ALLOCATION_PARAMS){0};
+    params->owner = (flags & RM_MEMORY_IMAGE) ? 0xf00 : dev->client;
+    params->type = (flags & RM_MEMORY_IMAGE) ? NVOS32_TYPE_IMAGE :
+                                              NVOS32_TYPE_DMA;
+    params->flags = NVOS32_ALLOC_FLAGS_ALIGNMENT_FORCE;
+    if (flags & RM_MEMORY_PERSISTENT) {
+        params->flags |= NVOS32_ALLOC_FLAGS_PERSISTENT_VIDMEM;
+    }
+    if (!(flags & RM_MEMORY_MAP_REQUIRED)) {
+        params->flags |= NVOS32_ALLOC_FLAGS_MAP_NOT_REQUIRED;
+    }
+    params->attr = DRF_DEF(OS32, _ATTR, _PAGE_SIZE, _4KB);
+    if (flags & RM_MEMORY_CONTIGUOUS) {
+        params->attr |= DRF_DEF(OS32, _ATTR, _PHYSICALITY, _CONTIGUOUS);
+    }
+    if (flags & RM_MEMORY_BLOCK_LINEAR) {
+        params->attr |= DRF_DEF(OS32, _ATTR, _FORMAT, _BLOCK_LINEAR);
+    }
+    if (flags & RM_MEMORY_WRITE_COMBINE) {
+        params->attr |= DRF_DEF(OS32, _ATTR, _COHERENCY, _WRITE_COMBINE);
+    }
+    params->size = size;
+    params->alignment = alignment ? alignment : 0x100;
+}
+
+static void system_params(rm_device *dev, uint64_t size,
+                          uint64_t alignment, uint32_t flags,
+                          NV_MEMORY_ALLOCATION_PARAMS *params)
+{
+    *params = (NV_MEMORY_ALLOCATION_PARAMS){0};
+    params->owner = dev->client;
+    params->type = NVOS32_TYPE_DMA;
+    params->flags = NVOS32_ALLOC_FLAGS_ALIGNMENT_FORCE;
+    if (!(flags & RM_MEMORY_MAP_REQUIRED)) {
+        params->flags |= NVOS32_ALLOC_FLAGS_MAP_NOT_REQUIRED;
+    }
+    params->attr = DRF_DEF(OS32, _ATTR, _PAGE_SIZE, _4KB) |
+                   DRF_DEF(OS32, _ATTR, _LOCATION, _PCI);
+    if (flags & RM_MEMORY_CONTIGUOUS) {
+        params->attr |= DRF_DEF(OS32, _ATTR, _PHYSICALITY, _CONTIGUOUS);
+    } else {
+        params->attr |= DRF_DEF(OS32, _ATTR, _PHYSICALITY, _NONCONTIGUOUS);
+    }
+    if (flags & RM_MEMORY_WRITE_COMBINE) {
+        params->attr |= DRF_DEF(OS32, _ATTR, _COHERENCY, _WRITE_COMBINE);
+    } else if (flags & RM_MEMORY_WRITE_BACK) {
+        params->attr |= DRF_DEF(OS32, _ATTR, _COHERENCY, _WRITE_BACK);
+    } else {
+        params->attr |= DRF_DEF(OS32, _ATTR, _COHERENCY, _CACHED);
+    }
+    params->size = size;
+    params->alignment = alignment ? alignment : 0x100;
+}
+
+int rm_memory_alloc(rm_device *dev, enum rm_memory_kind kind,
+                    uint64_t size, uint64_t alignment, uint32_t flags,
+                    rm_memory **out)
+{
+    if (!dev || !out || !size || (kind != RM_MEMORY_SYSTEM &&
+                                  kind != RM_MEMORY_LOCAL)) {
+        return -EINVAL;
+    }
+    rm_memory *memory = calloc(1, sizeof *memory);
+    if (!memory) {
+        return -ENOMEM;
+    }
+    memory->dev = dev;
+    memory->kind = kind;
+    memory->size = size;
+    memory->refs = 1;
+
+    NV_MEMORY_ALLOCATION_PARAMS params = {0};
+    uint32_t cls;
+    if (kind == RM_MEMORY_SYSTEM) {
+        system_params(dev, size, alignment, flags, &params);
+        cls = NV01_MEMORY_SYSTEM;
+    } else {
+        local_params(dev, size, alignment, flags, &params);
+        cls = NV01_MEMORY_LOCAL_USER;
+    }
+    int rc = rm_object_alloc(dev, NULL, cls, &params, 0, &memory->object);
+    if (rc) {
+        free(memory);
+        return rc;
+    }
+    *out = memory;
+    return 0;
+}
+
+int rm_memory_ref(rm_memory *memory)
+{
+    if (!memory || !memory->dev) {
+        return -EINVAL;
+    }
+    pthread_mutex_lock(&memory->dev->rm_lock);
+    ++memory->refs;
+    pthread_mutex_unlock(&memory->dev->rm_lock);
+    return 0;
+}
+
+void rm_memory_unref(rm_memory *memory)
+{
+    if (!memory || !memory->dev) {
+        return;
+    }
+    pthread_mutex_lock(&memory->dev->rm_lock);
+    bool last = --memory->refs == 0;
+    pthread_mutex_unlock(&memory->dev->rm_lock);
+    if (!last) {
+        return;
+    }
+    rm_object_free(&memory->object);
+    free(memory);
+}
+
+int rm_memory_cpu_map(rm_memory *memory, uint64_t offset, uint64_t size,
+                      rm_cpu_mapping *out)
+{
+    if (!memory || !memory->dev || !out || !size) {
+        return -EINVAL;
+    }
+    uint64_t end;
+    if (add_overflow(offset, size, &end) || end > memory->size) {
+        return -EINVAL;
+    }
+    rm_device *dev = memory->dev;
+    if (!dev->backend.abi || !dev->backend.abi->map_cpu) {
+        return -ENOTSUP;
+    }
+
+    /* Map the whole object at offset zero, then present the requested view. */
+    rm_cpu_mapping mapping = {0};
+    int rc = dev->backend.abi->map_cpu(dev, memory->kind,
+                                       memory->object.handle,
+                                       memory->size, &mapping);
+    if (rc) {
+        return rc;
+    }
+    mapping.ptr = (char *)mapping.ptr + offset;
+    *out = mapping;
+    return 0;
+}
+
+void rm_memory_cpu_unmap(rm_memory *memory, rm_cpu_mapping *map)
+{
+    (void)memory;
+    if (!map || !map->base) {
+        return;
+    }
+    munmap(map->base, map->maplen);
+    *map = (rm_cpu_mapping){0};
+}
+
+static int map_gpu_locked(rm_device *dev, rm_va_range *range,
+                          rm_region region, uint32_t flags,
+                          rm_gpu_mapping *out)
+{
+    if (!dev->va_space) {
+        return -EINVAL;
+    }
+    if (!region.memory || region.memory->dev != dev || !region.size ||
+        !out) {
+        return -EINVAL;
+    }
+    uint64_t region_end;
+    if (add_overflow(region.offset, region.size, &region_end) ||
+        region_end > region.memory->size) {
+        return -EINVAL;
+    }
+    if (!dev->backend.abi || !dev->backend.abi->map_dma) {
+        return -ENOTSUP;
+    }
+
+    if (range && (range->dev != dev || !range->object.handle)) {
+        return -EINVAL;
+    }
+    NvHandle h_dma = range ? range->object.handle :
+                             dev->va_space->object.handle;
+    uint64_t va = 0;
+    int rc = dev->backend.abi->map_dma(dev, dev->device, h_dma,
+                                       region.memory->object.handle,
+                                       region.offset, region.size, flags, &va);
+    if (rc) {
+        return rc;
+    }
+    uint64_t va_end;
+    if (add_overflow(va, region.size, &va_end)) {
+        if (dev->backend.abi->unmap_dma) {
+            dev->backend.abi->unmap_dma(dev, dev->device, h_dma,
+                                        region.memory->object.handle, 0,
+                                        va, region.size);
+        }
+        return -EOVERFLOW;
+    }
+
+    *out = (rm_gpu_mapping){
+        .region = region,
+        .space = dev->va_space,
+        .va = va,
+        .flags = flags,
+        .tlb_pending = (flags & RM_GPU_MAP_DEFER_TLB) != 0,
+        .h_dma = h_dma,
+        .next = dev->va_space->mappings,
+        .prev = NULL,
+    };
+    if (out->tlb_pending) {
+        dev->va_space->tlb_needs_flush = true;
+    }
+    if (dev->va_space->mappings) {
+        dev->va_space->mappings->prev = out;
+    }
+    dev->va_space->mappings = out;
+    return 0;
+}
+
+int rm_memory_gpu_map_range(rm_device *dev, rm_va_range *range,
+                            rm_region region, uint32_t flags,
+                            rm_gpu_mapping *out)
+{
+    if (!dev) {
+        return -EINVAL;
+    }
+    pthread_mutex_lock(&dev->rm_lock);
+    int rc = map_gpu_locked(dev, range, region, flags, out);
+    pthread_mutex_unlock(&dev->rm_lock);
+    return rc;
+}
+
+int rm_memory_gpu_map(rm_device *dev, rm_region region,
+                      uint32_t flags, rm_gpu_mapping *out)
+{
+    return rm_memory_gpu_map_range(dev, NULL, region, flags, out);
+}
+
+void rm_memory_gpu_unmap(rm_device *dev, rm_gpu_mapping *map)
+{
+    if (!dev || !map || !map->space || !map->va) {
+        return;
+    }
+    rm_va_space *space = map->space;
+    pthread_mutex_lock(&dev->rm_lock);
+    for (rm_gpu_mapping *it = space->mappings; it; it = it->next) {
+        if (it != map) {
+            continue;
+        }
+        if (it->prev) {
+            it->prev->next = it->next;
+        } else {
+            space->mappings = it->next;
+        }
+        if (it->next) {
+            it->next->prev = it->prev;
+        }
+        break;
+    }
+
+    bool deferred = map->tlb_pending;
+    uint32_t unmap_flags = deferred ?
+        DRF_DEF(OS47, _FLAGS, _DEFER_TLB_INVALIDATION, _TRUE) : 0;
+    int rc = -ENOTSUP;
+    if (dev->backend.abi && dev->backend.abi->unmap_dma) {
+        rc = dev->backend.abi->unmap_dma(dev, dev->device, map->h_dma,
+                                         map->region.memory->object.handle,
+                                         unmap_flags, map->va, 0);
+    }
+    if (rc || deferred) {
+        space->tlb_needs_flush = true;
+    }
+    *map = (rm_gpu_mapping){0};
+    pthread_mutex_unlock(&dev->rm_lock);
+}
+
+static int invalidate_tlb_locked(rm_device *dev)
+{
+    if (!dev->va_space) {
+        return -EINVAL;
+    }
+    if (!dev->backend.abi || !dev->backend.abi->invalidate_tlb) {
+        return -ENOTSUP;
+    }
+    int rc = dev->backend.abi->invalidate_tlb(dev,
+                                              dev->va_space->object.handle,
+                                              true);
+    if (rc) {
+        return rc;
+    }
+    dev->va_space->tlb_needs_flush = false;
+    for (rm_gpu_mapping *it = dev->va_space->mappings; it; it = it->next) {
+        it->tlb_pending = false;
+    }
+    return 0;
+}
+
+int rm_tlb_invalidate(rm_device *dev)
+{
+    if (!dev) {
+        return -EINVAL;
+    }
+    pthread_mutex_lock(&dev->rm_lock);
+    int rc = invalidate_tlb_locked(dev);
+    pthread_mutex_unlock(&dev->rm_lock);
+    return rc;
+}
+
+int rm_tlb_invalidate_if_pending(rm_device *dev)
+{
+    if (!dev) {
+        return -EINVAL;
+    }
+    pthread_mutex_lock(&dev->rm_lock);
+    int rc = 0;
+    if (dev->va_space && dev->va_space->tlb_needs_flush) {
+        rc = invalidate_tlb_locked(dev);
+    }
+    pthread_mutex_unlock(&dev->rm_lock);
+    return rc;
+}
+
+int rm_error_context_create(rm_device *dev, rm_error_context **out)
+{
+    if (!dev || !out) {
+        return -EINVAL;
+    }
+    rm_error_context *ctx = calloc(1, sizeof *ctx);
+    if (!ctx) {
+        return -ENOMEM;
+    }
+    ctx->dev = dev;
+    const uint64_t bytes = sizeof(rm_error_context_size);
+    int rc = rm_memory_alloc(dev, RM_MEMORY_SYSTEM, bytes, 0,
+                             RM_MEMORY_NONCONTIGUOUS | RM_MEMORY_WRITE_BACK,
+                             &ctx->memory);
+    if (rc) {
+        goto err;
+    }
+    rc = rm_memory_cpu_map(ctx->memory, 0, bytes, &ctx->cpu);
+    if (rc) {
+        goto err_memory;
+    }
+    memset(ctx->cpu.ptr, 0, (size_t)bytes);
+    rc = rm_memory_gpu_map(dev, (rm_region){
+                               .memory = ctx->memory,
+                               .offset = 0,
+                               .size = bytes,
+                           }, RM_GPU_MAP_COHERENT, &ctx->gpu);
+    if (rc) {
+        goto err_cpu;
+    }
+    ctx->va = ctx->gpu.va;
+
+    NV_CONTEXT_DMA_ALLOCATION_PARAMS params = {
+        .flags = DRF_DEF(OS03, _FLAGS, _TYPE, _NOTIFIER) |
+                 DRF_DEF(OS03, _FLAGS, _HASH_TABLE, _DISABLE),
+        .hMemory = ctx->memory->object.handle,
+        .limit = bytes - 1,
+    };
+    rc = rm_object_alloc(dev, NULL, NV01_CONTEXT_DMA_FROM_MEMORY,
+                         &params, 0, &ctx->dma);
+    if (rc) {
+        goto err_gpu;
+    }
+    *out = ctx;
+    return 0;
+
+err_gpu:
+    rm_memory_gpu_unmap(dev, &ctx->gpu);
+err_cpu:
+    rm_memory_cpu_unmap(ctx->memory, &ctx->cpu);
+err_memory:
+    rm_memory_unref(ctx->memory);
+err:
+    free(ctx);
+    return rc;
+}
+
+void rm_error_context_destroy(rm_error_context *ctx)
+{
+    if (!ctx) {
+        return;
+    }
+    rm_object_free(&ctx->dma);
+    rm_memory_gpu_unmap(ctx->dev, &ctx->gpu);
+    rm_memory_cpu_unmap(ctx->memory, &ctx->cpu);
+    rm_memory_unref(ctx->memory);
+    free(ctx);
+}

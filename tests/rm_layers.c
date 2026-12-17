@@ -1,0 +1,915 @@
+#include <errno.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <unistd.h>
+
+#include <class/cl003e.h>
+#include <class/cl0040.h>
+#include <class/cl2080.h>
+#include <class/cla06f.h>
+#include <class/clca6f.h>
+#include <class/clc06f.h>
+#include <class/clc361.h>
+#include <class/clc56f.h>
+#include <class/clc661.h>
+#include <class/clc7b0.h>
+#include <class/clcfb0.h>
+#include <class/clc2b0.h>
+#include <class/cl50a0.h>
+#include <classes/dma-copy/clc1b5.h>
+#include <classes/host/clc46f.h>
+#include <classes/video/clc9b0.h>
+#include <ctrl/ctrl906f.h>
+#include <ctrl/ctrlc36f.h>
+
+#include <drm_fourcc.h>
+
+#include "drm/layout.h"
+#include "kepler.h"
+#include "rm/backend.h"
+#include "rm/channel.h"
+#include "rm/device.h"
+#include "rm/memory.h"
+#include "rm/profile.h"
+#include "rm/semaphore.h"
+#include "rm/surface.h"
+#include "rm/transport.h"
+
+#define CHECK(cond) do { \
+    if (!(cond)) { \
+        fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); \
+        return 1; \
+    } \
+} while (0)
+
+#define CHECK_RC(expr) do { \
+    int check_rc_ = (expr); \
+    if (check_rc_) { \
+        fprintf(stderr, "FAIL %s:%d: %s -> %d\n", __FILE__, __LINE__, #expr, check_rc_); \
+        return 1; \
+    } \
+} while (0)
+
+typedef struct fake_abi_state {
+    uint32_t handle;
+    uint32_t next_va;
+    uint32_t alloc_count;
+    uint32_t free_count;
+    uint32_t control_count;
+    uint32_t map_cpu_count;
+    uint32_t map_dma_count;
+    uint32_t unmap_dma_count;
+    uint32_t invalidate_count;
+    uint32_t seen_classes[64];
+    uint32_t seen_count;
+    NV_MEMORY_ALLOCATION_PARAMS last_local_params;
+    bool have_local_params;
+    NV_MEMORY_ALLOCATION_PARAMS last_system_params;
+    bool have_system_params;
+    uint32_t last_map_dma_flags;
+    NvHandle last_dma_handle;
+    NvHandle last_mem_handle;
+} fake_abi_state;
+
+static fake_abi_state fake;
+
+static void fake_reset(void)
+{
+    fake = (fake_abi_state){0};
+    fake.next_va = 0x10000000;
+}
+
+static bool fake_saw_class(uint32_t cls)
+{
+    for (uint32_t i = 0; i < fake.seen_count && i < 64; ++i) {
+        if (fake.seen_classes[i] == cls) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static int fake_alloc(rm_device *dev, NvHandle parent, NvHandle *handle,
+                      uint32_t cls, void *params, uint32_t size)
+{
+    (void)dev;
+    (void)parent;
+    (void)size;
+    if (!handle) {
+        return -EINVAL;
+    }
+    if (cls == NV01_MEMORY_LOCAL_USER && params) {
+        memcpy(&fake.last_local_params, params,
+               sizeof fake.last_local_params);
+        fake.have_local_params = true;
+    } else if (cls == NV01_MEMORY_SYSTEM && params) {
+        memcpy(&fake.last_system_params, params,
+               sizeof fake.last_system_params);
+        fake.have_system_params = true;
+    }
+    if (fake.seen_count < 64) {
+        fake.seen_classes[fake.seen_count++] = cls;
+    }
+    *handle = ++fake.handle;
+    ++fake.alloc_count;
+    return 0;
+}
+
+static int fake_free(rm_device *dev, NvHandle parent, NvHandle object)
+{
+    (void)dev;
+    (void)parent;
+    (void)object;
+    ++fake.free_count;
+    return 0;
+}
+
+static int fake_control(rm_device *dev, NvHandle object, uint32_t cmd,
+                        void *params, size_t size)
+{
+    (void)dev;
+    (void)object;
+    (void)size;
+    ++fake.control_count;
+    if (cmd == NV906F_CTRL_GET_CLASS_ENGINEID &&
+        size >= sizeof(NV906F_CTRL_GET_CLASS_ENGINEID_PARAMS)) {
+        NV906F_CTRL_GET_CLASS_ENGINEID_PARAMS *id = params;
+        id->classID = 0xabc;
+        id->engineID = 0xdef;
+        id->classEngineID = 0x1234;
+    } else if (cmd == NVC36F_CTRL_CMD_GPFIFO_GET_WORK_SUBMIT_TOKEN &&
+               size >= sizeof(NVC36F_CTRL_CMD_GPFIFO_GET_WORK_SUBMIT_TOKEN_PARAMS)) {
+        NVC36F_CTRL_CMD_GPFIFO_GET_WORK_SUBMIT_TOKEN_PARAMS *token = params;
+        token->workSubmitToken = 0x55;
+    }
+    return 0;
+}
+
+static int fake_map_cpu(rm_device *dev, enum rm_memory_kind kind,
+                        NvHandle memory, uint64_t length,
+                        rm_cpu_mapping *out)
+{
+    (void)dev;
+    (void)kind;
+    (void)memory;
+    if (!out || !length) {
+        return -EINVAL;
+    }
+    size_t page = (size_t)sysconf(_SC_PAGESIZE);
+    size_t maplen = ((size_t)length + page - 1) / page * page;
+    void *base = mmap(NULL, maplen, PROT_READ | PROT_WRITE,
+                      MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (base == MAP_FAILED) {
+        return -errno;
+    }
+    *out = (rm_cpu_mapping){
+        .ptr = base,
+        .base = base,
+        .maplen = maplen,
+    };
+    ++fake.map_cpu_count;
+    return 0;
+}
+
+static int fake_map_dma(rm_device *dev, NvHandle device, NvHandle dma,
+                        NvHandle memory, uint64_t offset, uint64_t length,
+                        uint32_t flags, uint64_t *va_out)
+{
+    (void)dev;
+    (void)device;
+    (void)offset;
+    if (!va_out || !length) {
+        return -EINVAL;
+    }
+    uint64_t va = (fake.next_va + 0xfffULL) & ~0xfffULL;
+    fake.next_va = (uint32_t)(va + ((length + 0xfffULL) & ~0xfffULL));
+    fake.last_map_dma_flags = flags;
+    fake.last_dma_handle = dma;
+    fake.last_mem_handle = memory;
+    ++fake.map_dma_count;
+    *va_out = va;
+    return 0;
+}
+
+static int fake_unmap_dma(rm_device *dev, NvHandle device, NvHandle dma,
+                          NvHandle memory, uint32_t flags, uint64_t dma_offset,
+                          uint64_t length)
+{
+    (void)dev;
+    (void)device;
+    (void)dma;
+    (void)memory;
+    (void)flags;
+    (void)dma_offset;
+    (void)length;
+    ++fake.unmap_dma_count;
+    return 0;
+}
+
+static int fake_invalidate_tlb(rm_device *dev, NvHandle vaspace, bool all)
+{
+    (void)dev;
+    (void)vaspace;
+    (void)all;
+    ++fake.invalidate_count;
+    return 0;
+}
+
+static const rm_abi_ops fake_abi = {
+    .name = "fake",
+    .alloc = fake_alloc,
+    .control = fake_control,
+    .free = fake_free,
+    .map_cpu = fake_map_cpu,
+    .map_dma = fake_map_dma,
+    .unmap_dma = fake_unmap_dma,
+    .invalidate_tlb = fake_invalidate_tlb,
+};
+
+static void add_class(rm_capabilities *caps, uint32_t cls)
+{
+    caps->classes[caps->class_count++] = cls;
+}
+
+static void add_engine(rm_capabilities *caps, uint32_t engine)
+{
+    caps->engines[caps->engine_count++] = engine;
+}
+
+static void ampere_caps(rm_capabilities *caps)
+{
+    *caps = (rm_capabilities){0};
+    caps->architecture = 0x170;
+    add_class(caps, AMPERE_CHANNEL_GPFIFO_A);
+    add_class(caps, VOLTA_USERMODE_A);
+    add_class(caps, NVC9B0_VIDEO_DECODER);
+    add_engine(caps, NV2080_ENGINE_TYPE_NVDEC0);
+}
+
+static void blackwell_caps(rm_capabilities *caps)
+{
+    *caps = (rm_capabilities){0};
+    caps->architecture = 0x190;
+    add_class(caps, BLACKWELL_CHANNEL_GPFIFO_B);
+    add_class(caps, HOPPER_USERMODE_A);
+    add_class(caps, NVCFB0_VIDEO_DECODER);
+    add_engine(caps, NV2080_ENGINE_TYPE_NVDEC0);
+}
+
+static void pascal_caps(rm_capabilities *caps)
+{
+    *caps = (rm_capabilities){0};
+    caps->architecture = 0x140;
+    add_class(caps, PASCAL_CHANNEL_GPFIFO_A);
+    add_class(caps, NVC2B0_VIDEO_DECODER);
+    add_class(caps, PASCAL_DMA_COPY_B);
+    add_engine(caps, NV2080_ENGINE_TYPE_NVDEC0);
+    add_engine(caps, NV2080_ENGINE_TYPE_COPY0);
+}
+
+static void kepler_caps(rm_capabilities *caps)
+{
+    *caps = (rm_capabilities){0};
+    caps->architecture = 0xe0;
+    caps->implementation = 4;
+    add_class(caps, KEPLER_CHANNEL_GPFIFO_A);
+    add_class(caps, GK104_MSVLD);
+    add_class(caps, GK104_MSPDEC);
+    add_engine(caps, NV2080_ENGINE_TYPE_BSP);
+    add_engine(caps, NV2080_ENGINE_TYPE_VP);
+}
+
+static void fake_device_init(rm_device *dev, const rm_profile *profile)
+{
+    *dev = (rm_device){0};
+    pthread_mutex_init(&dev->rm_lock, NULL);
+    dev->driver.major = 610;
+    dev->client = 0x100;
+    dev->device = 0x200;
+    dev->subdevice = 0x300;
+    dev->backend.abi = &fake_abi;
+    if (profile) {
+        dev->profile = *profile;
+    }
+}
+
+static nv_layout_caps simple_layout_caps(void)
+{
+    nv_layout_caps caps = {0};
+    caps.supported_fourccs[0] = DRM_FORMAT_NV12;
+    caps.supported_fourccs[1] = DRM_FORMAT_P010;
+    caps.fourcc_count = 2;
+    caps.pitch_alignment = 256;
+    caps.row_alignment = 1;
+    caps.plane_alignment = 256;
+    caps.allocation_alignment = 256;
+    caps.max_width = 8192;
+    caps.max_height = 8192;
+    return caps;
+}
+
+static int test_layout(void)
+{
+    const nv_format *nv12 = nv_format_find(DRM_FORMAT_NV12);
+    CHECK(nv12 && nv12->plane_count == 2 && nv12->bit_depth == 8);
+    const nv_format *p010 = nv_format_find(DRM_FORMAT_P010);
+    CHECK(p010 && p010->plane_count == 2 && p010->bit_depth == 10 &&
+          p010->container_bits == 16);
+    CHECK(nv_format_find(0xdeadbeef) == NULL);
+    size_t format_count = 0;
+    CHECK(nv_format_table(&format_count) != NULL && format_count >= 10);
+
+    nv_layout_caps caps = simple_layout_caps();
+    nv_layout layout = {0};
+    CHECK_RC(nv_layout_select(&caps, 640, 360, DRM_FORMAT_NV12,
+                              NV_SURFACE_USAGE_DECODE, &layout));
+    CHECK(layout.object_count == 1 && layout.plane_count == 2);
+    CHECK(layout.planes[0].pitch == 768 && layout.planes[0].padded_rows == 360);
+    CHECK(layout.planes[0].offset == 0);
+    CHECK(layout.planes[1].pitch == 768 && layout.planes[1].padded_rows == 180);
+    CHECK(layout.planes[1].offset == 768u * 360u);
+    CHECK(layout.image_size == 768u * 360u + 768u * 180u);
+    CHECK(layout.allocation_size == layout.image_size);
+
+    CHECK(nv_layout_select(&caps, 9000, 360, DRM_FORMAT_NV12,
+                           NV_SURFACE_USAGE_DECODE, &layout) == -ERANGE);
+    CHECK(nv_layout_select(&caps, 640, 360, DRM_FORMAT_YUV444,
+                           NV_SURFACE_USAGE_DECODE, &layout) == -ENOTSUP);
+    CHECK(nv_layout_select(&caps, 640, 360, DRM_FORMAT_NV12, 0,
+                           &layout) == -EINVAL);
+
+    caps.pitch_alignment = 64;
+    caps.row_alignment = 16;
+    caps.plane_alignment = 0x4000;
+    CHECK_RC(nv_layout_select(&caps, 640, 360, DRM_FORMAT_NV12,
+                              NV_SURFACE_USAGE_DECODE, &layout));
+    CHECK(layout.planes[0].pitch == 640);
+    CHECK(layout.planes[0].padded_rows == 368);
+    CHECK(layout.planes[1].pitch == 640);
+    CHECK(layout.planes[1].padded_rows == 192);
+    CHECK(layout.planes[1].offset == 0x3c000);
+    CHECK(layout.image_size == 0x5a000);
+    return 0;
+}
+
+static int test_profile_and_backend(void)
+{
+    rm_capabilities caps = {0};
+    rm_profile profile = {0};
+
+    blackwell_caps(&caps);
+    CHECK_RC(rm_profile_select(610, &caps, &profile));
+    CHECK(profile.kind == RM_PROFILE_BLACKWELL);
+    CHECK(profile.decoder == NVCFB0_VIDEO_DECODER);
+    CHECK(profile.usermode == HOPPER_USERMODE_A);
+    CHECK(profile.virtual_ranges);
+    CHECK(profile.suite == RM_FULL_SUITE);
+    CHECK(profile.layout.pitch_alignment == 256);
+    CHECK(profile.layout.fourcc_count == 10);
+    CHECK(rm_profile_select(580, &caps, &profile) == -ENOTSUP);
+
+    ampere_caps(&caps);
+    CHECK_RC(rm_profile_select(580, &caps, &profile));
+    CHECK(profile.kind == RM_PROFILE_AMPERE);
+    CHECK(profile.decoder == NVC9B0_VIDEO_DECODER);
+    CHECK(profile.copy_class == 0);
+    CHECK(profile.layout.pitch_alignment == 256);
+    CHECK_RC(rm_profile_select(610, &caps, &profile));
+    CHECK(profile.kind == RM_PROFILE_AMPERE);
+
+    caps = (rm_capabilities){0};
+    caps.architecture = 0x170;
+    add_class(&caps, AMPERE_CHANNEL_GPFIFO_A);
+    add_class(&caps, VOLTA_USERMODE_A);
+    add_class(&caps, NVC7B0_VIDEO_DECODER);
+    add_engine(&caps, NV2080_ENGINE_TYPE_NVDEC0);
+    CHECK_RC(rm_profile_select(580, &caps, &profile));
+    CHECK(profile.decoder == NVC7B0_VIDEO_DECODER);
+
+    pascal_caps(&caps);
+    CHECK_RC(rm_profile_select(580, &caps, &profile));
+    CHECK(profile.kind == RM_PROFILE_PASCAL);
+    CHECK(profile.decoder == NVC2B0_VIDEO_DECODER);
+    CHECK(profile.copy_class == PASCAL_DMA_COPY_B);
+    CHECK(profile.layout.fourcc_count == 1);
+    CHECK_RC(rm_profile_select(610, &caps, &profile));
+
+    kepler_caps(&caps);
+    CHECK_RC(rm_profile_select(470, &caps, &profile));
+    CHECK(profile.kind == RM_PROFILE_KEPLER);
+    CHECK(profile.fifo == KEPLER_CHANNEL_GPFIFO_A);
+    CHECK(profile.decoder == GK104_MSVLD);
+    CHECK(profile.reconstruction_class == GK104_MSPDEC);
+    CHECK(!profile.virtual_ranges);
+    CHECK(profile.layout.max_width == 4096);
+    CHECK(rm_profile_select(580, &caps, &profile) == -ENOTSUP);
+    caps.implementation = 3;
+    CHECK(rm_profile_select(470, &caps, &profile) == -ENOTSUP);
+
+    ampere_caps(&caps);
+    caps.engine_count = 0;
+    CHECK(rm_profile_select(580, &caps, &profile) == -ENOTSUP);
+
+    const rm_abi_ops *abi470 = rm_abi_select(470);
+    const rm_abi_ops *abi580 = rm_abi_select(595);
+    const rm_abi_ops *abi610 = rm_abi_select(620);
+    CHECK(abi470 && abi580 && abi610);
+    CHECK(rm_abi_select(555) == NULL);
+    CHECK(rm_abi_select(580) == abi580 && rm_abi_select(590) == abi580);
+    CHECK(rm_abi_select(610) == abi610 && rm_abi_select(615) == abi610);
+
+    const rm_channel_ops *ops;
+    ops = rm_channel_ops_select(RM_PROFILE_KEPLER);
+    CHECK(ops && !ops->doorbell && !ops->use_virtual_range &&
+          ops->host_semaphore == NV_SEM_METHOD_C06F &&
+          ops->decoder_watchdog == 0x13ffffff &&
+          ops->reconstruction_watchdog == 0x0effffff);
+    ops = rm_channel_ops_select(RM_PROFILE_PASCAL);
+    CHECK(ops && !ops->doorbell && ops->use_virtual_range &&
+          ops->host_semaphore == NV_SEM_METHOD_C06F &&
+          ops->virtual_range_bytes == 0x1500 &&
+          ops->virtual_range_alignment == 0x2000);
+    ops = rm_channel_ops_select(RM_PROFILE_AMPERE);
+    CHECK(ops && ops->doorbell && ops->use_virtual_range &&
+          ops->host_semaphore == NV_SEM_METHOD_CA6F);
+    ops = rm_channel_ops_select(RM_PROFILE_BLACKWELL);
+    CHECK(ops && ops->doorbell && ops->use_virtual_range &&
+          ops->host_semaphore == NV_SEM_METHOD_CA6F);
+    CHECK(rm_channel_ops_select(RM_PROFILE_NONE) == NULL);
+
+    blackwell_caps(&caps);
+    CHECK_RC(rm_profile_select(610, &caps, &profile));
+    rm_backend backend = {0};
+    CHECK_RC(rm_backend_select(610, &profile, &backend));
+    CHECK(backend.abi == abi610 && backend.channel != NULL);
+    CHECK(rm_backend_select(555, &profile, &backend) == -ENOTSUP);
+
+    rm_inventory inventory = {0};
+    rm_card_info card = {0};
+    card.raw.valid = true;
+    card.gpu_id = 0x12345678;
+    card.minor_number = 1;
+    card.pci.domain = 0;
+    card.pci.bus = 2;
+    card.pci.slot = 3;
+    card.pci.function = 1;
+    inventory.driver.major = 610;
+    inventory.count = 1;
+    inventory.cards[0] = card;
+    rm_device *opened = NULL;
+    CHECK(rm_open(NULL, &inventory, &card) == -EINVAL);
+    CHECK(rm_open(&opened, &inventory, NULL) == -EINVAL);
+    card.raw.valid = false;
+    CHECK(rm_open(&opened, &inventory, &card) == -EINVAL);
+    card.raw.valid = true;
+    inventory.count = 0;
+    CHECK(rm_open(&opened, &inventory, &card) == -ENOENT);
+    inventory.count = 1;
+    inventory.cards[0] = card;
+    inventory.driver.major = 555;
+    CHECK(rm_open(&opened, &inventory, &card) == -ENOTSUP);
+    CHECK(opened == NULL);
+    return 0;
+}
+
+static uint32_t pb_inc(uint32_t subch, uint32_t method, uint32_t count)
+{
+    return (NVC46F_DMA_INCR_OPCODE_VALUE << 29) |
+           ((uint32_t)count << 16) |
+           ((uint32_t)subch << 13) |
+           (method >> 2);
+}
+
+static int test_encoders(void)
+{
+    uint32_t words[64];
+    nv_cmd_writer writer = {0};
+    const uint64_t address = 0x0000001234567800ULL;
+
+    channel_writer_init(&writer, words, sizeof words / sizeof *words);
+    CHECK_RC(channel_encode_set_object(NULL, &writer, 2, 0x1234));
+    CHECK(writer.count == 2);
+    CHECK(words[0] == pb_inc(2, NVCA6F_SET_OBJECT, 1));
+    CHECK(words[1] == 0x1234);
+
+    channel_writer_init(&writer, words, sizeof words / sizeof *words);
+    CHECK_RC(channel_encode_semaphore(NULL, &writer, 0,
+                                      NV_SEM_METHOD_C06F, NV_SEM_RELEASE,
+                                      address, 99));
+    CHECK(writer.count == 5);
+    CHECK(words[0] == pb_inc(0, NVC06F_SEMAPHOREA, 4));
+    CHECK(words[1] == (uint32_t)(address >> 32));
+    CHECK(words[2] == (uint32_t)address);
+    CHECK(words[3] == 99);
+    CHECK(words[4] == (DRF_DEF(C06F, _SEMAPHORED, _OPERATION, _RELEASE) |
+                       DRF_DEF(C06F, _SEMAPHORED, _RELEASE_SIZE, _4BYTE) |
+                       DRF_DEF(C06F, _SEMAPHORED, _RELEASE_WFI, _DIS)));
+
+    channel_writer_init(&writer, words, sizeof words / sizeof *words);
+    CHECK_RC(channel_encode_semaphore(NULL, &writer, 0,
+                                      NV_SEM_METHOD_C06F, NV_SEM_ACQUIRE,
+                                      address, 7));
+    CHECK(writer.count == 5);
+    CHECK(words[4] == DRF_DEF(C06F, _SEMAPHORED, _OPERATION, _ACQUIRE));
+
+    channel_writer_init(&writer, words, sizeof words / sizeof *words);
+    CHECK_RC(channel_encode_semaphore(NULL, &writer, 2,
+                                      NV_SEM_METHOD_CA6F, NV_SEM_ACQUIRE,
+                                      address, 5));
+    CHECK(writer.count == 6);
+    CHECK(words[0] == pb_inc(2, NVCA6F_SEM_ADDR_LO, 5));
+    CHECK(words[1] == (uint32_t)address);
+    CHECK(words[2] == (uint32_t)(address >> 32));
+    CHECK(words[3] == 5 && words[4] == 0);
+    CHECK(words[5] == DRF_DEF(CA6F, _SEM_EXECUTE, _OPERATION, _ACQUIRE));
+
+    channel_writer_init(&writer, words, sizeof words / sizeof *words);
+    CHECK_RC(channel_encode_semaphore(NULL, &writer, 2,
+                                      NV_SEM_METHOD_VIDEO, NV_SEM_RELEASE,
+                                      address, 3));
+    CHECK(writer.count == 6);
+    CHECK(words[0] == pb_inc(2, NVC9B0_SEMAPHORE_A, 3));
+    CHECK(words[1] == (uint32_t)(address >> 32));
+    CHECK(words[2] == (uint32_t)address && words[3] == 3);
+    CHECK(words[4] == pb_inc(2, NVC9B0_SEMAPHORE_D, 1));
+    CHECK(words[5] == (DRF_DEF(C9B0, _SEMAPHORE_D, _OPERATION, _RELEASE) |
+                       DRF_DEF(C9B0, _SEMAPHORE_D, _STRUCTURE_SIZE, _FOUR)));
+    CHECK(channel_encode_semaphore(NULL, &writer, 2, NV_SEM_METHOD_VIDEO,
+                                   NV_SEM_ACQUIRE, address, 3) == -ENOTSUP);
+
+    channel_writer_init(&writer, words, sizeof words / sizeof *words);
+    CHECK_RC(channel_encode_semaphore(NULL, &writer, 4,
+                                      NV_SEM_METHOD_VIDEO_EXECUTE,
+                                      NV_SEM_RELEASE, address, 9));
+    CHECK(writer.count == 6);
+    CHECK(words[4] == pb_inc(4, NVC9B0_EXECUTE, 1));
+    CHECK(words[5] == 1);
+
+    channel_writer_init(&writer, words, sizeof words / sizeof *words);
+    CHECK(channel_encode_semaphore(NULL, &writer, 0, NV_SEM_METHOD_CA6F,
+                                   NV_SEM_RELEASE, address | 2, 1) == -EINVAL);
+    CHECK(channel_encode_semaphore(NULL, &writer, 8, NV_SEM_METHOD_CA6F,
+                                   NV_SEM_RELEASE, address, 1) == -EINVAL);
+    const uint32_t value = 1;
+    CHECK(channel_write_packet(&writer, 0, 0x3, &value, 1) == -EINVAL);
+    CHECK(channel_write_packet(&writer, 0, 0x100, &value, 0) == -EINVAL);
+    uint32_t tiny[2];
+    channel_writer_init(&writer, tiny, 2);
+    CHECK(channel_encode_set_object(NULL, &writer, 0, 0x1) == 0);
+    CHECK(channel_write_packet(&writer, 0, 0x100, &value, 1) == -ENOSPC);
+    return 0;
+}
+
+static int test_memory_and_semaphore(void)
+{
+    fake_reset();
+    rm_capabilities caps = {0};
+    rm_profile profile = {0};
+    ampere_caps(&caps);
+    CHECK_RC(rm_profile_select(610, &caps, &profile));
+    rm_device dev = {0};
+    fake_device_init(&dev, &profile);
+
+    CHECK_RC(rm_va_space_create(&dev, &dev.va_space));
+    CHECK(dev.va_space && dev.va_space->object.handle != 0);
+    CHECK(rm_va_space_create(NULL, &dev.va_space) == -EINVAL);
+
+    rm_memory *memory = NULL;
+    CHECK_RC(rm_memory_alloc(&dev, RM_MEMORY_LOCAL, 0x2000, 0x1000,
+                             RM_MEMORY_IMAGE | RM_MEMORY_BLOCK_LINEAR |
+                             RM_MEMORY_WRITE_COMBINE, &memory));
+    CHECK(memory && memory->kind == RM_MEMORY_LOCAL && memory->size == 0x2000);
+    CHECK(memory->refs == 1 && memory->object.handle != 0);
+    CHECK(fake.have_local_params &&
+          fake.last_local_params.type == NVOS32_TYPE_IMAGE);
+    CHECK((fake.last_local_params.flags &
+          NVOS32_ALLOC_FLAGS_MAP_NOT_REQUIRED) != 0);
+    CHECK(DRF_VAL(OS32, _ATTR, _FORMAT, fake.last_local_params.attr) ==
+          NVOS32_ATTR_FORMAT_BLOCK_LINEAR);
+    rm_memory *mapped = NULL;
+    CHECK_RC(rm_memory_alloc(&dev, RM_MEMORY_LOCAL, 0x2000, 0x1000,
+                             RM_MEMORY_IMAGE | RM_MEMORY_MAP_REQUIRED, &mapped));
+    CHECK((fake.last_local_params.flags &
+          NVOS32_ALLOC_FLAGS_MAP_NOT_REQUIRED) == 0);
+    rm_memory_unref(mapped);
+
+    rm_cpu_mapping cpu = {0};
+    CHECK_RC(rm_memory_cpu_map(memory, 16, 32, &cpu));
+    CHECK(cpu.ptr && cpu.base && cpu.maplen >= 0x2000);
+    CHECK((char *)cpu.ptr == (char *)cpu.base + 16);
+    memset(cpu.ptr, 0xab, 32);
+    CHECK(((uint8_t *)cpu.ptr)[0] == 0xab);
+    rm_memory_cpu_unmap(memory, &cpu);
+    CHECK(cpu.base == NULL && cpu.ptr == NULL);
+    CHECK(rm_memory_cpu_map(memory, 0x2000, 1, &cpu) == -EINVAL);
+
+    rm_gpu_mapping map = {0};
+    CHECK_RC(rm_memory_gpu_map(&dev, (rm_region){
+                                  .memory = memory, .offset = 0, .size = 0x1000,
+                              }, 0, &map));
+    CHECK(map.va != 0 && map.space == dev.va_space && !map.tlb_pending);
+    CHECK(fake.map_dma_count >= 1);
+    rm_memory_gpu_unmap(&dev, &map);
+    CHECK(fake.unmap_dma_count == 1);
+
+    rm_gpu_mapping deferred = {0};
+    CHECK_RC(rm_memory_gpu_map(&dev, (rm_region){
+                                  .memory = memory, .offset = 0, .size = 0x1000,
+                              }, RM_GPU_MAP_DEFER_TLB, &deferred));
+    CHECK(deferred.tlb_pending && dev.va_space->tlb_needs_flush);
+    uint32_t invalidates = fake.invalidate_count;
+    CHECK_RC(rm_tlb_invalidate_if_pending(&dev));
+    CHECK(fake.invalidate_count == invalidates + 1);
+    CHECK(!deferred.tlb_pending && !dev.va_space->tlb_needs_flush);
+    CHECK_RC(rm_tlb_invalidate_if_pending(&dev));
+    CHECK(fake.invalidate_count == invalidates + 1);
+    rm_memory_gpu_unmap(&dev, &deferred);
+
+    uint32_t memory_frees = fake.free_count;
+    CHECK_RC(rm_memory_ref(memory));
+    CHECK(memory->refs == 2);
+    rm_memory_unref(memory);
+    CHECK(memory->refs == 1);
+    CHECK(fake.free_count == memory_frees);
+    rm_memory_unref(memory);
+    CHECK(fake.free_count == memory_frees + 1);
+
+    rm_memory *sysmem = NULL;
+    CHECK_RC(rm_memory_alloc(&dev, RM_MEMORY_SYSTEM, 0x1000, 0,
+                             RM_MEMORY_NONCONTIGUOUS | RM_MEMORY_CACHED,
+                             &sysmem));
+    CHECK(sysmem->kind == RM_MEMORY_SYSTEM &&
+          sysmem->object.cls == NV01_MEMORY_SYSTEM);
+    CHECK(fake.have_system_params &&
+          DRF_VAL(OS32, _ATTR, _LOCATION, fake.last_system_params.attr) ==
+          NVOS32_ATTR_LOCATION_PCI &&
+          DRF_VAL(OS32, _ATTR, _PHYSICALITY, fake.last_system_params.attr) ==
+          NVOS32_ATTR_PHYSICALITY_NONCONTIGUOUS &&
+          DRF_VAL(OS32, _ATTR, _COHERENCY, fake.last_system_params.attr) ==
+          NVOS32_ATTR_COHERENCY_CACHED);
+    rm_cpu_mapping sysview = {0};
+    CHECK_RC(rm_memory_cpu_map(sysmem, 32, 16, &sysview));
+    CHECK((char *)sysview.ptr == (char *)sysview.base + 32);
+    memset(sysview.ptr, 0x77, 16);
+    CHECK(((uint8_t *)sysview.ptr)[0] == 0x77);
+    rm_memory_cpu_unmap(sysmem, &sysview);
+    CHECK(sysview.ptr == NULL && sysview.base == NULL);
+    uint32_t sysfrees = fake.free_count;
+    rm_memory_unref(sysmem);
+    CHECK(fake.free_count == sysfrees + 1);
+
+    rm_va_range range = {0};
+    CHECK_RC(rm_va_range_alloc(&dev, &range, 0x1500, 0x2000, 0x70757368u, true));
+    CHECK(range.owns_object && range.object.cls == NV50_MEMORY_VIRTUAL);
+    uint32_t frees = fake.free_count;
+    rm_va_range_free(&range);
+    CHECK(fake.free_count == frees + 1);
+    rm_profile no_virtual = profile;
+    no_virtual.virtual_ranges = false;
+    dev.profile = no_virtual;
+    CHECK_RC(rm_va_range_alloc(&dev, &range, 0x1500, 0x2000, 0, true));
+    CHECK(!range.owns_object &&
+          range.object.handle == dev.va_space->object.handle);
+    rm_va_range_free(&range);
+    dev.profile = profile;
+
+    rm_error_context *error = NULL;
+    CHECK_RC(rm_error_context_create(&dev, &error));
+    CHECK(error && error->memory && error->dma.handle != 0 &&
+          error->va != 0 && error->cpu.ptr != NULL);
+    memset(error->cpu.ptr, 0x5a, 0xb0);
+    rm_error_context_destroy(error);
+
+    rm_semaphore *semaphore = NULL;
+    CHECK_RC(rm_semaphore_create(&semaphore, &dev, 16));
+    CHECK(semaphore != NULL);
+    uint32_t value = 99;
+    CHECK_RC(rm_semaphore_read(semaphore, 0, &value));
+    CHECK(value == 0);
+    CHECK_RC(rm_semaphore_write(semaphore, 3, 7));
+    CHECK_RC(rm_semaphore_read(semaphore, 3, &value));
+    CHECK(value == 7);
+    CHECK_RC(rm_semaphore_wait(semaphore, 3, 7, 5));
+    CHECK(rm_semaphore_wait(semaphore, 4, 1, 5) == -ETIMEDOUT);
+    CHECK(rm_semaphore_read(semaphore, 16, &value) == -EINVAL);
+    CHECK(rm_semaphore_write(semaphore, 16, 1) == -EINVAL);
+    uint64_t address = 0;
+    CHECK_RC(rm_semaphore_address(semaphore, 3, &address));
+    CHECK(address != 0);
+    CHECK(rm_semaphore_address(semaphore, 16, &address) == -EINVAL);
+    uint32_t before = fake.free_count;
+    CHECK_RC(rm_semaphore_ref(semaphore));
+    rm_semaphore_unref(semaphore);
+    CHECK(fake.free_count == before);
+    rm_semaphore_destroy(semaphore);
+
+    rm_va_space_destroy(dev.va_space);
+    pthread_mutex_destroy(&dev.rm_lock);
+    return 0;
+}
+
+static int test_surface(void)
+{
+    fake_reset();
+    rm_capabilities caps = {0};
+    rm_profile profile = {0};
+    ampere_caps(&caps);
+    CHECK_RC(rm_profile_select(610, &caps, &profile));
+    rm_device dev = {0};
+    fake_device_init(&dev, &profile);
+    CHECK_RC(rm_va_space_create(&dev, &dev.va_space));
+
+    nv_surface *surface = NULL;
+    nv_surface_desc desc = {
+        .width = 640,
+        .height = 360,
+        .fourcc = DRM_FORMAT_NV12,
+        .usage = NV_SURFACE_USAGE_DECODE | NV_SURFACE_USAGE_REFERENCE,
+        .cpu_map = true,
+    };
+    CHECK_RC(surface_create(&dev, &desc, &surface));
+    CHECK(surface && surface->generation == 1 && surface->refs == 1);
+    CHECK(surface->modifier == 0);
+    CHECK(surface->address.object_count == 1);
+    CHECK(surface->address.plane_count == 2);
+    CHECK(surface->address.object_va[0] != 0);
+    CHECK(surface->address.planes[0].gpu_va == surface->address.object_va[0]);
+    CHECK(surface->address.planes[1].gpu_va ==
+          surface->address.object_va[0] + surface->layout.planes[1].offset);
+    CHECK(surface->cpu_maps[0].ptr);
+    CHECK((fake.last_local_params.flags &
+          NVOS32_ALLOC_FLAGS_MAP_NOT_REQUIRED) == 0);
+    memset(surface->cpu_maps[0].ptr, 0x33, 64);
+
+    uint32_t unmaps = fake.unmap_dma_count;
+    uint32_t invalidates = fake.invalidate_count;
+    uint32_t frees = fake.free_count;
+    surface_ref(surface);
+    surface_destroy(surface);
+    CHECK(fake.unmap_dma_count == unmaps);
+    surface_destroy(surface);
+    CHECK(fake.unmap_dma_count == unmaps + 1);
+    CHECK(fake.invalidate_count == invalidates + 1);
+    CHECK(fake.free_count == frees + 1);
+
+    pascal_caps(&caps);
+    CHECK_RC(rm_profile_select(580, &caps, &dev.profile));
+    surface = NULL;
+    desc.usage = NV_SURFACE_USAGE_EXPORT;
+    desc.cpu_map = false;
+    CHECK_RC(surface_create(&dev, &desc, &surface));
+    CHECK((fake.last_local_params.flags &
+          NVOS32_ALLOC_FLAGS_MAP_NOT_REQUIRED) != 0);
+    CHECK(surface->modifier == 0);
+    CHECK(fake.have_local_params &&
+          DRF_VAL(OS32, _ATTR, _FORMAT, fake.last_local_params.attr) ==
+          NVOS32_ATTR_FORMAT_PITCH);
+    surface_destroy(surface);
+    desc.fourcc = DRM_FORMAT_P010;
+    CHECK(surface_create(&dev, &desc, &surface) == -ENOTSUP);
+
+    rm_va_space_destroy(dev.va_space);
+    pthread_mutex_destroy(&dev.rm_lock);
+    return 0;
+}
+
+static int test_channel(void)
+{
+    fake_reset();
+    rm_capabilities caps = {0};
+    rm_profile profile = {0};
+    ampere_caps(&caps);
+    CHECK_RC(rm_profile_select(610, &caps, &profile));
+    rm_device dev = {0};
+    fake_device_init(&dev, &profile);
+    dev.backend.channel = rm_channel_ops_select(RM_PROFILE_AMPERE);
+    CHECK(dev.backend.channel != NULL);
+    CHECK_RC(rm_va_space_create(&dev, &dev.va_space));
+    CHECK_RC(rm_error_context_create(&dev, &dev.error));
+
+    nv_channel_desc desc = { .engine_type = NV2080_ENGINE_TYPE_NVDEC0 };
+    nv_channel *ch = NULL;
+    CHECK_RC(channel_create(&ch, &dev, &desc));
+    CHECK(ch && ch->object.handle != 0 && ch->usermode.handle != 0);
+    CHECK(ch->userd_memory && ch->userd_owned && ch->userd_mapped);
+    CHECK(ch->gpput != NULL && ch->doorbell != NULL && ch->token == 0x55);
+    CHECK(ch->pb_va != 0 && ch->ring_va == ch->pb_va + 0x1000);
+    CHECK(fake_saw_class(NV50_MEMORY_VIRTUAL));
+    CHECK(fake_saw_class(VOLTA_USERMODE_A));
+    CHECK(fake_saw_class(AMPERE_CHANNEL_GPFIFO_A));
+    CHECK(fake_saw_class(NV01_MEMORY_LOCAL_USER));
+
+    uint32_t words[] = { 0x12345678u, 0xabcdef01u };
+    CHECK_RC(channel_submit(ch, words, 2));
+    CHECK(ch->put == 1 && *ch->gpput == 1);
+    CHECK(ch->doorbell[0] == 0x55);
+    uint32_t *slot = (uint32_t *)((char *)ch->pb_cpu.ptr + 0x2000);
+    CHECK(slot[0] == words[0] && slot[1] == words[1]);
+    uint32_t *ring = (uint32_t *)((char *)ch->pb_cpu.ptr + 0x1000);
+    CHECK(ring[0] == ((uint32_t)(ch->pb_va + 0x2000) & ~3u));
+    CHECK((ring[1] >> 10) == 2);
+    CHECK(channel_submit(ch, NULL, 0) == -EINVAL);
+    uint32_t too_many[129] = {0};
+    CHECK(channel_submit(ch, too_many, 129) == -EINVAL);
+
+    rm_semaphore *semaphore = NULL;
+    CHECK_RC(rm_semaphore_create(&semaphore, &dev, 8));
+    uint64_t sem_va = 0;
+    CHECK_RC(rm_semaphore_address(semaphore, 2, &sem_va));
+    CHECK_RC(channel_signal(ch, 0, NV_SEM_METHOD_CA6F, semaphore, 2, 5));
+    CHECK(ch->put == 2 && *ch->gpput == 2);
+    slot = (uint32_t *)((char *)ch->pb_cpu.ptr + 0x2200);
+    CHECK(slot[0] == pb_inc(0, NVCA6F_SEM_ADDR_LO, 5));
+    CHECK(slot[1] == (uint32_t)sem_va &&
+          slot[2] == (uint32_t)(sem_va >> 32) &&
+          slot[3] == 5 && slot[4] == 0);
+    CHECK(slot[5] == DRF_DEF(CA6F, _SEM_EXECUTE, _OPERATION, _RELEASE));
+    CHECK_RC(channel_submit_with_release(ch, words, 2, 2,
+                                         NV_SEM_METHOD_VIDEO,
+                                         semaphore, 3, 8));
+    CHECK(ch->put == 3);
+
+    rm_memory *dummy = NULL;
+    CHECK_RC(rm_memory_alloc(&dev, RM_MEMORY_LOCAL, 0x1000, 0x1000, 0,
+                             &dummy));
+    rm_gpu_mapping deferred = {0};
+    CHECK_RC(rm_memory_gpu_map(&dev, (rm_region){
+                                  .memory = dummy, .offset = 0, .size = 0x1000,
+                              }, RM_GPU_MAP_DEFER_TLB, &deferred));
+    CHECK(dev.va_space->tlb_needs_flush);
+    uint32_t invalidates = fake.invalidate_count;
+    CHECK_RC(channel_submit(ch, words, 2));
+    CHECK(fake.invalidate_count == invalidates + 1);
+    CHECK(!dev.va_space->tlb_needs_flush && !deferred.tlb_pending);
+    rm_memory_gpu_unmap(&dev, &deferred);
+    rm_memory_unref(dummy);
+    invalidates = fake.invalidate_count;
+    CHECK_RC(channel_invalidate_tlb(ch, 0, 0));
+    CHECK(fake.invalidate_count == invalidates + 1);
+
+    nv_engine engine = {0};
+    uint32_t before_put = ch->put;
+    CHECK_RC(channel_set_engine(ch, 2, NVC9B0_VIDEO_DECODER, NULL, 0,
+                                &engine));
+    CHECK(engine.valid && engine.class_id == 0xabc &&
+          engine.engine_id == 0xdef && engine.class_engine_id == 0x1234);
+    CHECK(engine.subch == 2 && ch->engines[2].valid);
+    CHECK(ch->put == before_put + 1);
+    slot = (uint32_t *)((char *)ch->pb_cpu.ptr + 0x2000 +
+                        (size_t)before_put * 0x200);
+    CHECK(slot[0] == pb_inc(2, NVCA6F_SET_OBJECT, 1));
+    CHECK(slot[1] == 0x1234);
+
+    uint32_t frees = fake.free_count;
+    CHECK_RC(channel_destroy(ch));
+    CHECK(fake.free_count > frees);
+    rm_semaphore_destroy(semaphore);
+    rm_error_context_destroy(dev.error);
+    rm_va_space_destroy(dev.va_space);
+    pthread_mutex_destroy(&dev.rm_lock);
+
+    /* Non-doorbell Pascal path uses the legacy channel layout and maps the
+     * FIFO object itself as USERD. */
+    fake_reset();
+    pascal_caps(&caps);
+    CHECK_RC(rm_profile_select(580, &caps, &profile));
+    dev = (rm_device){0};
+    fake_device_init(&dev, &profile);
+    dev.driver.major = 580;
+    dev.backend.channel = rm_channel_ops_select(RM_PROFILE_PASCAL);
+    CHECK(dev.backend.channel != NULL);
+    CHECK_RC(rm_va_space_create(&dev, &dev.va_space));
+    CHECK_RC(rm_error_context_create(&dev, &dev.error));
+    nv_channel_desc pdesc = {0};
+    ch = NULL;
+    CHECK_RC(channel_create(&ch, &dev, &pdesc));
+    CHECK(ch->object.handle != 0 && ch->usermode.handle == 0);
+    CHECK(!ch->userd_owned && ch->userd_mapped && ch->gpput != NULL);
+    CHECK(ch->doorbell == NULL);
+    CHECK(fake_saw_class(PASCAL_CHANNEL_GPFIFO_A));
+    CHECK_RC(channel_submit(ch, words, 2));
+    CHECK(ch->put == 1 && *ch->gpput == 1);
+    CHECK_RC(channel_destroy(ch));
+    rm_error_context_destroy(dev.error);
+    rm_va_space_destroy(dev.va_space);
+    pthread_mutex_destroy(&dev.rm_lock);
+    return 0;
+}
+
+int main(void)
+{
+    int rc = 0;
+    rc |= test_layout();
+    rc |= test_profile_and_backend();
+    rc |= test_encoders();
+    rc |= test_memory_and_semaphore();
+    rc |= test_surface();
+    rc |= test_channel();
+    if (!rc) {
+        puts("rm_layers: PASS");
+    }
+    return rc ? 1 : 0;
+}

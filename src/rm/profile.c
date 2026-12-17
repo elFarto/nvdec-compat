@@ -1,0 +1,385 @@
+#include "profile.h"
+
+#include <errno.h>
+#include <string.h>
+
+#include <drm_fourcc.h>
+
+#include <class/cl2080.h>
+#include <class/cla06f.h>
+#include <class/clc06f.h>
+#include <class/clc56f.h>
+#include <class/clc361.h>
+#include <class/clc661.h>
+#include <class/clca6f.h>
+#include <classes/dma-copy/clc1b5.h>
+#include <ctrl/ctrl0080/ctrl0080gpu.h>
+#include <ctrl/ctrl2080/ctrl2080gpu.h>
+#include <ctrl/ctrl2080/ctrl2080mc.h>
+
+#include "../kepler.h"
+#include "../nvdec_classes.h"
+#include "transport.h"
+
+_Static_assert(RM_MAX_CLASSES >= NV0080_CTRL_GPU_CLASSLIST_MAX_SIZE,
+               "class snapshot size");
+_Static_assert(RM_MAX_ENGINES >= NV2080_GPU_MAX_ENGINES_LIST_SIZE,
+               "engine snapshot size");
+
+static const uint32_t formats_kepler[] = {
+    DRM_FORMAT_NV12,
+};
+
+static const uint32_t formats_pascal[] = {
+    DRM_FORMAT_NV12,
+};
+
+static const uint32_t formats_modern[] = {
+    DRM_FORMAT_NV12, DRM_FORMAT_NV21, DRM_FORMAT_NV16, DRM_FORMAT_NV61,
+    DRM_FORMAT_P010, DRM_FORMAT_P012, DRM_FORMAT_P016, DRM_FORMAT_P210,
+    DRM_FORMAT_YUV420, DRM_FORMAT_YUV444,
+};
+
+static void set_formats(nv_layout_caps *layout, const uint32_t *formats,
+                       size_t count)
+{
+    memset(layout->supported_fourccs, 0, sizeof layout->supported_fourccs);
+    layout->fourcc_count = 0;
+    for (size_t i = 0; i < count && i < 16; ++i) {
+        layout->supported_fourccs[layout->fourcc_count++] = formats[i];
+    }
+}
+
+static void fill_layout(rm_profile *profile)
+{
+    nv_layout_caps *layout = &profile->layout;
+    *layout = (nv_layout_caps){0};
+    layout->pitch_alignment = 256;
+    layout->row_alignment = 1;
+    layout->plane_alignment = 256;
+    layout->allocation_alignment = 0x100;
+    layout->max_width = 8192;
+    layout->max_height = 8192;
+
+    switch (profile->kind) {
+    case RM_PROFILE_KEPLER:
+        set_formats(layout, formats_kepler,
+                    sizeof formats_kepler / sizeof *formats_kepler);
+        layout->max_width = 4096;
+        layout->max_height = 4096;
+        break;
+    case RM_PROFILE_PASCAL:
+        set_formats(layout, formats_pascal,
+                    sizeof formats_pascal / sizeof *formats_pascal);
+        break;
+    case RM_PROFILE_AMPERE:
+        set_formats(layout, formats_modern,
+                    sizeof formats_modern / sizeof *formats_modern);
+        break;
+    case RM_PROFILE_BLACKWELL:
+        set_formats(layout, formats_modern,
+                    sizeof formats_modern / sizeof *formats_modern);
+        break;
+    default:
+        break;
+    }
+}
+
+enum rm_branch_family rm_branch_family(uint32_t branch)
+{
+    switch (branch) {
+    case 470:
+        return RM_BRANCH_470;
+    case 580:
+    case 590:
+    case 595:
+        return RM_BRANCH_580;
+    case 610:
+    case 615:
+    case 620:
+        return RM_BRANCH_610;
+    default:
+        return RM_BRANCH_NONE;
+    }
+}
+
+static bool gpu_has_class(const rm_capabilities *caps, uint32_t cls)
+{
+    for (uint32_t i = 0; i < caps->class_count; ++i) {
+        if (caps->classes[i] == cls) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool gpu_has_engine(const rm_capabilities *caps, uint32_t engine)
+{
+    for (uint32_t i = 0; i < caps->engine_count; ++i) {
+        if (caps->engines[i] == engine) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static const uint32_t blackwell_classes[] = {
+    BLACKWELL_CHANNEL_GPFIFO_B, HOPPER_USERMODE_A,
+    NVCFB0_VIDEO_DECODER, 0,
+};
+
+static const uint32_t blackwell_engines[] = {
+    NV2080_ENGINE_TYPE_NVDEC0, 0,
+};
+
+static const uint32_t ampere_c9b0_classes[] = {
+    AMPERE_CHANNEL_GPFIFO_A, VOLTA_USERMODE_A, NVC9B0_VIDEO_DECODER, 0,
+};
+
+static const uint32_t ampere_c7b0_classes[] = {
+    AMPERE_CHANNEL_GPFIFO_A, VOLTA_USERMODE_A, NVC7B0_VIDEO_DECODER, 0,
+};
+
+static const uint32_t ampere_engines[] = {
+    NV2080_ENGINE_TYPE_NVDEC0, 0,
+};
+
+static const uint32_t pascal_classes[] = {
+    PASCAL_CHANNEL_GPFIFO_A, NVC2B0_VIDEO_DECODER, 0,
+};
+
+static const uint32_t pascal_engines[] = {
+    NV2080_ENGINE_TYPE_NVDEC0, 0,
+};
+
+static const uint32_t kepler_classes[] = {
+    KEPLER_CHANNEL_GPFIFO_A, GK104_MSVLD, GK104_MSPDEC, 0,
+};
+
+static const uint32_t kepler_engines[] = {
+    NV2080_ENGINE_TYPE_BSP, NV2080_ENGINE_TYPE_VP, 0,
+};
+
+#define RM_BRANCH_BIT(family) (1u << (family))
+
+typedef struct profile_path {
+    uint32_t branch_mask;
+    uint32_t architecture;   /* 0: any architecture */
+    uint32_t implementation; /* 0: any implementation */
+    const uint32_t *required_classes;
+    const uint32_t *required_engines;
+    uint32_t copy_class;
+    uint32_t copy_engine;
+    rm_profile profile;
+} profile_path;
+
+static const profile_path profile_paths[] = {
+    {
+        .branch_mask = RM_BRANCH_BIT(RM_BRANCH_610),
+        .required_classes = blackwell_classes,
+        .required_engines = blackwell_engines,
+        .profile = {
+            .kind = RM_PROFILE_BLACKWELL,
+            .fifo = BLACKWELL_CHANNEL_GPFIFO_B, .usermode = HOPPER_USERMODE_A,
+            .decoder = NVCFB0_VIDEO_DECODER, .engine = NV2080_ENGINE_TYPE_NVDEC0,
+            .suite = RM_FULL_SUITE, .virtual_ranges = true,
+            .video = {
+                .native_nv12 = 9, .vp9_extension = 6,
+                .intra_top = true, .scratch_4dc = true,
+                .wide_addresses = true, .extended_setup = true,
+                .vp9_firmware_parser = true,
+            },
+        },
+    },
+    {
+        .branch_mask = RM_BRANCH_BIT(RM_BRANCH_580) |
+                       RM_BRANCH_BIT(RM_BRANCH_610),
+        .required_classes = ampere_c9b0_classes,
+        .required_engines = ampere_engines,
+        .profile = {
+            .kind = RM_PROFILE_AMPERE,
+            .fifo = AMPERE_CHANNEL_GPFIFO_A, .usermode = VOLTA_USERMODE_A,
+            .decoder = NVC9B0_VIDEO_DECODER, .engine = NV2080_ENGINE_TYPE_NVDEC0,
+            .suite = RM_FULL_SUITE, .virtual_ranges = true,
+            .video = { .intra_top = true },
+        },
+    },
+    {
+        .branch_mask = RM_BRANCH_BIT(RM_BRANCH_580) |
+                       RM_BRANCH_BIT(RM_BRANCH_610),
+        .required_classes = ampere_c7b0_classes,
+        .required_engines = ampere_engines,
+        .profile = {
+            .kind = RM_PROFILE_AMPERE,
+            .fifo = AMPERE_CHANNEL_GPFIFO_A, .usermode = VOLTA_USERMODE_A,
+            .decoder = NVC7B0_VIDEO_DECODER, .engine = NV2080_ENGINE_TYPE_NVDEC0,
+            .suite = RM_FULL_SUITE, .virtual_ranges = true,
+            .video = { .intra_top = true },
+        },
+    },
+    {
+        .branch_mask = RM_BRANCH_BIT(RM_BRANCH_580) |
+                       RM_BRANCH_BIT(RM_BRANCH_610),
+        .required_classes = pascal_classes,
+        .required_engines = pascal_engines,
+        .copy_class = PASCAL_DMA_COPY_B,
+        .copy_engine = NV2080_ENGINE_TYPE_COPY0,
+        .profile = {
+            .kind = RM_PROFILE_PASCAL,
+            .fifo = PASCAL_CHANNEL_GPFIFO_A, .decoder = NVC2B0_VIDEO_DECODER,
+            .engine = NV2080_ENGINE_TYPE_NVDEC0, .suite = RM_COMMON_SUITE,
+            .virtual_ranges = true,
+        },
+    },
+    {
+        .branch_mask = RM_BRANCH_BIT(RM_BRANCH_470),
+        .architecture = 0xe0,
+        .implementation = 4,
+        .required_classes = kepler_classes,
+        .required_engines = kepler_engines,
+        .profile = {
+            .kind = RM_PROFILE_KEPLER,
+            .fifo = KEPLER_CHANNEL_GPFIFO_A, .decoder = GK104_MSVLD,
+            .engine = NV2080_ENGINE_TYPE_BSP,
+            .reconstruction_class = GK104_MSPDEC,
+            .suite = RM_TEST_MPEG12 | RM_TEST_H264 | RM_TEST_VC1 | RM_TEST_MPEG4,
+            .virtual_ranges = false,
+        },
+    },
+};
+
+static bool path_available(const rm_capabilities *caps,
+                           const profile_path *path)
+{
+    for (const uint32_t *cls = path->required_classes; cls && *cls; ++cls) {
+        if (!gpu_has_class(caps, *cls)) {
+            return false;
+        }
+    }
+    for (const uint32_t *engine = path->required_engines;
+         engine && *engine; ++engine) {
+        if (!gpu_has_engine(caps, *engine)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+int rm_profile_select(uint32_t branch, const rm_capabilities *caps,
+                      rm_profile *out)
+{
+    if (!caps || !out) {
+        return -EINVAL;
+    }
+    *out = (rm_profile){0};
+
+    enum rm_branch_family family = rm_branch_family(branch);
+    if (family == RM_BRANCH_NONE) {
+        return -ENOTSUP;
+    }
+
+    for (size_t i = 0; i < sizeof profile_paths / sizeof *profile_paths; ++i) {
+        const profile_path *path = &profile_paths[i];
+        if (!(path->branch_mask & RM_BRANCH_BIT(family))) {
+            continue;
+        }
+        if (path->architecture && caps->architecture != path->architecture) {
+            continue;
+        }
+        if (path->implementation &&
+            caps->implementation != path->implementation) {
+            continue;
+        }
+        if (!path_available(caps, path)) {
+            continue;
+        }
+        *out = path->profile;
+        if (path->copy_class && path->copy_engine &&
+            gpu_has_class(caps, path->copy_class) &&
+            gpu_has_engine(caps, path->copy_engine)) {
+            out->copy_class = path->copy_class;
+        }
+        fill_layout(out);
+        return 0;
+    }
+    return -ENOTSUP;
+}
+
+int rm_gpu_query_capabilities(rm_device *dev, rm_capabilities *out)
+{
+    if (!dev || !out) {
+        return -EINVAL;
+    }
+    *out = (rm_capabilities){0};
+
+    NV2080_CTRL_MC_GET_ARCH_INFO_PARAMS arch = {0};
+    int rc = rm_control(dev, dev->subdevice, NV2080_CTRL_CMD_MC_GET_ARCH_INFO,
+                        &arch, sizeof arch);
+    if (rc) {
+        return rc;
+    }
+    out->architecture = arch.architecture;
+    out->implementation = arch.implementation;
+
+    NV0080_CTRL_GPU_GET_CLASSLIST_V2_PARAMS classes = {0};
+    rc = rm_control(dev, dev->device, NV0080_CTRL_CMD_GPU_GET_CLASSLIST_V2,
+                    &classes, sizeof classes);
+    if (rc) {
+        /* The legacy query uses an output pointer in its parameter block. */
+        NV0080_CTRL_GPU_GET_CLASSLIST_PARAMS legacy = {
+            .numClasses = NV0080_CTRL_GPU_CLASSLIST_MAX_SIZE,
+            .classList = (NvP64)classes.classList,
+        };
+        rc = rm_control(dev, dev->device, NV0080_CTRL_CMD_GPU_GET_CLASSLIST,
+                        &legacy, sizeof legacy);
+        classes.numClasses = legacy.numClasses;
+    }
+    if (rc) {
+        return rc;
+    }
+    uint32_t class_count = classes.numClasses;
+    if (class_count > NV0080_CTRL_GPU_CLASSLIST_MAX_SIZE) {
+        class_count = NV0080_CTRL_GPU_CLASSLIST_MAX_SIZE;
+    }
+    for (uint32_t i = 0; i < class_count; ++i) {
+        out->classes[out->class_count++] = classes.classList[i];
+    }
+
+    NV2080_CTRL_GPU_GET_ENGINES_V2_PARAMS engines = {0};
+    rc = rm_control(dev, dev->subdevice, NV2080_CTRL_CMD_GPU_GET_ENGINES_V2,
+                    &engines, sizeof engines);
+    if (rc) {
+        NV2080_CTRL_GPU_GET_ENGINES_PARAMS legacy = {
+            .engineCount = NV2080_GPU_MAX_ENGINES_LIST_SIZE,
+            .engineList = (NvP64)engines.engineList,
+        };
+        rc = rm_control(dev, dev->subdevice, NV2080_CTRL_CMD_GPU_GET_ENGINES,
+                        &legacy, sizeof legacy);
+        engines.engineCount = legacy.engineCount;
+    }
+    if (rc) {
+        return rc;
+    }
+    uint32_t engine_count = engines.engineCount;
+    if (engine_count > NV2080_GPU_MAX_ENGINES_LIST_SIZE) {
+        engine_count = NV2080_GPU_MAX_ENGINES_LIST_SIZE;
+    }
+    for (uint32_t i = 0; i < engine_count; ++i) {
+        out->engines[out->engine_count++] = engines.engineList[i];
+    }
+
+    return 0;
+}
+
+int rm_profile_query(rm_device *dev, rm_profile *out)
+{
+    if (!dev || !out) {
+        return -EINVAL;
+    }
+    rm_capabilities caps = {0};
+    int rc = rm_gpu_query_capabilities(dev, &caps);
+    if (rc) {
+        return rc;
+    }
+    return rm_profile_select(dev->driver.major, &caps, out);
+}

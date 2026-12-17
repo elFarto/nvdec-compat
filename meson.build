@@ -129,7 +129,27 @@ egl_modifiers = executable('egl-modifiers', 'tests/egl_modifiers.c',
     dependency('egl'),
     dependency('libdrm'),
   ],
+  build_by_default: false,
 )
+rm_smoke = executable('rm-smoke', 'tests/rm_smoke.c',
+  'src/rm/backend.c',
+  'src/rm/channel.c',
+  'src/rm/device.c',
+  'src/rm/memory.c',
+  'src/rm/profile.c',
+  'src/rm/semaphore.c',
+  'src/rm/surface.c',
+  'src/rm/transport.c',
+  'src/drm/layout.c',
+  include_directories: [headers, nv_headers],
+  c_args: ['-D_GNU_SOURCE'],
+  dependencies: [
+    dependency('libdrm'),
+    dependency('threads'),
+  ],
+  build_by_default: false,
+)
+alias_target('tools', egl_modifiers, rm_smoke)
 test('check-rm-profile', profile_check)
 test('rm-abi', abi)
 test('trace-kepler', executable('trace-kepler', 'tests/trace_kepler.c', link_with: trace_core))
