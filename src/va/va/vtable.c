@@ -836,6 +836,8 @@ VAStatus __vaDriverInit_1_0(VADriverContextP ctx)
         case -ENODEV:
         case -EBADF:
         case -EINVAL:
+        case -ENOENT:
+        case -ERANGE:
             return VA_STATUS_ERROR_INVALID_DISPLAY;
         case -ENOTSUP:
             return VA_STATUS_ERROR_UNSUPPORTED_PROFILE;

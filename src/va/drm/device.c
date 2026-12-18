@@ -103,6 +103,31 @@ static int query_470(int fd, nv_drm_device_info *out)
     return 0;
 }
 
+int nv_drm_driver_name(int fd, char *name, size_t name_size)
+{
+    if (fd < 0 || !name || name_size == 0) {
+        return -EINVAL;
+    }
+
+    drm_version_t version = {0};
+    if (ioctl(fd, DRM_IOCTL_VERSION, &version) != 0) {
+        return -errno;
+    }
+    if (version.name_len == 0 || version.name_len >= name_size) {
+        return -ENAMETOOLONG;
+    }
+
+    version = (drm_version_t){
+        .name = name,
+        .name_len = name_size - 1,
+    };
+    if (ioctl(fd, DRM_IOCTL_VERSION, &version) != 0) {
+        return -errno;
+    }
+    name[name_size - 1] = '\0';
+    return 0;
+}
+
 int nv_drm_device_info_query(int fd, nv_drm_device_info *out)
 {
     if (fd < 0 || !out) {

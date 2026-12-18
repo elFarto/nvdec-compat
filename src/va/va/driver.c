@@ -28,21 +28,36 @@ static const char *profile_name(enum rm_profile_kind kind)
     }
 }
 
-static int find_card(const rm_inventory *inventory, uint32_t gpu_id,
-                     const rm_card_info **out_card)
+static void log_gpu_selection_error(int rc, const char *nvd_gpu,
+                                    const nv_drm_device_info *drm_info)
 {
-    for (size_t i = 0; i < inventory->count; ++i) {
-        const rm_card_info *card = &inventory->cards[i];
-        NV_LOG(NV_LOG_DEBUG,
-               "card %zu: gpu_id 0x%x, pci %04x:%02x:%02x.%x, minor %u",
-               i, card->gpu_id, card->pci.domain, card->pci.bus,
-               card->pci.slot, card->pci.function, card->minor_number);
-        if (card->gpu_id == gpu_id) {
-            *out_card = card;
-            return 0;
+    if (nvd_gpu) {
+        switch (rc) {
+        case -EINVAL:
+            NV_LOG(NV_LOG_ERROR, "invalid NVD_GPU value '%s'", nvd_gpu);
+            break;
+        case -ERANGE:
+            NV_LOG(NV_LOG_ERROR, "NVD_GPU value '%s' is out of range",
+                   nvd_gpu);
+            break;
+        case -ENOENT:
+            NV_LOG(NV_LOG_ERROR, "NVD_GPU value '%s' matched no NVIDIA card",
+                   nvd_gpu);
+            break;
+        default:
+            NV_LOG(NV_LOG_ERROR, "failed to select GPU: %s", strerror(-rc));
+            break;
         }
+        return;
     }
-    return -ENOENT;
+    if (rc == -ENOENT && drm_info) {
+        NV_LOG(NV_LOG_ERROR, "DRM gpu_id 0x%x not found in card inventory",
+               drm_info->gpu_id);
+    } else if (rc == -ENODEV) {
+        NV_LOG(NV_LOG_ERROR, "no NVIDIA decode GPU available");
+    } else {
+        NV_LOG(NV_LOG_ERROR, "failed to select NVIDIA GPU: %s", strerror(-rc));
+    }
 }
 
 int nv_driver_open(VADriverContextP ctx, nv_driver **out)
@@ -63,17 +78,31 @@ int nv_driver_open(VADriverContextP ctx, nv_driver **out)
         return -EBADF;
     }
 
-    nv_drm_device_info info = {0};
-    int rc = nv_drm_device_info_query(drm->fd, &info);
+    char drm_driver[64] = {0};
+    int rc = nv_drm_driver_name(drm->fd, drm_driver, sizeof drm_driver);
+    bool nvidia_fd = false;
     if (rc) {
-        NV_LOG(NV_LOG_ERROR, "failed to query NVIDIA DRM device: %s",
-               strerror(-rc));
-        return rc;
+        NV_LOG(NV_LOG_WARN, "failed to query DRM driver for fd %d: %s",
+               drm->fd, strerror(-rc));
+    } else {
+        NV_LOG(NV_LOG_DEBUG, "DRM fd %d: driver %s", drm->fd, drm_driver);
+        nvidia_fd = strcmp(drm_driver, "nvidia-drm") == 0;
     }
-    NV_LOG(NV_LOG_DEBUG,
-           "DRM fd %d: gpu_id 0x%x, card %u, page kind %u/%u, sector %u",
-           drm->fd, info.gpu_id, info.primary_index, info.generic_page_kind,
-           info.page_kind_generation, info.sector_layout);
+
+    nv_drm_device_info info = {0};
+    if (nvidia_fd) {
+        rc = nv_drm_device_info_query(drm->fd, &info);
+        if (rc) {
+            NV_LOG(NV_LOG_ERROR, "failed to query NVIDIA DRM device: %s",
+                   strerror(-rc));
+            return rc;
+        }
+        NV_LOG(NV_LOG_DEBUG,
+               "DRM fd %d: gpu_id 0x%x, card %u, page kind %u/%u, sector %u",
+               drm->fd, info.gpu_id, info.primary_index,
+               info.generic_page_kind, info.page_kind_generation,
+               info.sector_layout);
+    }
 
     rm_inventory inventory = {0};
     rc = rm_query_cards(&inventory);
@@ -85,19 +114,24 @@ int nv_driver_open(VADriverContextP ctx, nv_driver **out)
     NV_LOG(NV_LOG_INFO, "NVIDIA driver %s, %zu card(s)",
            inventory.driver.string, inventory.count);
 
-    const rm_card_info *card = NULL;
-    rc = find_card(&inventory, info.gpu_id, &card);
+    const char *nvd_gpu = getenv("NVD_GPU");
+    nv_gpu_selection selection = {0};
+    rc = nv_gpu_select(&inventory, nvidia_fd ? &info : NULL, nvd_gpu,
+                       &selection);
     if (rc) {
-        NV_LOG(NV_LOG_ERROR, "gpu_id 0x%x not found in card inventory",
-               info.gpu_id);
+        log_gpu_selection_error(rc, nvd_gpu, nvidia_fd ? &info : NULL);
         return rc;
     }
+    NV_LOG(NV_LOG_INFO,
+           "selected decode gpu_id 0x%x (minor %u) via %s; presentation %s",
+           selection.card->gpu_id, selection.card->minor_number,
+           selection.source, nv_presentation_mode_name(selection.presentation));
 
     rm_device *rm = NULL;
-    rc = rm_open(&rm, &inventory, card);
+    rc = rm_open(&rm, &inventory, selection.card);
     if (rc) {
-        NV_LOG(NV_LOG_ERROR, "failed to open gpu_id 0x%x: %s", info.gpu_id,
-               rm_error_string(rc));
+        NV_LOG(NV_LOG_ERROR, "failed to open gpu_id 0x%x: %s",
+               selection.card->gpu_id, rm_error_string(rc));
         return rc;
     }
 
@@ -125,21 +159,25 @@ int nv_driver_open(VADriverContextP ctx, nv_driver **out)
         return -ENOMEM;
     }
     drv->drm_fd = drm->fd;
-    drv->gpu_id = info.gpu_id;
-    drv->primary_index = info.primary_index;
-    drv->mig_device = info.mig_device;
-    drv->generic_page_kind = info.generic_page_kind;
-    drv->page_kind_generation = info.page_kind_generation;
-    drv->sector_layout = info.sector_layout;
+    if (nvidia_fd) {
+        drv->drm_info = info;
+        drv->has_drm_info = true;
+    }
+    drv->decode_gpu_id = selection.card->gpu_id;
+    drv->decode_minor_number = selection.card->minor_number;
+    drv->presentation = selection.presentation;
+    drv->gpu_source = selection.source;
     drv->rm = rm;
     drv->decode_caps = decode_caps;
     drv->profiles = profiles;
     pthread_mutex_init(&drv->lock, NULL);
 
     NV_LOG(NV_LOG_INFO,
-           "opened gpu_id 0x%x: profile %s, decoder 0x%x, VP%u, driver %u",
-           info.gpu_id, profile_name(rm->profile.kind), rm->profile.decoder,
-           decode_caps.version, rm->driver.major);
+           "opened gpu_id 0x%x: profile %s, decoder 0x%x, VP%u, driver %u; "
+           "presentation %s",
+           selection.card->gpu_id, profile_name(rm->profile.kind),
+           rm->profile.decoder, decode_caps.version, rm->driver.major,
+           nv_presentation_mode_name(selection.presentation));
     NV_LOG(NV_LOG_DEBUG, "resolved %u VA profile(s)", profiles.count);
     *out = drv;
     return 0;

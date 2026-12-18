@@ -154,6 +154,7 @@ alias_target('tools', egl_modifiers, rm_smoke)
 va_driver = shared_module('nvidia_drv_video',
   'src/va/va/config.c',
   'src/va/va/driver.c',
+  'src/va/va/gpu_select.c',
   'src/va/va/log.c',
   'src/va/va/vtable.c',
   'src/va/drm/device.c',
@@ -192,6 +193,12 @@ test('va-profiles', executable('va-profiles',
     dependency('libva'),
     dependency('libdrm'),
   ],
+))
+test('va-gpu-select', executable('va-gpu-select',
+  'tests/va_gpu_select.c',
+  'src/va/va/gpu_select.c',
+  include_directories: [include_directories('src/va', 'src/va/va'), nv_headers],
+  c_args: ['-D_GNU_SOURCE'],
 ))
 test('trace-kepler', executable('trace-kepler', 'tests/trace_kepler.c', link_with: trace_core))
 test('trace-nvdec', find_program('python3'), args: files('tests/test_trace_vdpau.py'))
