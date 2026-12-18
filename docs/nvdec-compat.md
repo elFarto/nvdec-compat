@@ -19,7 +19,7 @@ Run `meson setup` once per build directory. The default build produces `nvdec_co
 meson setup build -Dopen_gpu_doc=/path/to/open-gpu-doc -Dopen_gpu_kernel_modules=/path/to/open-gpu-kernel-modules
 ```
 
-The build reads DRM ioctl definitions from `kernel-open/nvidia-drm` and NVKMS layouts from `src/nvidia-modeset` in the selected kernel module checkout. The [DRM header selector](../src/nv_drm.h) handles both `nv_drm_common_ioctl.h` and the older `nvidia-drm-ioctl.h`. The NVIDIA header includes `<drm/drm.h>` from the Linux userspace headers.
+The build reads DRM ioctl definitions from `kernel-open/nvidia-drm` and NVKMS layouts from `src/nvidia-modeset` in the selected kernel module checkout. The [DRM header selector](../src/compat/nv_drm.h) handles both `nv_drm_common_ioctl.h` and the older `nvidia-drm-ioctl.h`. The NVIDIA header includes `<drm/drm.h>` from the Linux userspace headers.
 
 For a report without traces, copy the output of `nvdec_compat` into the issue. Use `--info-only` to collect inventory without submitting GPU tests, `--minor N` to choose one NVIDIA card, or `--samples DIR` to use another fixture directory. The report prints the kernel release, loaded NVIDIA driver and available GSP firmware version, GPU name and PCI IDs, architecture and revision, RM classes and engine IDs, and the raw NVDEC capability bytes per instance.
 
@@ -58,7 +58,7 @@ to expand it into profile IDs, levels, maximum macroblock counts, widths and hei
 The model uses NVDEC0's capability bytes and requires a known decoder class and
 architecture 0x160 or later. Older GPUs such as Pascal use a different VDPAU path.
 
-The table in [report.c](../src/report.c) models the mask at GPU+0x60 in
+The table in [report.c](../src/compat/report.c) models the mask at GPU+0x60 in
 `libvdpau_nvidia.so` 615.78.08. The library also checks a second mask at GPU+0x1c
 whose source is unknown. A masked profile has its bit cleared, while a missing
 entry has no bit in the recovered table. Neither result determines which direct
@@ -115,7 +115,7 @@ independently of the [direct decoder profile selection](rm-portability.md#profil
 to select the same Linux GPU minor for both the report and NVDEC tracing.
 By default, each video is traced once per GPU in the report.
 
-The [CUDA probe](../src/trace/cuda_devices.py) runs in the client environment,
+The [CUDA probe](../src/compat/trace/cuda_devices.py) runs in the client environment,
 including any `CUDA_VISIBLE_DEVICES` or `CUDA_DEVICE_ORDER` settings. Its
 `cuda-devices.txt` lists visible ordinals and PCI addresses. The launcher
 matches each reported PCI address to a unique CUDA ordinal and passes it
@@ -124,7 +124,7 @@ skips missing or ambiguous targets, keeps tracing other GPUs and returns
 an incomplete batch. Selecting a hidden GPU never falls back to CUDA 0.
 
 For independent verification, the report records the RM device instance
-from `GPU_GET_ID_INFO_V2`. The [submission tracker](../src/trace/submission.c)
+from `GPU_GET_ID_INFO_V2`. The [submission tracker](../src/compat/trace/submission.c)
 follows the decoder's FIFO and optional channel group back to the client's
 `NV01_DEVICE_0` allocation. Every recorded submission must identify the
 same expected instance. Check `minor`, `pci`, `rm-instance`, `cuda` and
@@ -153,7 +153,7 @@ FFmpeg requests CUDA frames with `-hwaccel cuda -hwaccel_output_format cuda`
 and sends them to the null muxer with `-pix_fmt +cuda`, avoiding pixel
 readback. mpv uses `--hwdec=nvdec-copy --vo=null` with software fallback
 disabled. This copies decoded output to host memory for mpv without
-creating a graphics context. Both clients use the [CUVID hook](../src/trace/cuvid.c)
+creating a graphics context. Both clients use the [CUVID hook](../src/compat/trace/cuvid.c)
 to snapshot the NVDEC ring after each `cuvidDecodePicture`.
 
 The old launcher name `trace-vdpau` also defaults to NVDEC. For a comparison
@@ -205,7 +205,7 @@ FFmpeg decoded on the GTX 760 in [issue 3](https://github.com/elFarto/nvdec-comp
 `--info-only` skips the direct decoder suite while retaining GPU identification
 and all six FFmpeg runs. Share the archive even if a capture is incomplete.
 
-The [R470 trace](../src/trace/submission.c) follows three A06F channels.
+The [R470 trace](../src/compat/trace/submission.c) follows three A06F channels.
 Each setup dump is a window of up to 1 KiB,
 limited by the readable mapping. It may include adjacent data.
 
@@ -331,6 +331,6 @@ See the [codec feature coverage matrix](nvdec-codec-coverage.md) for the publish
 
 ## Source layout
 
-The inventory and report are in [report.c](../src/report.c), the typed ioctl layer in [rm.c](../src/rm.c), and channel submission in [channel.c](../src/channel.c). The codec cases live in [mpeg2.c](../src/decode/mpeg2.c) and [av1.c](../src/decode/av1.c), with shared NV12 comparison in [codec.c](../src/decode/codec.c). [dmabuf.c](../src/dmabuf.c) handles DRM export and EGL import.
+The inventory and report are in [report.c](../src/compat/report.c), the typed ioctl layer in [rm.c](../src/compat/rm.c), and channel submission in [channel.c](../src/compat/channel.c). The codec cases live in [mpeg2.c](../src/compat/decode/mpeg2.c) and [av1.c](../src/compat/decode/av1.c), with shared NV12 comparison in [codec.c](../src/compat/decode/codec.c). [dmabuf.c](../src/compat/dmabuf.c) handles DRM export and EGL import.
 
-The [batch script](../src/trace/trace-vdpau.py) and [preload tracer](../src/trace/rmtrace.c) live in `src/trace`.
+The [batch script](../src/compat/trace/trace-vdpau.py) and [preload tracer](../src/compat/trace/rmtrace.c) live in `../src/compat/trace`.

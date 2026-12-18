@@ -3,7 +3,7 @@
 Use `nvdec_compat` to check whether this project's video decoder works with your NVIDIA GPU, driver and Linux kernel. 
 The results help us build a VA-API driver that submits video directly to NVDEC through NVIDIA's kernel driver.
 
-The tester reports your hardware and driver versions. When the driver branch and GPU classes match a [supported profile](src/rm_profile.c), 
+The tester reports your hardware and driver versions. When the driver branch and GPU classes match a [supported profile](src/compat/rm_profile.c), 
 it also decodes test videos, compares the frames with reference images and checks DMA-BUF export and EGL import.
 If your combination is unverified, an NVDEC trace helps us add support.
 
@@ -33,7 +33,7 @@ your GPU, [send a trace](#capture-a-trace-and-report-a-problem).
 | Fermi | GeForce GTX 480, GTX 580 | ❓ Untested | — |
 | Tesla | GeForce GTX 280, GTX 285 | ❓ Untested | — |
 
-The table covers CUDA-era discrete GPUs. Verification applies to the [tested codec features](docs/nvdec-codec-coverage.md). See the [driver profiles](src/rm_profile.c) for the class checks and NVIDIA's [video support matrix](https://developer.nvidia.com/video-encode-decode-support-matrix), [current GPU list](https://developer.nvidia.com/cuda/gpus), [legacy GPU list](https://developer.nvidia.com/cuda/gpus/legacy) and [Rubin specifications](https://www.nvidia.com/en-us/data-center/vera-rubin-nvl72/) for hardware details.
+The table covers CUDA-era discrete GPUs. Verification applies to the [tested codec features](docs/nvdec-codec-coverage.md). See the [driver profiles](src/compat/rm_profile.c) for the class checks and NVIDIA's [video support matrix](https://developer.nvidia.com/video-encode-decode-support-matrix), [current GPU list](https://developer.nvidia.com/cuda/gpus), [legacy GPU list](https://developer.nvidia.com/cuda/gpus/legacy) and [Rubin specifications](https://www.nvidia.com/en-us/data-center/vera-rubin-nvl72/) for hardware details.
 
 ## Install dependencies
 

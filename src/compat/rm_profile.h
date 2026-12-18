@@ -1,7 +1,7 @@
 #ifndef COMPAT_RM_PROFILE_H
 #define COMPAT_RM_PROFILE_H
 
-#include "rm.h"
+#include "../rm.h"
 
 struct gpu_info;
 

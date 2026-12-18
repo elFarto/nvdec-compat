@@ -1,4 +1,4 @@
-#include "test_runner.h"
+#include "../src/compat/test_runner.h"
 
 #include <assert.h>
 #include <errno.h>

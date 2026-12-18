@@ -1,7 +1,7 @@
 #include "rm_profile.h"
 #include "rm_channel_580.h"
 #include "report.h"
-#include "nvdec_classes.h"
+#include "../nvdec_classes.h"
 #include <class/clc06f.h>
 #include <class/cla06f.h>
 #include "kepler.h"

@@ -1,6 +1,6 @@
 # Direct MPEG-4 Part 2 decode and EGL import
 
-The compatibility suite decodes two generated 640×360 progressive 8-bit 4:2:0 elementary streams. The Simple Profile fixture has one I-VOP and 11 P-VOPs. The Advanced Simple Profile fixture has two I-VOPs, four P-VOPs and ten B-VOPs. The suite compares the native EGL rendering of every decoded picture in display order. [Fixture generator](../samples/gencompat.sh) · [MPEG-4 Part 2 implementation](../src/decode/mpeg4.c)
+The compatibility suite decodes two generated 640×360 progressive 8-bit 4:2:0 elementary streams. The Simple Profile fixture has one I-VOP and 11 P-VOPs. The Advanced Simple Profile fixture has two I-VOPs, four P-VOPs and ten B-VOPs. The suite compares the native EGL rendering of every decoded picture in display order. [Fixture generator](../samples/gencompat.sh) · [MPEG-4 Part 2 implementation](../src/compat/decode/mpeg4.c)
 
 ```sh
 meson setup build
@@ -38,7 +38,7 @@ Both captures use the same reference relationships. The Advanced Simple sequence
 
 ## NV12 layout and results
 
-The direct path selects KBL and two GOBs per block, with current and reference layout fields set to zero. Bind luma and chroma methods to the same surface base and set the chroma offset in the descriptor. Export each displayed allocation through DRM PRIME and import as NV12 with the device-specific modifier above, a 640-byte pitch per plane and UV at `0x3c000`. The exact same VRAM serves as the reconstruction, reference and EGL image. [DRM export](../src/dmabuf.c) · [EGL comparison](../src/dmabuf_display.c)
+The direct path selects KBL and two GOBs per block, with current and reference layout fields set to zero. Bind luma and chroma methods to the same surface base and set the chroma offset in the descriptor. Export each displayed allocation through DRM PRIME and import as NV12 with the device-specific modifier above, a 640-byte pitch per plane and UV at `0x3c000`. The exact same VRAM serves as the reconstruction, reference and EGL image. [DRM export](../src/compat/dmabuf.c) · [EGL comparison](../src/compat/dmabuf_display.c)
 
 Both GPUs matched their own VDPAU references with zero differing RGB pixels in all 28 frames. The Simple fixture used two EGL imports and Advanced Simple used three. The NV12 reference files from the two machines matched byte for byte. On the GTX 1060, VDPAU also produced identical NV12 bytes from `DX50` and `XVID` AVI remuxes of the Advanced Simple stream. Those remuxes preserve the elementary stream and do not exercise packed DivX syntax. The FFmpeg software reference uses its Xvid IDCT. Both fixtures had a maximum rendered RGB channel delta of 6 against software with a limit of 8. A separate Advanced Simple encode at quantizer 4 matched VDPAU exactly but showed isolated larger differences against software on B-VOPs. The software tolerance is specific to the generated regression streams.
 
@@ -46,6 +46,6 @@ The implemented subset covers coded rectangular I/P/B VOPs with H.263 quantizati
 
 ## Kepler on R470
 
-The [GTX 760 trace](nvdec-compat.md#gtx-760-trace-on-r470) uses the split MSVLD/MSPDEC engines for the same Simple and Advanced Simple fixtures. The [Kepler path](../src/decode/mpeg4_kepler.c) submits the compact MSVLD BSP header with macroblock-padded dimensions and the MSPDEC descriptor at method `0x710`. MSVLD uses setup methods `0xe00` through `0xe14` with a `0xe1200`-byte ring and a `0x400`-byte bucket. MSPDEC uses the shared `0x700`/`0x710`/`0x714`/`0x718`/`0x71c`/`0x720`/`0x724` sequence and binds destination, forward and backward surfaces at `0x72c`, `0x730` and `0x734`.
+The [GTX 760 trace](nvdec-compat.md#gtx-760-trace-on-r470) uses the split MSVLD/MSPDEC engines for the same Simple and Advanced Simple fixtures. The [Kepler path](../src/compat/decode/mpeg4_kepler.c) submits the compact MSVLD BSP header with macroblock-padded dimensions and the MSPDEC descriptor at method `0x710`. MSVLD uses setup methods `0xe00` through `0xe14` with a `0xe1200`-byte ring and a `0x400`-byte bucket. MSPDEC uses the shared `0x700`/`0x710`/`0x714`/`0x718`/`0x71c`/`0x720`/`0x724` sequence and binds destination, forward and backward surfaces at `0x72c`, `0x730` and `0x734`.
 
 The compact descriptor maps the public fields directly: strides and plane offsets, `trd`/`trb`, motion-vector range, rounding, picture type and flags. The trace also supplies the constant `+0x2c = 0x5a000` and `+0x30 = 0x2d0` words, named `unknown1` and `unknown2` until their meaning is established. The path shares the three-surface display-order comparison with the modern decoder and waits before comparing surfaces. It has not yet been run on a GTX 760.

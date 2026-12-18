@@ -13,7 +13,7 @@ ffmpeg -v error -c:v libdav1d -i key.ivf -frames:v 1 -pix_fmt nv12 -f rawvideo d
 cmp cuvid.nv12 dav1d.nv12
 ```
 
-Use [rmtrace](../src/trace/rmtrace.c) on the CUVID run to collect the RM memory handles and GPU mappings. A GDB breakpoint at the entry to `cuvidMapVideoFrame64` stops after the AV1 decode submission and before CUVID prepares the pitch-linear output. Dump the readable `/dev/nvidiactl` mappings at that point. Join each explicit `RM_MAP_MEMORY` call to the following `mmap` and to `RM_MAP_MEMORY_DMA` by client and memory handle. Find the video pushbuffer by scanning for the application and control packet pair below. Compare the captured input stream against the IVF packet and the descriptor against the firmware header before replaying. The trace was used to discover the command stream. No CUDA or CUVID calls were used during replay.
+Use [rmtrace](../src/compat/trace/rmtrace.c) on the CUVID run to collect the RM memory handles and GPU mappings. A GDB breakpoint at the entry to `cuvidMapVideoFrame64` stops after the AV1 decode submission and before CUVID prepares the pitch-linear output. Dump the readable `/dev/nvidiactl` mappings at that point. Join each explicit `RM_MAP_MEMORY` call to the following `mmap` and to `RM_MAP_MEMORY_DMA` by client and memory handle. Find the video pushbuffer by scanning for the application and control packet pair below. Compare the captured input stream against the IVF packet and the descriptor against the firmware header before replaying. The trace was used to discover the command stream. No CUDA or CUVID calls were used during replay.
 
 ## Firmware inputs for the first keyframe
 

@@ -204,14 +204,14 @@ struct nv_channel {
 | `nv_channel` | Context creates one NVDEC channel. Device creates a copy channel on demand | Owning context or device drains and destroys it. Release engine, FIFO, notification objects, mappings and backing buffers in dependency order |
 | `nv_timeline`, `nv_fence` | Channel creates a timeline. A submitted job records a value. Each retained fence holds a timeline reference | Drop completed fences when retired. Last reference releases semaphore storage even if the channel has already closed |
 
-Move the fixed handles in [channel.c](../src/channel.c) and codec tests to
+Move the fixed handles in [channel.c](../src/compat/channel.c) and codec tests to
 a per-client allocator protected by `rm_lock`. Allocate unique handles across
 channels, allocations and imports. Keep channel ABI selection in the
 [RM profile layer](rm-portability.md). Retain the CPU mapping base and length
-from [rm_mapping](../src/rm.h) for unmapping. Complete any deferred TLB
+from [rm_mapping](../src/compat/rm.h) for unmapping. Complete any deferred TLB
 invalidation before publishing a mapping for submission.
 
-The [current channel setup](../src/rm_channel_580.h) passes the shared
+The [current channel setup](../src/compat/rm_channel_580.h) passes the shared
 virtual memory handle in `hObjectBuffer`. It leaves `hVASpace` and
 `hContextShare` zero. The decoder and copy engine already share addresses.
 Two simultaneous decoder channels still need testing. Keep GPU address
@@ -250,7 +250,7 @@ Choose the output mode per surface and keep the exported layout stable.
 same fd into multiple contexts. We cannot detect a failed Intel import from
 the exporter or change a previously returned descriptor. Test an explicit
 linear-output option for ambiguous cases before committing to an automatic
-policy. The [existing copy channel](../src/channel.c) establishes that GPU
+policy. The [existing copy channel](../src/compat/channel.c) establishes that GPU
 detiling is possible on a tested setup. General Optimus selection remains open.
 
 For linear output, allocate a separate presentation region on first export.
@@ -383,7 +383,7 @@ Only advertise layouts that work for the requested profile and use.
 
 | State | Proposed home | Constraint |
 |---|---|---|
-| AV1 saved CDF, temporal motion vectors and segmentation map | Three aligned ranges in the reconstruction surface's aux block | [Current AV1 layout](../src/decode/av1.c) uses 12 KiB plus NVIDIA's two [size macros](../open-gpu-doc/classes/video/nvdec_drv.h#L1678). At 3840×2160 this is 780 KiB |
+| AV1 saved CDF, temporal motion vectors and segmentation map | Three aligned ranges in the reconstruction surface's aux block | [Current AV1 layout](../src/compat/decode/av1.c) uses 12 KiB plus NVIDIA's two [size macros](../open-gpu-doc/classes/video/nvdec_drv.h#L1678). At 3840×2160 this is 780 KiB |
 | H.264 and HEVC colocated motion vectors | Surface aux if individually addressable | Investigate base-plus-index addressing. Reserve a contiguous context array if required |
 | VP9 previous motion vectors, segmentation and probability state | Context while the current ping-pong scheme suffices | Move only state that follows a retained picture into surface aux |
 | MPEG-1/2, MPEG-4, VC-1 and VP8 | Context scratch by default | Establish which data must survive to reference a specific picture before charging every surface for it |

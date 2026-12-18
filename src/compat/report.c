@@ -1,5 +1,5 @@
 #include "report.h"
-#include "nvdec_classes.h"
+#include "../nvdec_classes.h"
 #include <stdio.h>
 #include <ctrl/ctrl0080/ctrl0080nvdec.h>
 #include <ctrl/ctrl2080/ctrl2080gsp.h>

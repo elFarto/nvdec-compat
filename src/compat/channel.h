@@ -1,6 +1,6 @@
 #ifndef COMPAT_CHANNEL_H
 #define COMPAT_CHANNEL_H
-#include "rm_profile.h"
+#include "../rm_profile.h"
 #include <errno.h>
 #include <nvmisc.h>
 #include <class/clca6f.h>

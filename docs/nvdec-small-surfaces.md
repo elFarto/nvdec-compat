@@ -47,7 +47,7 @@ and UV offset `0x28000`. P010 and P012 used 576 bytes per row and offset
 macroblock-aligned descriptor width. HEVC had a 288-wide coded picture
 with a right conformance crop.
 
-The [EGL comparator](../src/dmabuf_display.c) sampled native YUV and a
+The [EGL comparator](../src/compat/dmabuf_display.c) sampled native YUV and a
 linear reference with the same color hints. Every passing run matched all
 295 displayed frames at rounded 8-bit RGB precision. This checks display
 layout and does not certify every low bit of P010 or P012.

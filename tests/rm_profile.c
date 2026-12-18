@@ -1,10 +1,10 @@
-#include "report.h"
+#include "../src/compat/report.h"
 #include "kepler.h"
 #include <class/cla06f.h>
 #include "channel.h"
 #include <class/clc7b0.h>
 #include "rm_profile.h"
-#include "rm_channel_580.h"
+#include "../src/compat/rm_channel_580.h"
 #include <assert.h>
 #include <class/clc06f.h>
 #include <classes/dma-copy/clc1b5.h>

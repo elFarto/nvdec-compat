@@ -4,7 +4,7 @@ This inventory covers the Linux desktop decode paths and records the state of th
 
 **Coverage terms.** *Verified* means a named kernel-only fixture compared displayed pixels with an independent decoder. *Implemented* means the code handles the feature, but the suite does not assert that a fixture exercises it. *Partial* gives the verified subset and the remaining gap. *Missing* means there is no direct decoder or feature path here. *Unknown* describes NVIDIA support for the cited configuration. A trace, descriptor field, API enumeration or successful capability query is evidence for investigation. A pixel comparison is required to mark a feature verified.
 
-The verification baseline is GeForce RTX 5070 (GB205), Linux driver 615.78.08, decoder class CFB0, NVDEC0. Generated decode fixtures use 640×360 display output. The VC-1 FATE fixture uses 320×240. Generated fixture names come from the [compatibility suite](../src/main.c) and [sample generator](../samples/gencompat.sh). For precision and DRM layout, see the [surface matrix](nvdec-surfaces.md).
+The verification baseline is GeForce RTX 5070 (GB205), Linux driver 615.78.08, decoder class CFB0, NVDEC0. Generated decode fixtures use 640×360 display output. The VC-1 FATE fixture uses 320×240. Generated fixture names come from the [compatibility suite](../src/compat/main.c) and [sample generator](../samples/gencompat.sh). For precision and DRM layout, see the [surface matrix](nvdec-surfaces.md).
 A separate [284×160 native EGL sweep](nvdec-small-surfaces.md) tests shared luma and chroma modifiers across all nine implemented codecs, including the 80-row chroma boundary and an outstanding VP9 10-bit inter-frame mismatch.
 
 ## Codec and profile inventory
@@ -45,7 +45,7 @@ The in-tree [C9B0 method definitions](../open-gpu-doc/classes/video/clc9b0.h) an
 
 [GK104 on R470](rm-portability.md#mpeg-2-on-kepler) verified both MPEG-2 fixtures through native decoder surface readback. All 72 frames matched the VDPAU NV12 bytes in display order. DMA-BUF export and EGL display remain untested on this path.
 
-Both MPEG-2 fixtures passed native NV12 EGL verification against VDPAU on [GP106 and GB205](rm-portability.md#mpeg-2-on-pascal-and-blackwell). All 72 displayed frames per GPU matched exactly in RGB using the same VRAM surfaces for decode, references and display. Peak RGB deltas against FFmpeg software were 8 for I/P and 9 for I/P/B on both GPUs. [MPEG-2 implementation and layout experiments](mpeg2-nvdec.md) · [TS reader](../src/decode/mpeg2_ts.c)
+Both MPEG-2 fixtures passed native NV12 EGL verification against VDPAU on [GP106 and GB205](rm-portability.md#mpeg-2-on-pascal-and-blackwell). All 72 displayed frames per GPU matched exactly in RGB using the same VRAM surfaces for decode, references and display. Peak RGB deltas against FFmpeg software were 8 for I/P and 9 for I/P/B on both GPUs. [MPEG-2 implementation and layout experiments](mpeg2-nvdec.md) · [TS reader](../src/compat/decode/mpeg2_ts.c)
 
 The retired MPEG-1 fixture matched the VDPAU reference in display order for all 36 frames through native NV12 EGL import. [MPEG-1 implementation and verification](mpeg1-nvdec.md)
 
@@ -72,7 +72,7 @@ The retired MPEG-1 fixture matched the VDPAU reference in display order for all 
 | Color config, monochrome, HDR metadata, render size and layout changes | 8/10-bit 4:2:0 pixels verified. Metadata propagation, monochrome, dynamic resolution and render-size handling need separate cases |
 | DMA-BUF decode/reference/display sharing | Verified on RTX 5070 through native NV12 and P010 EGL import. The same VRAM holds prediction and output unless film grain requires a separate display image. Both images are checked for grain fixtures |
 
-The native EGL suite compares rendered RGB against dav1d. On RTX 5070 all 191 display events and 48 additional grain-free checks matched exactly. The earlier Blackwell CPU checks compared the underlying YUV bytes. The moving, segmentation, restoration and super-resolution cases cover feature interactions where noted. They do not exhaust combinations or the decoder's size limits. [AV1 decode notes](av1-nvdec.md) · [AV1 bitstream specification](https://aomediacodec.github.io/av1-spec/) · [Descriptor construction](../src/decode/av1.c) · [Stream planning](../src/decode/av1_stream.c)
+The native EGL suite compares rendered RGB against dav1d. On RTX 5070 all 191 display events and 48 additional grain-free checks matched exactly. The earlier Blackwell CPU checks compared the underlying YUV bytes. The moving, segmentation, restoration and super-resolution cases cover feature interactions where noted. They do not exhaust combinations or the decoder's size limits. [AV1 decode notes](av1-nvdec.md) · [AV1 bitstream specification](https://aomediacodec.github.io/av1-spec/) · [Descriptor construction](../src/compat/decode/av1.c) · [Stream planning](../src/compat/decode/av1_stream.c)
 
 ## MPEG-4 Part 2
 

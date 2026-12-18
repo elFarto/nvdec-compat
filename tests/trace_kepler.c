@@ -10,8 +10,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
-#include "../src/trace/submission.h"
-#include "../src/trace/rm_layout.h"
+#include "../src/compat/trace/submission.h"
+#include "../src/compat/trace/rm_layout.h"
 
 /* Model a driver mapping that userspace can read but GUP cannot pin. */
 ssize_t process_vm_readv(pid_t pid, const struct iovec *local, unsigned long nlocal,
