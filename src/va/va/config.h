@@ -1,0 +1,39 @@
+#ifndef NV_VA_CONFIG_H
+#define NV_VA_CONFIG_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#include <va/va.h>
+
+#include "rm/decode_caps.h"
+#include "rm/profile.h"
+
+#define NV_VA_MAX_PROFILES 32u
+
+typedef struct nv_va_profile_desc {
+    VAProfile profile;
+    VAEntrypoint entrypoint;
+    enum nv_decode_codec codec;
+    uint8_t bit_depth;
+    uint32_t chroma;
+    uint32_t rt_formats;
+} nv_va_profile_desc;
+
+typedef struct nv_va_profiles {
+    VAProfile list[NV_VA_MAX_PROFILES];
+    uint32_t count;
+} nv_va_profiles;
+
+int nv_va_profiles_resolve(nv_va_profiles *out, const rm_profile *profile,
+                           const nv_decode_caps *decode_caps);
+bool nv_va_profiles_contains(const nv_va_profiles *profiles,
+                             VAProfile profile);
+const nv_va_profile_desc *nv_va_profile_find(VAProfile profile,
+                                             VAEntrypoint entrypoint);
+int nv_va_config_attrib_value(const nv_va_profile_desc *desc,
+                              const nv_layout_caps *layout,
+                              const nv_decode_caps *decode_caps,
+                              VAConfigAttribType type, uint32_t *value);
+
+#endif

@@ -11,15 +11,15 @@
 #include <class/clc56f.h>
 #include <class/clc361.h>
 #include <class/clc661.h>
+#include <class/clc86f.h>
 #include <class/clca6f.h>
 #include <classes/dma-copy/clc1b5.h>
 #include <ctrl/ctrl0080/ctrl0080gpu.h>
 #include <ctrl/ctrl2080/ctrl2080gpu.h>
 #include <ctrl/ctrl2080/ctrl2080mc.h>
 
-#include "../kepler.h"
-#include "../nvdec_classes.h"
 #include "transport.h"
+#include "video_classes.h"
 
 _Static_assert(RM_MAX_CLASSES >= NV0080_CTRL_GPU_CLASSLIST_MAX_SIZE,
                "class snapshot size");
@@ -76,30 +76,16 @@ static void fill_layout(rm_profile *profile)
         set_formats(layout, formats_modern,
                     sizeof formats_modern / sizeof *formats_modern);
         break;
+    case RM_PROFILE_HOPPER:
+        set_formats(layout, formats_modern,
+                    sizeof formats_modern / sizeof *formats_modern);
+        break;
     case RM_PROFILE_BLACKWELL:
         set_formats(layout, formats_modern,
                     sizeof formats_modern / sizeof *formats_modern);
         break;
     default:
         break;
-    }
-}
-
-enum rm_branch_family rm_branch_family(uint32_t branch)
-{
-    switch (branch) {
-    case 470:
-        return RM_BRANCH_470;
-    case 580:
-    case 590:
-    case 595:
-        return RM_BRANCH_580;
-    case 610:
-    case 615:
-    case 620:
-        return RM_BRANCH_610;
-    default:
-        return RM_BRANCH_NONE;
     }
 }
 
@@ -132,12 +118,20 @@ static const uint32_t blackwell_engines[] = {
     NV2080_ENGINE_TYPE_NVDEC0, 0,
 };
 
+static const uint32_t hopper_classes[] = {
+    HOPPER_CHANNEL_GPFIFO_A, HOPPER_USERMODE_A, NVB8B0_VIDEO_DECODER, 0,
+};
+
 static const uint32_t ampere_c9b0_classes[] = {
     AMPERE_CHANNEL_GPFIFO_A, VOLTA_USERMODE_A, NVC9B0_VIDEO_DECODER, 0,
 };
 
 static const uint32_t ampere_c7b0_classes[] = {
     AMPERE_CHANNEL_GPFIFO_A, VOLTA_USERMODE_A, NVC7B0_VIDEO_DECODER, 0,
+};
+
+static const uint32_t ampere_c6b0_classes[] = {
+    AMPERE_CHANNEL_GPFIFO_A, VOLTA_USERMODE_A, NVC6B0_VIDEO_DECODER, 0,
 };
 
 static const uint32_t ampere_engines[] = {
@@ -160,10 +154,7 @@ static const uint32_t kepler_engines[] = {
     NV2080_ENGINE_TYPE_BSP, NV2080_ENGINE_TYPE_VP, 0,
 };
 
-#define RM_BRANCH_BIT(family) (1u << (family))
-
 typedef struct profile_path {
-    uint32_t branch_mask;
     uint32_t architecture;   /* 0: any architecture */
     uint32_t implementation; /* 0: any implementation */
     const uint32_t *required_classes;
@@ -175,14 +166,13 @@ typedef struct profile_path {
 
 static const profile_path profile_paths[] = {
     {
-        .branch_mask = RM_BRANCH_BIT(RM_BRANCH_610),
         .required_classes = blackwell_classes,
         .required_engines = blackwell_engines,
         .profile = {
-            .kind = RM_PROFILE_BLACKWELL,
+            .kind = RM_PROFILE_BLACKWELL, .video_version = 11, /* VP11 */
             .fifo = BLACKWELL_CHANNEL_GPFIFO_B, .usermode = HOPPER_USERMODE_A,
             .decoder = NVCFB0_VIDEO_DECODER, .engine = NV2080_ENGINE_TYPE_NVDEC0,
-            .suite = RM_FULL_SUITE, .virtual_ranges = true,
+            .virtual_ranges = true,
             .video = {
                 .native_nv12 = 9, .vp9_extension = 6,
                 .intra_top = true, .scratch_4dc = true,
@@ -192,58 +182,70 @@ static const profile_path profile_paths[] = {
         },
     },
     {
-        .branch_mask = RM_BRANCH_BIT(RM_BRANCH_580) |
-                       RM_BRANCH_BIT(RM_BRANCH_610),
+        .required_classes = hopper_classes,
+        .required_engines = ampere_engines,
+        .profile = {
+            .kind = RM_PROFILE_HOPPER, .video_version = 10, /* VP10 */
+            .fifo = HOPPER_CHANNEL_GPFIFO_A, .usermode = HOPPER_USERMODE_A,
+            .decoder = NVB8B0_VIDEO_DECODER, .engine = NV2080_ENGINE_TYPE_NVDEC0,
+            .virtual_ranges = true,
+            .video = { .intra_top = true },
+        },
+    },
+    {
         .required_classes = ampere_c9b0_classes,
         .required_engines = ampere_engines,
         .profile = {
-            .kind = RM_PROFILE_AMPERE,
+            .kind = RM_PROFILE_AMPERE, .video_version = 11, /* VP11 */
             .fifo = AMPERE_CHANNEL_GPFIFO_A, .usermode = VOLTA_USERMODE_A,
             .decoder = NVC9B0_VIDEO_DECODER, .engine = NV2080_ENGINE_TYPE_NVDEC0,
-            .suite = RM_FULL_SUITE, .virtual_ranges = true,
+            .virtual_ranges = true,
             .video = { .intra_top = true },
         },
     },
     {
-        .branch_mask = RM_BRANCH_BIT(RM_BRANCH_580) |
-                       RM_BRANCH_BIT(RM_BRANCH_610),
         .required_classes = ampere_c7b0_classes,
         .required_engines = ampere_engines,
         .profile = {
-            .kind = RM_PROFILE_AMPERE,
+            .kind = RM_PROFILE_AMPERE, .video_version = 11, /* VP11 */
             .fifo = AMPERE_CHANNEL_GPFIFO_A, .usermode = VOLTA_USERMODE_A,
             .decoder = NVC7B0_VIDEO_DECODER, .engine = NV2080_ENGINE_TYPE_NVDEC0,
-            .suite = RM_FULL_SUITE, .virtual_ranges = true,
+            .virtual_ranges = true,
             .video = { .intra_top = true },
         },
     },
     {
-        .branch_mask = RM_BRANCH_BIT(RM_BRANCH_580) |
-                       RM_BRANCH_BIT(RM_BRANCH_610),
+        .required_classes = ampere_c6b0_classes,
+        .required_engines = ampere_engines,
+        .profile = {
+            .kind = RM_PROFILE_AMPERE, .video_version = 10, /* VP10 */
+            .fifo = AMPERE_CHANNEL_GPFIFO_A, .usermode = VOLTA_USERMODE_A,
+            .decoder = NVC6B0_VIDEO_DECODER, .engine = NV2080_ENGINE_TYPE_NVDEC0,
+            .virtual_ranges = true,
+            .video = { .intra_top = true },
+        },
+    },
+    {
         .required_classes = pascal_classes,
         .required_engines = pascal_engines,
         .copy_class = PASCAL_DMA_COPY_B,
         .copy_engine = NV2080_ENGINE_TYPE_COPY0,
         .profile = {
-            .kind = RM_PROFILE_PASCAL,
+            .kind = RM_PROFILE_PASCAL, .video_version = 8, /* VP8 */
             .fifo = PASCAL_CHANNEL_GPFIFO_A, .decoder = NVC2B0_VIDEO_DECODER,
-            .engine = NV2080_ENGINE_TYPE_NVDEC0, .suite = RM_COMMON_SUITE,
-            .virtual_ranges = true,
+            .engine = NV2080_ENGINE_TYPE_NVDEC0, .virtual_ranges = true,
         },
     },
     {
-        .branch_mask = RM_BRANCH_BIT(RM_BRANCH_470),
         .architecture = 0xe0,
         .implementation = 4,
         .required_classes = kepler_classes,
         .required_engines = kepler_engines,
         .profile = {
-            .kind = RM_PROFILE_KEPLER,
+            .kind = RM_PROFILE_KEPLER, .video_version = 5, /* VP5 */
             .fifo = KEPLER_CHANNEL_GPFIFO_A, .decoder = GK104_MSVLD,
             .engine = NV2080_ENGINE_TYPE_BSP,
-            .reconstruction_class = GK104_MSPDEC,
-            .suite = RM_TEST_MPEG12 | RM_TEST_H264 | RM_TEST_VC1 | RM_TEST_MPEG4,
-            .virtual_ranges = false,
+            .reconstruction_class = GK104_MSPDEC, .virtual_ranges = false,
         },
     },
 };
@@ -265,24 +267,15 @@ static bool path_available(const rm_capabilities *caps,
     return true;
 }
 
-int rm_profile_select(uint32_t branch, const rm_capabilities *caps,
-                      rm_profile *out)
+int rm_profile_select(const rm_capabilities *caps, rm_profile *out)
 {
     if (!caps || !out) {
         return -EINVAL;
     }
     *out = (rm_profile){0};
 
-    enum rm_branch_family family = rm_branch_family(branch);
-    if (family == RM_BRANCH_NONE) {
-        return -ENOTSUP;
-    }
-
     for (size_t i = 0; i < sizeof profile_paths / sizeof *profile_paths; ++i) {
         const profile_path *path = &profile_paths[i];
-        if (!(path->branch_mask & RM_BRANCH_BIT(family))) {
-            continue;
-        }
         if (path->architecture && caps->architecture != path->architecture) {
             continue;
         }
@@ -381,5 +374,5 @@ int rm_profile_query(rm_device *dev, rm_profile *out)
     if (rc) {
         return rc;
     }
-    return rm_profile_select(dev->driver.major, &caps, out);
+    return rm_profile_select(&caps, out);
 }

@@ -15,7 +15,7 @@ enum {
 };
 
 static const rm_channel_ops kepler = {
-    .name = "GK104 split video",
+    .name = "Kepler",
     .doorbell = false,
     .use_virtual_range = false,
     .host_semaphore = NV_SEM_METHOD_C06F,

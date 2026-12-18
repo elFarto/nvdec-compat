@@ -307,12 +307,16 @@ static const rm_abi_ops abi_610 = {
 
 const rm_abi_ops *rm_abi_select(uint32_t branch)
 {
-    switch (rm_branch_family(branch)) {
-    case RM_BRANCH_470:
+    switch (branch) {
+    case 470:
         return &abi_470;
-    case RM_BRANCH_580:
+    case 580:
+    case 590:
+    case 595:
         return &abi_580;
-    case RM_BRANCH_610:
+    case 610:
+    case 615:
+    case 620:
         return &abi_610;
     default:
         return NULL;

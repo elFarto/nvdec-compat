@@ -141,7 +141,7 @@ rm_smoke = executable('rm-smoke', 'tests/rm_smoke.c',
   'src/va/rm/surface.c',
   'src/va/rm/transport.c',
   'src/va/drm/layout.c',
-  include_directories: [headers, nv_headers],
+  include_directories: [include_directories('src/va', 'src/va/va'), headers, nv_headers],
   c_args: ['-D_GNU_SOURCE'],
   dependencies: [
     dependency('libdrm'),
@@ -150,8 +150,49 @@ rm_smoke = executable('rm-smoke', 'tests/rm_smoke.c',
   build_by_default: false,
 )
 alias_target('tools', egl_modifiers, rm_smoke)
+
+va_driver = shared_module('nvidia_drv_video',
+  'src/va/va/config.c',
+  'src/va/va/driver.c',
+  'src/va/va/log.c',
+  'src/va/va/vtable.c',
+  'src/va/drm/device.c',
+  'src/va/drm/layout.c',
+  'src/va/rm/backend.c',
+  'src/va/rm/channel.c',
+  'src/va/rm/decode_caps.c',
+  'src/va/rm/device.c',
+  'src/va/rm/memory.c',
+  'src/va/rm/profile.c',
+  'src/va/rm/semaphore.c',
+  'src/va/rm/surface.c',
+  'src/va/rm/transport.c',
+  include_directories: [include_directories('src/va', 'src/va/va'), nv_headers],
+  c_args: ['-D_GNU_SOURCE'],
+  dependencies: [
+    dependency('libva'),
+    dependency('libdrm'),
+    dependency('threads'),
+  ],
+  name_prefix: '',
+)
+alias_target('va', va_driver)
 test('check-rm-profile', profile_check)
 test('rm-abi', abi)
+test('va-profiles', executable('va-profiles',
+  'tests/va_profiles.c',
+  'src/va/va/config.c',
+  'src/va/rm/decode_caps.c',
+  'src/va/rm/profile.c',
+  'src/va/rm/transport.c',
+  'src/va/drm/layout.c',
+  include_directories: [include_directories('src/va', 'src/va/va'), nv_headers],
+  c_args: ['-D_GNU_SOURCE'],
+  dependencies: [
+    dependency('libva'),
+    dependency('libdrm'),
+  ],
+))
 test('trace-kepler', executable('trace-kepler', 'tests/trace_kepler.c', link_with: trace_core))
 test('trace-nvdec', find_program('python3'), args: files('tests/test_trace_vdpau.py'))
 runner_check = executable('check-test-runner',
