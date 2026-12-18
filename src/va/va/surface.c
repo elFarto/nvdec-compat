@@ -1,0 +1,452 @@
+#include "surface.h"
+
+#include <errno.h>
+#include <stdbool.h>
+#include <stdlib.h>
+
+#include <drm_fourcc.h>
+#include <va/va_drmcommon.h>
+
+#include "drm/layout.h"
+
+#define NV_VA_SURFACE_INDEX_BITS 16u
+#define NV_VA_SURFACE_MAX_SLOTS (1u << NV_VA_SURFACE_INDEX_BITS)
+#define NV_VA_SURFACE_INDEX_MASK (NV_VA_SURFACE_MAX_SLOTS - 1u)
+
+typedef struct nv_va_fourcc_map {
+    uint32_t va_fourcc;
+    uint32_t drm_fourcc;
+} nv_va_fourcc_map;
+
+static const nv_va_fourcc_map va_fourcc_map[] = {
+    { VA_FOURCC_NV12, DRM_FORMAT_NV12 },
+    { VA_FOURCC_NV21, DRM_FORMAT_NV21 },
+    { VA_FOURCC('N', 'V', '1', '6'), DRM_FORMAT_NV16 },
+    { VA_FOURCC('N', 'V', '6', '1'), DRM_FORMAT_NV61 },
+    { VA_FOURCC_P010, DRM_FORMAT_P010 },
+    { VA_FOURCC_P012, DRM_FORMAT_P012 },
+    { VA_FOURCC_P016, DRM_FORMAT_P016 },
+    { VA_FOURCC('P', '2', '1', '0'), DRM_FORMAT_P210 },
+    { VA_FOURCC_I420, DRM_FORMAT_YUV420 },
+    { VA_FOURCC_444P, DRM_FORMAT_YUV444 },
+};
+
+static const uint32_t rt_yuv420_formats[] = {
+    DRM_FORMAT_NV12,
+    DRM_FORMAT_NV21,
+    DRM_FORMAT_YUV420,
+};
+
+static const uint32_t rt_yuv422_formats[] = {
+    DRM_FORMAT_NV16,
+    DRM_FORMAT_NV61,
+};
+
+static const uint32_t rt_yuv420_10_formats[] = {
+    DRM_FORMAT_P010,
+};
+
+static const uint32_t rt_yuv422_10_formats[] = {
+    DRM_FORMAT_P210,
+};
+
+static const uint32_t rt_yuv420_12_formats[] = {
+    DRM_FORMAT_P012,
+};
+
+static const uint32_t rt_yuv444_formats[] = {
+    DRM_FORMAT_YUV444,
+};
+
+static bool rt_format_candidates(uint32_t format, const uint32_t **formats,
+                                 size_t *count)
+{
+    switch (format) {
+    case VA_RT_FORMAT_YUV420:
+        *formats = rt_yuv420_formats;
+        *count = sizeof rt_yuv420_formats / sizeof *rt_yuv420_formats;
+        return true;
+    case VA_RT_FORMAT_YUV422:
+        *formats = rt_yuv422_formats;
+        *count = sizeof rt_yuv422_formats / sizeof *rt_yuv422_formats;
+        return true;
+    case VA_RT_FORMAT_YUV420_10:
+        *formats = rt_yuv420_10_formats;
+        *count = sizeof rt_yuv420_10_formats / sizeof *rt_yuv420_10_formats;
+        return true;
+    case VA_RT_FORMAT_YUV422_10:
+        *formats = rt_yuv422_10_formats;
+        *count = sizeof rt_yuv422_10_formats / sizeof *rt_yuv422_10_formats;
+        return true;
+    case VA_RT_FORMAT_YUV420_12:
+        *formats = rt_yuv420_12_formats;
+        *count = sizeof rt_yuv420_12_formats / sizeof *rt_yuv420_12_formats;
+        return true;
+    case VA_RT_FORMAT_YUV444:
+        *formats = rt_yuv444_formats;
+        *count = sizeof rt_yuv444_formats / sizeof *rt_yuv444_formats;
+        return true;
+    default:
+        return false;
+    }
+}
+
+static bool candidates_contain(const uint32_t *formats, size_t count,
+                               uint32_t fourcc)
+{
+    for (size_t i = 0; i < count; ++i) {
+        if (formats[i] == fourcc) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool layout_supports_fourcc(const nv_layout_caps *layout,
+                                   uint32_t fourcc)
+{
+    for (uint32_t i = 0; i < layout->fourcc_count && i < 16; ++i) {
+        if (layout->supported_fourccs[i] == fourcc) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool map_va_fourcc(uint32_t va_fourcc, uint32_t *drm_fourcc)
+{
+    for (size_t i = 0; i < sizeof va_fourcc_map / sizeof *va_fourcc_map; ++i) {
+        if (va_fourcc_map[i].va_fourcc == va_fourcc) {
+            *drm_fourcc = va_fourcc_map[i].drm_fourcc;
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool read_int_attr(const VASurfaceAttrib *attr, uint32_t *value)
+{
+    if (attr->value.type != VAGenericValueTypeInteger ||
+        attr->value.value.i < 0) {
+        return false;
+    }
+    *value = (uint32_t)attr->value.value.i;
+    return true;
+}
+
+VAStatus nv_va_surface_desc_parse(const rm_device *dev, uint32_t format,
+                                  uint32_t width, uint32_t height,
+                                  const VASurfaceAttrib *attribs,
+                                  uint32_t num_attribs,
+                                  nv_surface_desc *out)
+{
+    if (!dev || !out || !width || !height ||
+        (num_attribs > 0 && !attribs)) {
+        return VA_STATUS_ERROR_INVALID_PARAMETER;
+    }
+
+    const uint32_t *candidates = NULL;
+    size_t candidate_count = 0;
+    if (!rt_format_candidates(format, &candidates, &candidate_count)) {
+        return VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT;
+    }
+
+    uint32_t fourcc = 0;
+    for (size_t i = 0; i < candidate_count; ++i) {
+        if (layout_supports_fourcc(&dev->profile.layout, candidates[i])) {
+            fourcc = candidates[i];
+            break;
+        }
+    }
+    if (!fourcc) {
+        return VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT;
+    }
+
+    bool have_pixel_format = false;
+    uint32_t pixel_format = 0;
+    uint64_t modifier = 0;
+    uint32_t usage = NV_SURFACE_USAGE_DECODE | NV_SURFACE_USAGE_REFERENCE;
+
+    for (uint32_t i = 0; i < num_attribs; ++i) {
+        const VASurfaceAttrib *attr = &attribs[i];
+        switch (attr->type) {
+        case VASurfaceAttribPixelFormat:
+            if (!read_int_attr(attr, &pixel_format)) {
+                return VA_STATUS_ERROR_INVALID_PARAMETER;
+            }
+            have_pixel_format = true;
+            break;
+        case VASurfaceAttribDRMFormatModifiers: {
+            if (attr->value.type != VAGenericValueTypePointer) {
+                return VA_STATUS_ERROR_INVALID_PARAMETER;
+            }
+            const VADRMFormatModifierList *list = attr->value.value.p;
+            if (!list) {
+                return VA_STATUS_ERROR_INVALID_PARAMETER;
+            }
+            if (list->num_modifiers > 0) {
+                if (!list->modifiers) {
+                    return VA_STATUS_ERROR_INVALID_PARAMETER;
+                }
+                modifier = list->modifiers[0];
+            }
+            break;
+        }
+        case VASurfaceAttribUsageHint: {
+            uint32_t hint = 0;
+            if (!read_int_attr(attr, &hint)) {
+                return VA_STATUS_ERROR_INVALID_PARAMETER;
+            }
+            if (hint & (VA_SURFACE_ATTRIB_USAGE_HINT_DISPLAY |
+                        VA_SURFACE_ATTRIB_USAGE_HINT_EXPORT)) {
+                usage |= NV_SURFACE_USAGE_EXPORT;
+            }
+            break;
+        }
+        case VASurfaceAttribMemoryType: {
+            uint32_t memory_type = 0;
+            if (!read_int_attr(attr, &memory_type)) {
+                return VA_STATUS_ERROR_INVALID_PARAMETER;
+            }
+            if (memory_type & ~VA_SURFACE_ATTRIB_MEM_TYPE_VA) {
+                return VA_STATUS_ERROR_UNSUPPORTED_MEMORY_TYPE;
+            }
+            break;
+        }
+        case VASurfaceAttribExternalBufferDescriptor:
+            return VA_STATUS_ERROR_UNSUPPORTED_MEMORY_TYPE;
+        default:
+            break;
+        }
+    }
+
+    if (have_pixel_format) {
+        uint32_t drm_fourcc = 0;
+        if (!map_va_fourcc(pixel_format, &drm_fourcc) ||
+            !candidates_contain(candidates, candidate_count, drm_fourcc) ||
+            !layout_supports_fourcc(&dev->profile.layout, drm_fourcc)) {
+            return VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT;
+        }
+        fourcc = drm_fourcc;
+    }
+
+    *out = (nv_surface_desc){
+        .width = width,
+        .height = height,
+        .fourcc = fourcc,
+        .usage = usage,
+        .modifier = modifier,
+    };
+    return VA_STATUS_SUCCESS;
+}
+
+static VAStatus status_from_rc(int rc)
+{
+    switch (rc) {
+    case 0:
+        return VA_STATUS_SUCCESS;
+    case -EINVAL:
+        return VA_STATUS_ERROR_INVALID_PARAMETER;
+    case -ENOMEM:
+    case -ENOSPC:
+        return VA_STATUS_ERROR_ALLOCATION_FAILED;
+    case -ENOTSUP:
+        return VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT;
+    case -ERANGE:
+    case -EOVERFLOW:
+        return VA_STATUS_ERROR_RESOLUTION_NOT_SUPPORTED;
+    default:
+        return VA_STATUS_ERROR_UNKNOWN;
+    }
+}
+
+int nv_va_surface_pool_init(nv_va_surface_pool *pool)
+{
+    if (!pool) {
+        return -EINVAL;
+    }
+    *pool = (nv_va_surface_pool){0};
+    int rc = pthread_mutex_init(&pool->lock, NULL);
+    if (rc) {
+        return -rc;
+    }
+    return 0;
+}
+
+void nv_va_surface_pool_fini(nv_va_surface_pool *pool)
+{
+    if (!pool) {
+        return;
+    }
+    pthread_mutex_lock(&pool->lock);
+    nv_va_surface_slot *slots = pool->slots;
+    uint32_t capacity = pool->capacity;
+    pool->slots = NULL;
+    pool->capacity = 0;
+    pool->live = 0;
+    pthread_mutex_unlock(&pool->lock);
+
+    for (uint32_t i = 0; i < capacity; ++i) {
+        if (slots[i].surface) {
+            surface_destroy(slots[i].surface);
+        }
+    }
+    free(slots);
+    pthread_mutex_destroy(&pool->lock);
+}
+
+static void destroy_created(nv_surface **created, uint32_t count)
+{
+    for (uint32_t i = 0; i < count; ++i) {
+        surface_destroy(created[i]);
+    }
+    free(created);
+}
+
+static bool pool_grow_locked(nv_va_surface_pool *pool, uint32_t required)
+{
+    if (pool->capacity >= required) {
+        return true;
+    }
+    uint32_t new_capacity = pool->capacity ? pool->capacity : 16;
+    while (new_capacity < required) {
+        uint32_t doubled = new_capacity * 2;
+        if (doubled <= new_capacity ||
+            doubled > NV_VA_SURFACE_MAX_SLOTS) {
+            new_capacity = required;
+            break;
+        }
+        new_capacity = doubled;
+    }
+    if (new_capacity > NV_VA_SURFACE_MAX_SLOTS) {
+        new_capacity = NV_VA_SURFACE_MAX_SLOTS;
+    }
+
+    nv_va_surface_slot *new_slots = realloc(
+        pool->slots, (size_t)new_capacity * sizeof *new_slots);
+    if (!new_slots) {
+        return false;
+    }
+    for (uint32_t i = pool->capacity; i < new_capacity; ++i) {
+        new_slots[i] = (nv_va_surface_slot){0};
+    }
+    pool->slots = new_slots;
+    pool->capacity = new_capacity;
+    return true;
+}
+
+VAStatus nv_va_surface_pool_create(nv_va_surface_pool *pool, rm_device *dev,
+                                   uint32_t format, uint32_t width,
+                                   uint32_t height,
+                                   const VASurfaceAttrib *attribs,
+                                   uint32_t num_attribs, uint32_t count,
+                                   VASurfaceID *ids)
+{
+    if (!pool || !dev || !ids || !count ||
+        count > NV_VA_SURFACE_MAX_SLOTS) {
+        return VA_STATUS_ERROR_INVALID_PARAMETER;
+    }
+
+    nv_surface_desc desc = {0};
+    VAStatus status = nv_va_surface_desc_parse(dev, format, width, height,
+                                               attribs, num_attribs, &desc);
+    if (status != VA_STATUS_SUCCESS) {
+        return status;
+    }
+
+    nv_surface **created = calloc(count, sizeof *created);
+    if (!created) {
+        return VA_STATUS_ERROR_ALLOCATION_FAILED;
+    }
+    for (uint32_t i = 0; i < count; ++i) {
+        int rc = surface_create(dev, &desc, &created[i]);
+        if (rc) {
+            destroy_created(created, i);
+            return status_from_rc(rc);
+        }
+    }
+
+    pthread_mutex_lock(&pool->lock);
+    if (pool->live > NV_VA_SURFACE_MAX_SLOTS - count) {
+        pthread_mutex_unlock(&pool->lock);
+        destroy_created(created, count);
+        return VA_STATUS_ERROR_ALLOCATION_FAILED;
+    }
+    uint32_t required = pool->live + count;
+    if (!pool_grow_locked(pool, required)) {
+        pthread_mutex_unlock(&pool->lock);
+        destroy_created(created, count);
+        return VA_STATUS_ERROR_ALLOCATION_FAILED;
+    }
+
+    uint32_t assigned = 0;
+    for (uint32_t i = 0; i < pool->capacity && assigned < count; ++i) {
+        nv_va_surface_slot *slot = &pool->slots[i];
+        if (slot->surface) {
+            continue;
+        }
+        uint32_t generation = slot->generation + 1;
+        if (generation == 0 || generation >= 0xffffu) {
+            generation = 1;
+        }
+        slot->generation = generation;
+        slot->surface = created[assigned];
+        ids[assigned] = (generation << NV_VA_SURFACE_INDEX_BITS) | i;
+        ++assigned;
+    }
+    pool->live += assigned;
+    pthread_mutex_unlock(&pool->lock);
+
+    free(created);
+    return VA_STATUS_SUCCESS;
+}
+
+VAStatus nv_va_surface_pool_destroy(nv_va_surface_pool *pool,
+                                    const VASurfaceID *ids, uint32_t count)
+{
+    if (!pool || (count > 0 && !ids)) {
+        return VA_STATUS_ERROR_INVALID_PARAMETER;
+    }
+    if (!count) {
+        return VA_STATUS_SUCCESS;
+    }
+
+    nv_surface **surfaces = calloc(count, sizeof *surfaces);
+    if (!surfaces) {
+        return VA_STATUS_ERROR_ALLOCATION_FAILED;
+    }
+
+    pthread_mutex_lock(&pool->lock);
+    for (uint32_t i = 0; i < count; ++i) {
+        uint32_t index = ids[i] & NV_VA_SURFACE_INDEX_MASK;
+        uint32_t generation = ids[i] >> NV_VA_SURFACE_INDEX_BITS;
+        if (!generation || index >= pool->capacity ||
+            !pool->slots[index].surface ||
+            pool->slots[index].generation != generation) {
+            pthread_mutex_unlock(&pool->lock);
+            free(surfaces);
+            return VA_STATUS_ERROR_INVALID_SURFACE;
+        }
+        for (uint32_t j = 0; j < i; ++j) {
+            if (ids[j] == ids[i]) {
+                pthread_mutex_unlock(&pool->lock);
+                free(surfaces);
+                return VA_STATUS_ERROR_INVALID_SURFACE;
+            }
+        }
+    }
+
+    for (uint32_t i = 0; i < count; ++i) {
+        uint32_t index = ids[i] & NV_VA_SURFACE_INDEX_MASK;
+        surfaces[i] = pool->slots[index].surface;
+        pool->slots[index].surface = NULL;
+        --pool->live;
+    }
+    pthread_mutex_unlock(&pool->lock);
+
+    for (uint32_t i = 0; i < count; ++i) {
+        surface_destroy(surfaces[i]);
+    }
+    free(surfaces);
+    return VA_STATUS_SUCCESS;
+}

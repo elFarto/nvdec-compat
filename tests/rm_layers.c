@@ -361,23 +361,22 @@ static int test_profile_and_backend(void)
     rm_profile profile = {0};
 
     blackwell_caps(&caps);
-    CHECK_RC(rm_profile_select(610, &caps, &profile));
+    CHECK_RC(rm_profile_select(&caps, &profile));
     CHECK(profile.kind == RM_PROFILE_BLACKWELL);
     CHECK(profile.decoder == NVCFB0_VIDEO_DECODER);
     CHECK(profile.usermode == HOPPER_USERMODE_A);
     CHECK(profile.virtual_ranges);
-    CHECK(profile.suite == RM_FULL_SUITE);
+    CHECK(profile.video_version == 11);
     CHECK(profile.layout.pitch_alignment == 256);
     CHECK(profile.layout.fourcc_count == 10);
-    CHECK(rm_profile_select(580, &caps, &profile) == -ENOTSUP);
 
     ampere_caps(&caps);
-    CHECK_RC(rm_profile_select(580, &caps, &profile));
+    CHECK_RC(rm_profile_select(&caps, &profile));
     CHECK(profile.kind == RM_PROFILE_AMPERE);
     CHECK(profile.decoder == NVC9B0_VIDEO_DECODER);
     CHECK(profile.copy_class == 0);
     CHECK(profile.layout.pitch_alignment == 256);
-    CHECK_RC(rm_profile_select(610, &caps, &profile));
+    CHECK_RC(rm_profile_select(&caps, &profile));
     CHECK(profile.kind == RM_PROFILE_AMPERE);
 
     caps = (rm_capabilities){0};
@@ -386,32 +385,31 @@ static int test_profile_and_backend(void)
     add_class(&caps, VOLTA_USERMODE_A);
     add_class(&caps, NVC7B0_VIDEO_DECODER);
     add_engine(&caps, NV2080_ENGINE_TYPE_NVDEC0);
-    CHECK_RC(rm_profile_select(580, &caps, &profile));
+    CHECK_RC(rm_profile_select(&caps, &profile));
     CHECK(profile.decoder == NVC7B0_VIDEO_DECODER);
 
     pascal_caps(&caps);
-    CHECK_RC(rm_profile_select(580, &caps, &profile));
+    CHECK_RC(rm_profile_select(&caps, &profile));
     CHECK(profile.kind == RM_PROFILE_PASCAL);
     CHECK(profile.decoder == NVC2B0_VIDEO_DECODER);
     CHECK(profile.copy_class == PASCAL_DMA_COPY_B);
     CHECK(profile.layout.fourcc_count == 1);
-    CHECK_RC(rm_profile_select(610, &caps, &profile));
+    CHECK_RC(rm_profile_select(&caps, &profile));
 
     kepler_caps(&caps);
-    CHECK_RC(rm_profile_select(470, &caps, &profile));
+    CHECK_RC(rm_profile_select(&caps, &profile));
     CHECK(profile.kind == RM_PROFILE_KEPLER);
     CHECK(profile.fifo == KEPLER_CHANNEL_GPFIFO_A);
     CHECK(profile.decoder == GK104_MSVLD);
     CHECK(profile.reconstruction_class == GK104_MSPDEC);
     CHECK(!profile.virtual_ranges);
     CHECK(profile.layout.max_width == 4096);
-    CHECK(rm_profile_select(580, &caps, &profile) == -ENOTSUP);
     caps.implementation = 3;
-    CHECK(rm_profile_select(470, &caps, &profile) == -ENOTSUP);
+    CHECK(rm_profile_select(&caps, &profile) == -ENOTSUP);
 
     ampere_caps(&caps);
     caps.engine_count = 0;
-    CHECK(rm_profile_select(580, &caps, &profile) == -ENOTSUP);
+    CHECK(rm_profile_select(&caps, &profile) == -ENOTSUP);
 
     const rm_abi_ops *abi470 = rm_abi_select(470);
     const rm_abi_ops *abi580 = rm_abi_select(595);
@@ -441,7 +439,7 @@ static int test_profile_and_backend(void)
     CHECK(rm_channel_ops_select(RM_PROFILE_NONE) == NULL);
 
     blackwell_caps(&caps);
-    CHECK_RC(rm_profile_select(610, &caps, &profile));
+    CHECK_RC(rm_profile_select(&caps, &profile));
     rm_backend backend = {0};
     CHECK_RC(rm_backend_select(610, &profile, &backend));
     CHECK(backend.abi == abi610 && backend.channel != NULL);
@@ -569,7 +567,7 @@ static int test_memory_and_semaphore(void)
     rm_capabilities caps = {0};
     rm_profile profile = {0};
     ampere_caps(&caps);
-    CHECK_RC(rm_profile_select(610, &caps, &profile));
+    CHECK_RC(rm_profile_select(&caps, &profile));
     rm_device dev = {0};
     fake_device_init(&dev, &profile);
 
@@ -717,32 +715,90 @@ static int test_surface(void)
     rm_capabilities caps = {0};
     rm_profile profile = {0};
     ampere_caps(&caps);
-    CHECK_RC(rm_profile_select(610, &caps, &profile));
+    CHECK_RC(rm_profile_select(&caps, &profile));
     rm_device dev = {0};
     fake_device_init(&dev, &profile);
     CHECK_RC(rm_va_space_create(&dev, &dev.va_space));
 
+    uint32_t allocations = fake.alloc_count;
     nv_surface *surface = NULL;
     nv_surface_desc desc = {
         .width = 640,
         .height = 360,
         .fourcc = DRM_FORMAT_NV12,
         .usage = NV_SURFACE_USAGE_DECODE | NV_SURFACE_USAGE_REFERENCE,
-        .cpu_map = true,
     };
     CHECK_RC(surface_create(&dev, &desc, &surface));
     CHECK(surface && surface->generation == 1 && surface->refs == 1);
+    CHECK(surface->width == desc.width && surface->height == desc.height);
+    CHECK(surface->fourcc == desc.fourcc && surface->usage == desc.usage);
     CHECK(surface->modifier == 0);
-    CHECK(surface->address.object_count == 1);
-    CHECK(surface->address.plane_count == 2);
-    CHECK(surface->address.object_va[0] != 0);
-    CHECK(surface->address.planes[0].gpu_va == surface->address.object_va[0]);
-    CHECK(surface->address.planes[1].gpu_va ==
-          surface->address.object_va[0] + surface->layout.planes[1].offset);
-    CHECK(surface->cpu_maps[0].ptr);
+    CHECK(surface->decode == NULL && surface->presentation == NULL);
+    CHECK(fake.alloc_count == allocations);
+
+    nv_layout layout = {0};
+    CHECK_RC(nv_layout_select(&dev.profile.layout, desc.width,
+                              desc.height, desc.fourcc, desc.usage,
+                              &layout));
+    nv_surface_alloc req = {
+        .size = layout.allocation_size,
+        .alignment = dev.profile.layout.allocation_alignment,
+        .memory_flags = RM_MEMORY_IMAGE | RM_MEMORY_WRITE_COMBINE,
+        .modifier = 0x1234,
+        .exportable = true,
+        .cpu_map = true,
+    };
+    const rm_region *region = NULL;
+    uint64_t gpu_va = 0;
+    CHECK_RC(surface_ensure_decode(surface, &req, &region, &gpu_va));
+    CHECK(region && region->memory && region->size == req.size);
+    CHECK(gpu_va != 0);
+    CHECK(surface->decode && surface->decode->gpu.va == gpu_va);
+    CHECK(surface->decode->cpu.ptr != NULL);
+    CHECK(surface->modifier == req.modifier);
+    CHECK(surface->exportable);
+    CHECK(surface->presentation == NULL);
+    CHECK(fake.alloc_count == allocations + 1);
     CHECK((fake.last_local_params.flags &
           NVOS32_ALLOC_FLAGS_MAP_NOT_REQUIRED) == 0);
-    memset(surface->cpu_maps[0].ptr, 0x33, 64);
+    CHECK(fake.have_local_params &&
+          fake.last_local_params.type == NVOS32_TYPE_IMAGE);
+    memset(surface->decode->cpu.ptr, 0x33, 64);
+
+    const rm_region *again = NULL;
+    uint64_t again_va = 0;
+    uint32_t maps = fake.map_dma_count;
+    CHECK_RC(surface_ensure_decode(surface, &req, &again, &again_va));
+    CHECK(again == region && again_va == gpu_va);
+    CHECK(fake.alloc_count == allocations + 1);
+    CHECK(fake.map_dma_count == maps);
+    nv_surface_alloc bigger = req;
+    bigger.size += 0x1000;
+    CHECK(surface_ensure_decode(surface, &bigger, &again, &again_va) ==
+          -ENOSPC);
+    nv_surface_alloc other_modifier = req;
+    other_modifier.modifier = 0x9999;
+    CHECK(surface_ensure_decode(surface, &other_modifier, &again,
+                                &again_va) == -EINVAL);
+
+    nv_surface_alloc pres_req = req;
+    pres_req.modifier = 0x5678;
+    pres_req.exportable = false;
+    pres_req.cpu_map = false;
+    pres_req.size = 0x2000;
+    const rm_region *pres_region = NULL;
+    uint64_t pres_va = 0;
+    CHECK_RC(surface_ensure_presentation(surface, &pres_req, &pres_region,
+                                         &pres_va));
+    CHECK(pres_region && pres_region->memory &&
+          pres_region->size == pres_req.size);
+    CHECK(pres_va != 0 && pres_va != gpu_va);
+    CHECK(surface->presentation && surface->presentation->gpu.va == pres_va);
+    CHECK(surface->presentation->cpu.ptr == NULL);
+    CHECK(surface->decode && surface->decode->gpu.va == gpu_va);
+    CHECK((fake.last_local_params.flags &
+          NVOS32_ALLOC_FLAGS_MAP_NOT_REQUIRED) != 0);
+    CHECK(surface->modifier == req.modifier);
 
     uint32_t unmaps = fake.unmap_dma_count;
     uint32_t invalidates = fake.invalidate_count;
@@ -751,22 +807,30 @@ static int test_surface(void)
     surface_destroy(surface);
     CHECK(fake.unmap_dma_count == unmaps);
     surface_destroy(surface);
-    CHECK(fake.unmap_dma_count == unmaps + 1);
+    CHECK(fake.unmap_dma_count == unmaps + 2);
     CHECK(fake.invalidate_count == invalidates + 1);
-    CHECK(fake.free_count == frees + 1);
+    CHECK(fake.free_count == frees + 2);
 
     pascal_caps(&caps);
-    CHECK_RC(rm_profile_select(580, &caps, &dev.profile));
+    CHECK_RC(rm_profile_select(&caps, &dev.profile));
     surface = NULL;
     desc.usage = NV_SURFACE_USAGE_EXPORT;
-    desc.cpu_map = false;
     CHECK_RC(surface_create(&dev, &desc, &surface));
+    CHECK(surface->decode == NULL);
+    nv_surface_alloc pascal_req = {
+        .size = 0x4000,
+        .alignment = dev.profile.layout.allocation_alignment,
+        .memory_flags = RM_MEMORY_IMAGE | RM_MEMORY_BLOCK_LINEAR |
+                        RM_MEMORY_PERSISTENT | RM_MEMORY_CONTIGUOUS,
+        .exportable = true,
+    };
+    CHECK_RC(surface_ensure_decode(surface, &pascal_req, &region, &gpu_va));
     CHECK((fake.last_local_params.flags &
           NVOS32_ALLOC_FLAGS_MAP_NOT_REQUIRED) != 0);
-    CHECK(surface->modifier == 0);
     CHECK(fake.have_local_params &&
           DRF_VAL(OS32, _ATTR, _FORMAT, fake.last_local_params.attr) ==
-          NVOS32_ATTR_FORMAT_PITCH);
+          NVOS32_ATTR_FORMAT_BLOCK_LINEAR);
+    CHECK(surface->exportable);
     surface_destroy(surface);
     desc.fourcc = DRM_FORMAT_P010;
     CHECK(surface_create(&dev, &desc, &surface) == -ENOTSUP);
@@ -782,7 +846,7 @@ static int test_channel(void)
     rm_capabilities caps = {0};
     rm_profile profile = {0};
     ampere_caps(&caps);
-    CHECK_RC(rm_profile_select(610, &caps, &profile));
+    CHECK_RC(rm_profile_select(&caps, &profile));
     rm_device dev = {0};
     fake_device_init(&dev, &profile);
     dev.backend.channel = rm_channel_ops_select(RM_PROFILE_AMPERE);
@@ -875,7 +939,7 @@ static int test_channel(void)
      * FIFO object itself as USERD. */
     fake_reset();
     pascal_caps(&caps);
-    CHECK_RC(rm_profile_select(580, &caps, &profile));
+    CHECK_RC(rm_profile_select(&caps, &profile));
     dev = (rm_device){0};
     fake_device_init(&dev, &profile);
     dev.driver.major = 580;

@@ -11,6 +11,7 @@
 #include "gpu_select.h"
 #include "rm/decode_caps.h"
 #include "rm/device.h"
+#include "surface.h"
 
 typedef struct nv_driver {
     int drm_fd;
@@ -24,6 +25,7 @@ typedef struct nv_driver {
     rm_device *rm;
     nv_decode_caps decode_caps;
     nv_va_profiles profiles;
+    nv_va_surface_pool surfaces;
     pthread_mutex_t lock;
 } nv_driver;
 

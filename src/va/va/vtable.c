@@ -144,23 +144,33 @@ static VAStatus nv_va_create_surfaces(VADriverContextP ctx, int width,
                                       int height, int format, int num_surfaces,
                                       VASurfaceID *surfaces)
 {
-    (void)ctx;
-    (void)width;
-    (void)height;
-    (void)format;
-    (void)num_surfaces;
-    (void)surfaces;
-    NV_VA_STUB();
+    nv_driver *drv = ctx ? ctx->pDriverData : NULL;
+    if (!drv) {
+        return VA_STATUS_ERROR_INVALID_CONTEXT;
+    }
+    if (width <= 0 || height <= 0 || num_surfaces <= 0 || !surfaces) {
+        return VA_STATUS_ERROR_INVALID_PARAMETER;
+    }
+    return nv_va_surface_pool_create(&drv->surfaces, drv->rm,
+                                     (uint32_t)format, (uint32_t)width,
+                                     (uint32_t)height, NULL, 0,
+                                     (uint32_t)num_surfaces, surfaces);
 }
 
 static VAStatus nv_va_destroy_surfaces(VADriverContextP ctx,
                                        VASurfaceID *surface_list,
                                        int num_surfaces)
 {
-    (void)ctx;
-    (void)surface_list;
-    (void)num_surfaces;
-    NV_VA_STUB();
+    nv_driver *drv = ctx ? ctx->pDriverData : NULL;
+    if (!drv) {
+        return VA_STATUS_ERROR_INVALID_CONTEXT;
+    }
+    if (num_surfaces < 0 ||
+        (num_surfaces > 0 && !surface_list)) {
+        return VA_STATUS_ERROR_INVALID_PARAMETER;
+    }
+    return nv_va_surface_pool_destroy(&drv->surfaces, surface_list,
+                                      (uint32_t)num_surfaces);
 }
 
 static VAStatus nv_va_create_context(VADriverContextP ctx, VAConfigID config_id,
@@ -589,23 +599,25 @@ static VAStatus nv_va_get_surface_attributes(VADriverContextP dpy,
 }
 
 static VAStatus nv_va_create_surfaces2(VADriverContextP ctx,
-                                       unsigned int format,
-                                       unsigned int width,
-                                       unsigned int height,
-                                       VASurfaceID *surfaces,
-                                       unsigned int num_surfaces,
-                                       VASurfaceAttrib *attrib_list,
-                                       unsigned int num_attribs)
+                                      unsigned int format,
+                                      unsigned int width,
+                                      unsigned int height,
+                                      VASurfaceID *surfaces,
+                                      unsigned int num_surfaces,
+                                      VASurfaceAttrib *attrib_list,
+                                      unsigned int num_attribs)
 {
-    (void)ctx;
-    (void)format;
-    (void)width;
-    (void)height;
-    (void)surfaces;
-    (void)num_surfaces;
-    (void)attrib_list;
-    (void)num_attribs;
-    NV_VA_STUB();
+    nv_driver *drv = ctx ? ctx->pDriverData : NULL;
+    if (!drv) {
+        return VA_STATUS_ERROR_INVALID_CONTEXT;
+    }
+    if (!surfaces || !width || !height || !num_surfaces ||
+        (num_attribs > 0 && !attrib_list)) {
+        return VA_STATUS_ERROR_INVALID_PARAMETER;
+    }
+    return nv_va_surface_pool_create(&drv->surfaces, drv->rm, format, width,
+                                     height, attrib_list, num_attribs,
+                                     num_surfaces, surfaces);
 }
 
 static VAStatus nv_va_query_surface_attributes(VADriverContextP dpy,

@@ -171,6 +171,15 @@ int nv_driver_open(VADriverContextP ctx, nv_driver **out)
     drv->decode_caps = decode_caps;
     drv->profiles = profiles;
     pthread_mutex_init(&drv->lock, NULL);
+    rc = nv_va_surface_pool_init(&drv->surfaces);
+    if (rc) {
+        NV_LOG(NV_LOG_ERROR, "failed to initialise surface pool: %s",
+               strerror(-rc));
+        pthread_mutex_destroy(&drv->lock);
+        rm_close(rm);
+        free(drv);
+        return rc;
+    }
 
     NV_LOG(NV_LOG_INFO,
            "opened gpu_id 0x%x: profile %s, decoder 0x%x, VP%u, driver %u; "
@@ -188,6 +197,7 @@ void nv_driver_close(nv_driver *drv)
     if (!drv) {
         return;
     }
+    nv_va_surface_pool_fini(&drv->surfaces);
     rm_close(drv->rm);
     pthread_mutex_destroy(&drv->lock);
     free(drv);

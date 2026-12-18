@@ -3,42 +3,121 @@
 #include <errno.h>
 #include <stdlib.h>
 
-#include "transport.h"
-
-static void unmap_cpu_surface(nv_surface *surface)
+static void release_storage(nv_surface_storage *storage)
 {
-    for (uint32_t i = 0; i < 4; ++i) {
-        if (surface->cpu_maps[i].base) {
-            rm_memory_cpu_unmap(surface->objects[i].memory,
-                                &surface->cpu_maps[i]);
-            surface->cpu_maps[i] = (rm_cpu_mapping){0};
-        }
+    if (!storage) {
+        return;
     }
+    rm_device *dev = storage->region.memory ? storage->region.memory->dev :
+                                                NULL;
+    if (storage->cpu.base && storage->region.memory) {
+        rm_memory_cpu_unmap(storage->region.memory, &storage->cpu);
+    }
+    if (storage->gpu.va && dev) {
+        rm_memory_gpu_unmap(dev, &storage->gpu);
+        rm_tlb_invalidate_if_pending(dev);
+    }
+    if (storage->owned && storage->region.memory) {
+        rm_memory_unref(storage->region.memory);
+    }
+    *storage = (nv_surface_storage){0};
+    free(storage);
 }
 
-static void release_surface_storage(nv_surface *surface)
+static int alloc_storage(rm_device *dev, const nv_surface_alloc *req,
+                         nv_surface_storage **out)
 {
-    unmap_cpu_surface(surface);
-    for (uint32_t i = 0; i < 4; ++i) {
-        if (surface->object_maps[i].va) {
-            rm_memory_gpu_unmap(surface->dev, &surface->object_maps[i]);
-        }
+    nv_surface_storage *storage = calloc(1, sizeof *storage);
+    if (!storage) {
+        return -ENOMEM;
     }
-    rm_tlb_invalidate_if_pending(surface->dev);
+    uint64_t alignment = req->alignment ? req->alignment :
+                          dev->profile.layout.allocation_alignment;
+    uint32_t memory_flags = req->memory_flags;
+    if (req->cpu_map) {
+        memory_flags |= RM_MEMORY_MAP_REQUIRED;
+    }
 
-    for (uint32_t i = 0; i < surface->layout.object_count && i < 4; ++i) {
-        if (surface->objects[i].memory) {
-            rm_memory_unref(surface->objects[i].memory);
-            surface->objects[i].memory = NULL;
+    int rc = rm_memory_alloc(dev, RM_MEMORY_LOCAL, req->size, alignment,
+                             memory_flags, &storage->region.memory);
+    if (rc) {
+        goto err;
+    }
+    storage->region.offset = 0;
+    storage->region.size = req->size;
+    storage->owned = true;
+
+    rc = rm_memory_gpu_map(dev, storage->region,
+                           RM_GPU_MAP_4KB | RM_GPU_MAP_DEFER_TLB,
+                           &storage->gpu);
+    if (rc) {
+        goto err;
+    }
+    if (req->cpu_map) {
+        rc = rm_memory_cpu_map(storage->region.memory, 0, req->size,
+                               &storage->cpu);
+        if (rc) {
+            goto err;
         }
     }
-    free(surface);
+    storage->modifier = req->modifier;
+    *out = storage;
+    return 0;
+
+err:
+    release_storage(storage);
+    return rc;
+}
+
+static int ensure_storage_locked(nv_surface *surface,
+                                 nv_surface_storage **slot,
+                                 const nv_surface_alloc *req,
+                                 const rm_region **region,
+                                 uint64_t *gpu_va, bool decode)
+{
+    nv_surface_storage *storage = *slot;
+    if (storage) {
+        if (req->size > storage->region.size) {
+            return -ENOSPC;
+        }
+        if (req->modifier && storage->modifier &&
+            req->modifier != storage->modifier) {
+            return -EINVAL;
+        }
+        if (decode && req->exportable && !surface->exportable) {
+            return -ENOTSUP;
+        }
+        if (req->cpu_map && !storage->cpu.base) {
+            int rc = rm_memory_cpu_map(storage->region.memory, 0,
+                                       storage->region.size, &storage->cpu);
+            if (rc) {
+                return rc;
+            }
+        }
+        *region = &storage->region;
+        *gpu_va = storage->gpu.va;
+        return 0;
+    }
+
+    int rc = alloc_storage(surface->dev, req, &storage);
+    if (rc) {
+        return rc;
+    }
+    *slot = storage;
+    if (decode) {
+        surface->modifier = req->modifier;
+        surface->exportable = req->exportable;
+    }
+    *region = &storage->region;
+    *gpu_va = storage->gpu.va;
+    return 0;
 }
 
 int surface_create(rm_device *dev, const nv_surface_desc *desc,
                    nv_surface **out)
 {
-    if (!dev || !desc || !out || !desc->usage) {
+    if (!dev || !desc || !out || !desc->width || !desc->height ||
+        !desc->usage) {
         return -EINVAL;
     }
     nv_layout layout = {0};
@@ -53,70 +132,67 @@ int surface_create(rm_device *dev, const nv_surface_desc *desc,
     if (!surface) {
         return -ENOMEM;
     }
+    if (pthread_mutex_init(&surface->lock, NULL) != 0) {
+        free(surface);
+        return -ENOMEM;
+    }
     surface->dev = dev;
-    surface->layout = layout;
+    surface->width = desc->width;
+    surface->height = desc->height;
+    surface->fourcc = desc->fourcc;
+    surface->usage = desc->usage;
+    surface->modifier = desc->modifier;
     surface->generation = 1;
     surface->refs = 1;
-
-    const nv_layout_caps *caps = &dev->profile.layout;
-    uint32_t image_flags = RM_MEMORY_IMAGE | RM_MEMORY_WRITE_COMBINE;
-    if (desc->cpu_map) {
-        image_flags |= RM_MEMORY_MAP_REQUIRED;
-    }
-
-    rc = rm_memory_alloc(dev, RM_MEMORY_LOCAL, layout.allocation_size,
-                         caps->allocation_alignment, image_flags,
-                         &surface->objects[0].memory);
-    if (rc) {
-        goto err;
-    }
-    surface->objects[0].offset = 0;
-    surface->objects[0].size = layout.image_size;
-
-    rm_region image_map = {
-        .memory = surface->objects[0].memory,
-        .offset = 0,
-        .size = layout.allocation_size,
-    };
-    rc = rm_memory_gpu_map(dev, image_map,
-                           RM_GPU_MAP_4KB | RM_GPU_MAP_DEFER_TLB,
-                           &surface->object_maps[0]);
-    if (rc) {
-        goto err;
-    }
-
-    if (desc->cpu_map) {
-        rc = rm_memory_cpu_map(surface->objects[0].memory, 0,
-                               layout.allocation_size,
-                               &surface->cpu_maps[0]);
-        if (rc) {
-            goto err;
-        }
-    }
-
-    nv_surface_address *address = &surface->address;
-    address->layout = layout;
-    address->object_count = layout.object_count;
-    address->plane_count = layout.plane_count;
-    for (uint32_t i = 0; i < layout.object_count && i < 4; ++i) {
-        address->object_va[i] = surface->object_maps[i].va;
-    }
-    for (uint32_t i = 0; i < layout.plane_count && i < 4; ++i) {
-        const nv_plane *plane = &layout.planes[i];
-        address->planes[i] = (nv_surface_plane){
-            .object_index = plane->object_index,
-            .pitch = plane->pitch,
-            .padded_rows = plane->padded_rows,
-            .offset = plane->offset,
-            .gpu_va = address->object_va[plane->object_index] + plane->offset,
-        };
-    }
     *out = surface;
     return 0;
+}
 
-err:
-    release_surface_storage(surface);
+int surface_ensure_decode(nv_surface *surface,
+                          const nv_surface_alloc *req,
+                          const rm_region **region,
+                          uint64_t *gpu_va)
+{
+    if (!surface || !surface->dev || !req || !req->size || !region ||
+        !gpu_va) {
+        return -EINVAL;
+    }
+    pthread_mutex_lock(&surface->lock);
+    int rc = ensure_storage_locked(surface, &surface->decode, req, region,
+                                   gpu_va, true);
+    pthread_mutex_unlock(&surface->lock);
     return rc;
+}
+
+int surface_ensure_presentation(nv_surface *surface,
+                                const nv_surface_alloc *req,
+                                const rm_region **region,
+                                uint64_t *gpu_va)
+{
+    if (!surface || !surface->dev || !req || !req->size || !region ||
+        !gpu_va) {
+        return -EINVAL;
+    }
+    pthread_mutex_lock(&surface->lock);
+    int rc = ensure_storage_locked(surface, &surface->presentation, req,
+                                   region, gpu_va, false);
+    pthread_mutex_unlock(&surface->lock);
+    return rc;
+}
+
+static void release_surface(nv_surface *surface)
+{
+    pthread_mutex_lock(&surface->lock);
+    nv_surface_storage *decode = surface->decode;
+    nv_surface_storage *presentation = surface->presentation;
+    surface->decode = NULL;
+    surface->presentation = NULL;
+    pthread_mutex_unlock(&surface->lock);
+
+    release_storage(decode);
+    release_storage(presentation);
+    pthread_mutex_destroy(&surface->lock);
+    free(surface);
 }
 
 void surface_ref(nv_surface *surface)
@@ -141,7 +217,7 @@ void surface_unref(nv_surface *surface)
     if (!last) {
         return;
     }
-    release_surface_storage(surface);
+    release_surface(surface);
 }
 
 void surface_destroy(nv_surface *surface)
