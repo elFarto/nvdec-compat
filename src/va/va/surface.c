@@ -31,6 +31,16 @@ static const nv_va_fourcc_map va_fourcc_map[] = {
     { VA_FOURCC_444P, DRM_FORMAT_YUV444 },
 };
 
+uint32_t nv_va_fourcc_from_drm(uint32_t drm_fourcc)
+{
+    for (size_t i = 0; i < sizeof va_fourcc_map / sizeof *va_fourcc_map; ++i) {
+        if (va_fourcc_map[i].drm_fourcc == drm_fourcc) {
+            return va_fourcc_map[i].va_fourcc;
+        }
+    }
+    return 0;
+}
+
 static const uint32_t rt_yuv420_formats[] = {
     DRM_FORMAT_NV12,
     DRM_FORMAT_NV21,
@@ -399,6 +409,27 @@ VAStatus nv_va_surface_pool_create(nv_va_surface_pool *pool, rm_device *dev,
 
     free(created);
     return VA_STATUS_SUCCESS;
+}
+
+nv_surface *nv_va_surface_pool_get(nv_va_surface_pool *pool,
+                                   VASurfaceID id)
+{
+    if (!pool || !id) {
+        return NULL;
+    }
+    uint32_t index = id & NV_VA_SURFACE_INDEX_MASK;
+    uint32_t generation = id >> NV_VA_SURFACE_INDEX_BITS;
+    pthread_mutex_lock(&pool->lock);
+    nv_surface *surface = NULL;
+    if (index < pool->capacity) {
+        nv_va_surface_slot *slot = &pool->slots[index];
+        if (slot->surface && slot->generation == generation) {
+            surface = slot->surface;
+            surface_ref(surface);
+        }
+    }
+    pthread_mutex_unlock(&pool->lock);
+    return surface;
 }
 
 VAStatus nv_va_surface_pool_destroy(nv_va_surface_pool *pool,

@@ -4,6 +4,7 @@
 
 #include <va/va_backend.h>
 
+#include "export.h"
 #include "log.h"
 
 #define NV_VA_STUB()                                      \
@@ -721,12 +722,17 @@ static VAStatus nv_va_export_surface_handle(VADriverContextP ctx,
                                             uint32_t mem_type, uint32_t flags,
                                             void *descriptor)
 {
-    (void)ctx;
-    (void)surface_id;
-    (void)mem_type;
-    (void)flags;
-    (void)descriptor;
-    NV_VA_STUB();
+    nv_driver *drv = ctx ? ctx->pDriverData : NULL;
+    if (!drv) {
+        return VA_STATUS_ERROR_INVALID_CONTEXT;
+    }
+    VAStatus status = nv_va_export_surface(drv, surface_id, mem_type, flags,
+                                           descriptor);
+    if (status != VA_STATUS_SUCCESS) {
+        NV_LOG(NV_LOG_WARN, "vaExportSurfaceHandle(0x%x) failed: %d",
+               surface_id, status);
+    }
+    return status;
 }
 
 static VAStatus nv_va_sync_surface2(VADriverContextP ctx, VASurfaceID surface,

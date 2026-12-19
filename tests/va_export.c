@@ -1,0 +1,152 @@
+#include <errno.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+#include <drm_fourcc.h>
+#include <va/va.h>
+#include <va/va_drmcommon.h>
+
+#include "export_desc.h"
+
+static int failures;
+
+#define CHECK(cond)                                                   \
+    do {                                                              \
+        if (!(cond)) {                                                \
+            fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__,  \
+                    #cond);                                           \
+            ++failures;                                               \
+        }                                                             \
+    } while (0)
+
+static nv_layout nv12_layout(void)
+{
+    nv_layout layout = {0};
+    layout.width = 640;
+    layout.height = 360;
+    layout.fourcc = DRM_FORMAT_NV12;
+    layout.plane_count = 2;
+    layout.object_count = 1;
+    layout.planes[0] = (nv_plane){ .object_index = 0, .pitch = 768,
+                                   .padded_rows = 360, .offset = 0 };
+    layout.planes[1] = (nv_plane){ .object_index = 0, .pitch = 768,
+                                   .padded_rows = 180, .offset = 0x43800 };
+    layout.image_size = 0x5e800;
+    layout.allocation_size = 0x60000;
+    return layout;
+}
+
+static void test_composed(void)
+{
+    nv_layout layout = nv12_layout();
+    VADRMPRIME3SurfaceDescriptor out = {0};
+    CHECK(nv_va_export_fill_descriptor(&layout, VA_FOURCC_NV12,
+                                       VA_EXPORT_SURFACE_COMPOSED_LAYERS, 7,
+                                       0x60000, &out) == 0);
+    CHECK(out.fourcc == VA_FOURCC_NV12);
+    CHECK(out.width == 640 && out.height == 360);
+    CHECK(out.num_objects == 1);
+    CHECK(out.objects[0].fd == 7);
+    CHECK(out.objects[0].size == 0x60000);
+    CHECK(out.objects[0].drm_format_modifier == DRM_FORMAT_MOD_LINEAR);
+    CHECK(out.num_layers == 1);
+    CHECK(out.layers[0].drm_format == DRM_FORMAT_NV12);
+    CHECK(out.layers[0].num_planes == 2);
+    CHECK(out.layers[0].object_index[0] == 0);
+    CHECK(out.layers[0].object_index[1] == 0);
+    CHECK(out.layers[0].offset[0] == 0);
+    CHECK(out.layers[0].offset[1] == 0x43800);
+    CHECK(out.layers[0].pitch[0] == 768);
+    CHECK(out.layers[0].pitch[1] == 768);
+}
+
+static void test_separate(void)
+{
+    nv_layout layout = nv12_layout();
+    VADRMPRIME3SurfaceDescriptor out = {0};
+    CHECK(nv_va_export_fill_descriptor(&layout, VA_FOURCC_NV12,
+                                       VA_EXPORT_SURFACE_SEPARATE_LAYERS, 9,
+                                       0x60000, &out) == 0);
+    CHECK(out.num_layers == 2);
+    CHECK(out.layers[0].drm_format == DRM_FORMAT_R8);
+    CHECK(out.layers[0].num_planes == 1);
+    CHECK(out.layers[0].object_index[0] == 0);
+    CHECK(out.layers[0].offset[0] == 0);
+    CHECK(out.layers[0].pitch[0] == 768);
+    CHECK(out.layers[1].drm_format == DRM_FORMAT_GR88);
+    CHECK(out.layers[1].num_planes == 1);
+    CHECK(out.layers[1].object_index[0] == 0);
+    CHECK(out.layers[1].offset[0] == 0x43800);
+    CHECK(out.layers[1].pitch[0] == 768);
+
+    nv_layout yuv = {0};
+    yuv.width = 64;
+    yuv.height = 64;
+    yuv.fourcc = DRM_FORMAT_YUV444;
+    yuv.plane_count = 3;
+    yuv.object_count = 1;
+    yuv.planes[0] = (nv_plane){ .pitch = 64, .padded_rows = 64, .offset = 0 };
+    yuv.planes[1] = (nv_plane){ .pitch = 64, .padded_rows = 64, .offset = 0x1000 };
+    yuv.planes[2] = (nv_plane){ .pitch = 64, .padded_rows = 64, .offset = 0x2000 };
+    CHECK(nv_va_export_fill_descriptor(&yuv, VA_FOURCC_444P,
+                                       VA_EXPORT_SURFACE_SEPARATE_LAYERS, 4,
+                                       0x3000, &out) == 0);
+    CHECK(out.num_layers == 3);
+    for (uint32_t i = 0; i < 3; ++i) {
+        CHECK(out.layers[i].drm_format == DRM_FORMAT_R8);
+        CHECK(out.layers[i].num_planes == 1);
+        CHECK(out.layers[i].offset[0] == i * 0x1000);
+    }
+}
+
+static void test_errors(void)
+{
+    nv_layout layout = nv12_layout();
+    VADRMPRIME3SurfaceDescriptor out = {0};
+    CHECK(nv_va_export_fill_descriptor(NULL, VA_FOURCC_NV12,
+                                       VA_EXPORT_SURFACE_COMPOSED_LAYERS, 1,
+                                       0x1000, &out) == -EINVAL);
+    CHECK(nv_va_export_fill_descriptor(&layout, 0,
+                                       VA_EXPORT_SURFACE_COMPOSED_LAYERS, 1,
+                                       0x1000, &out) == -EINVAL);
+    CHECK(nv_va_export_fill_descriptor(&layout, VA_FOURCC_NV12,
+                                       VA_EXPORT_SURFACE_COMPOSED_LAYERS, -1,
+                                       0x1000, &out) == -EINVAL);
+    CHECK(nv_va_export_fill_descriptor(&layout, VA_FOURCC_NV12,
+                                       VA_EXPORT_SURFACE_COMPOSED_LAYERS, 1,
+                                       0x1000, NULL) == -EINVAL);
+    CHECK(nv_va_export_fill_descriptor(&layout, VA_FOURCC_NV12, 0, 1,
+                                       0x1000, &out) == -EINVAL);
+    CHECK(nv_va_export_fill_descriptor(&layout, VA_FOURCC_NV12,
+                                       VA_EXPORT_SURFACE_COMPOSED_LAYERS |
+                                       VA_EXPORT_SURFACE_SEPARATE_LAYERS,
+                                       1, 0x1000, &out) == -EINVAL);
+    layout.object_count = 2;
+    CHECK(nv_va_export_fill_descriptor(&layout, VA_FOURCC_NV12,
+                                       VA_EXPORT_SURFACE_COMPOSED_LAYERS, 1,
+                                       0x1000, &out) == -ENOTSUP);
+
+    nv_layout unknown = nv12_layout();
+    unknown.fourcc = DRM_FORMAT_P010;
+    CHECK(nv_va_export_fill_descriptor(&unknown, VA_FOURCC_P010,
+                                       VA_EXPORT_SURFACE_SEPARATE_LAYERS, 1,
+                                       0x1000, &out) == 0);
+    unknown.fourcc = 0x12345678u;
+    CHECK(nv_va_export_fill_descriptor(&unknown, VA_FOURCC_NV12,
+                                       VA_EXPORT_SURFACE_SEPARATE_LAYERS, 1,
+                                       0x1000, &out) == -ENOTSUP);
+}
+
+int main(void)
+{
+    test_composed();
+    test_separate();
+    test_errors();
+    if (failures) {
+        fprintf(stderr, "va_export: %d failure(s)\n", failures);
+        return 1;
+    }
+    printf("va_export: PASS\n");
+    return 0;
+}

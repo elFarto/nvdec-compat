@@ -52,7 +52,11 @@ int rm_query_cards(rm_inventory *out)
         return -EINVAL;
     }
     version.versionString[sizeof version.versionString - 1] = '\0';
-    out->driver.major = (uint32_t)strtoul(version.versionString, NULL, 10);
+    char *version_end = NULL;
+    out->driver.major = (uint32_t)strtoul(version.versionString, &version_end, 10);
+    if (version_end && *version_end == '.') {
+        out->driver.minor = (uint32_t)strtoul(version_end + 1, NULL, 10);
+    }
     snprintf(out->driver.string, sizeof out->driver.string, "%s",
              version.versionString);
 

@@ -37,5 +37,8 @@ VAStatus nv_va_surface_pool_create(nv_va_surface_pool *pool, rm_device *dev,
                                    VASurfaceID *ids);
 VAStatus nv_va_surface_pool_destroy(nv_va_surface_pool *pool,
                                     const VASurfaceID *ids, uint32_t count);
+nv_surface *nv_va_surface_pool_get(nv_va_surface_pool *pool,
+                                   VASurfaceID id);
+uint32_t nv_va_fourcc_from_drm(uint32_t drm_fourcc);
 
 #endif

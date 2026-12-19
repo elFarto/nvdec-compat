@@ -3,6 +3,7 @@
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include <va/va_drmcommon.h>
 
@@ -89,9 +90,20 @@ int nv_driver_open(VADriverContextP ctx, nv_driver **out)
         nvidia_fd = strcmp(drm_driver, "nvidia-drm") == 0;
     }
 
+    rm_inventory inventory = {0};
+    rc = rm_query_cards(&inventory);
+    if (rc) {
+        NV_LOG(NV_LOG_ERROR, "failed to enumerate NVIDIA cards: %s",
+               rm_error_string(rc));
+        return rc;
+    }
+    NV_LOG(NV_LOG_INFO, "NVIDIA driver %s, %zu card(s)",
+           inventory.driver.string, inventory.count);
+
     nv_drm_device_info info = {0};
     if (nvidia_fd) {
-        rc = nv_drm_device_info_query(drm->fd, &info);
+        rc = nv_drm_device_info_query(drm->fd, inventory.driver.major,
+                                      inventory.driver.minor, &info);
         if (rc) {
             NV_LOG(NV_LOG_ERROR, "failed to query NVIDIA DRM device: %s",
                    strerror(-rc));
@@ -103,16 +115,6 @@ int nv_driver_open(VADriverContextP ctx, nv_driver **out)
                info.generic_page_kind, info.page_kind_generation,
                info.sector_layout);
     }
-
-    rm_inventory inventory = {0};
-    rc = rm_query_cards(&inventory);
-    if (rc) {
-        NV_LOG(NV_LOG_ERROR, "failed to enumerate NVIDIA cards: %s",
-               rm_error_string(rc));
-        return rc;
-    }
-    NV_LOG(NV_LOG_INFO, "NVIDIA driver %s, %zu card(s)",
-           inventory.driver.string, inventory.count);
 
     const char *nvd_gpu = getenv("NVD_GPU");
     nv_gpu_selection selection = {0};
@@ -170,11 +172,14 @@ int nv_driver_open(VADriverContextP ctx, nv_driver **out)
     drv->rm = rm;
     drv->decode_caps = decode_caps;
     drv->profiles = profiles;
+    drv->export_drm_fd = -1;
     pthread_mutex_init(&drv->lock, NULL);
+    pthread_mutex_init(&drv->export_lock, NULL);
     rc = nv_va_surface_pool_init(&drv->surfaces);
     if (rc) {
         NV_LOG(NV_LOG_ERROR, "failed to initialise surface pool: %s",
                strerror(-rc));
+        pthread_mutex_destroy(&drv->export_lock);
         pthread_mutex_destroy(&drv->lock);
         rm_close(rm);
         free(drv);
@@ -197,8 +202,12 @@ void nv_driver_close(nv_driver *drv)
     if (!drv) {
         return;
     }
+    if (drv->export_drm_fd >= 0) {
+        close(drv->export_drm_fd);
+    }
     nv_va_surface_pool_fini(&drv->surfaces);
     rm_close(drv->rm);
+    pthread_mutex_destroy(&drv->export_lock);
     pthread_mutex_destroy(&drv->lock);
     free(drv);
 }

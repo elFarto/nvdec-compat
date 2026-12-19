@@ -26,6 +26,8 @@ typedef struct nv_driver {
     nv_decode_caps decode_caps;
     nv_va_profiles profiles;
     nv_va_surface_pool surfaces;
+    pthread_mutex_t export_lock;
+    int export_drm_fd;
     pthread_mutex_t lock;
 } nv_driver;
 

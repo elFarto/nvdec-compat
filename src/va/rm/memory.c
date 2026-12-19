@@ -1,16 +1,20 @@
 #include "memory.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <unistd.h>
 
 #include <class/cl0002.h>
 #include <class/cl003e.h>
 #include <class/cl0040.h>
 #include <class/cl0070.h>
 #include <class/cl50a0.h>
+#include <ctrl/ctrl0000/ctrl0000unix.h>
+#include <nv-ioctl-numbers.h>
 
 #include "transport.h"
 
@@ -114,6 +118,9 @@ static void local_params(rm_device *dev, uint64_t size,
     params->flags = NVOS32_ALLOC_FLAGS_ALIGNMENT_FORCE;
     if (flags & RM_MEMORY_PERSISTENT) {
         params->flags |= NVOS32_ALLOC_FLAGS_PERSISTENT_VIDMEM;
+    }
+    if (flags & RM_MEMORY_IGNORE_BANK) {
+        params->flags |= NVOS32_ALLOC_FLAGS_IGNORE_BANK_PLACEMENT;
     }
     if (!(flags & RM_MEMORY_MAP_REQUIRED)) {
         params->flags |= NVOS32_ALLOC_FLAGS_MAP_NOT_REQUIRED;
@@ -220,6 +227,43 @@ void rm_memory_unref(rm_memory *memory)
     }
     rm_object_free(&memory->object);
     free(memory);
+}
+
+int rm_memory_export_fd(rm_memory *memory, int *fd_out)
+{
+    if (!memory || !memory->dev || !fd_out || memory->kind != RM_MEMORY_LOCAL) {
+        return -EINVAL;
+    }
+    rm_device *dev = memory->dev;
+    int fd = open("/dev/nvidiactl", O_RDWR | O_CLOEXEC);
+    if (fd < 0) {
+        return -errno;
+    }
+    uint32_t gpu_id = dev->card.gpu_id;
+    int rc = rm_ioctl_fd(fd, NV_ESC_ATTACH_GPUS_TO_FD, &gpu_id,
+                         sizeof gpu_id);
+    if (!rc) {
+        NV0000_CTRL_OS_UNIX_EXPORT_OBJECT_TO_FD_PARAMS params = {
+            .fd = fd,
+            .object = {
+                .type = NV0000_CTRL_OS_UNIX_EXPORT_OBJECT_TYPE_RM,
+                .data.rmObject = {
+                    .hDevice = memory->object.parent,
+                    .hParent = memory->object.parent,
+                    .hObject = memory->object.handle,
+                },
+            },
+        };
+        rc = rm_control(dev, dev->client,
+                        NV0000_CTRL_CMD_OS_UNIX_EXPORT_OBJECT_TO_FD,
+                        &params, sizeof params);
+    }
+    if (rc) {
+        close(fd);
+        return rc;
+    }
+    *fd_out = fd;
+    return 0;
 }
 
 int rm_memory_cpu_map(rm_memory *memory, uint64_t offset, uint64_t size,

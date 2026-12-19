@@ -24,6 +24,7 @@ typedef struct rm_object {
 
 typedef struct rm_driver_version {
     uint32_t major;
+    uint32_t minor;
     char string[64];
 } rm_driver_version;
 

@@ -26,6 +26,7 @@ enum rm_memory_flags {
     RM_MEMORY_BLOCK_LINEAR = 1u << 6,
     RM_MEMORY_PERSISTENT = 1u << 7,
     RM_MEMORY_MAP_REQUIRED = 1u << 8,
+    RM_MEMORY_IGNORE_BANK = 1u << 9,
 };
 
 /* NVOS46 map flags used directly by callers. */
@@ -114,6 +115,7 @@ int rm_memory_gpu_map_range(rm_device *dev, rm_va_range *range,
 void rm_memory_gpu_unmap(rm_device *dev, rm_gpu_mapping *map);
 int rm_memory_ref(rm_memory *mem);
 void rm_memory_unref(rm_memory *mem);
+int rm_memory_export_fd(rm_memory *mem, int *fd_out);
 
 int rm_tlb_invalidate(rm_device *dev);
 int rm_tlb_invalidate_if_pending(rm_device *dev);

@@ -2,8 +2,11 @@
 
 #include <drm.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <unistd.h>
+#include <xf86drm.h>
 
 #define NV_DRM_GET_DEV_INFO 0x03
 #define NV_DRM_IOCTL_GET_DEV_INFO_470 \
@@ -62,6 +65,7 @@ static int query_575(int fd, nv_drm_device_info *out)
         .page_kind_generation = info.page_kind_generation,
         .sector_layout = info.sector_layout,
         .supports_alloc = info.supports_alloc != 0,
+        .supports_alloc_known = true,
         .supports_sync_fd = info.supports_sync_fd != 0,
         .supports_semsurf = info.supports_semsurf != 0,
     };
@@ -81,6 +85,7 @@ static int query_545(int fd, nv_drm_device_info *out)
         .page_kind_generation = info.page_kind_generation,
         .sector_layout = info.sector_layout,
         .supports_alloc = info.supports_alloc != 0,
+        .supports_alloc_known = true,
         .supports_sync_fd = info.supports_sync_fd != 0,
         .supports_semsurf = info.supports_semsurf != 0,
     };
@@ -128,25 +133,73 @@ int nv_drm_driver_name(int fd, char *name, size_t name_size)
     return 0;
 }
 
-int nv_drm_device_info_query(int fd, nv_drm_device_info *out)
+int nv_drm_open_render_node(const nv_pci_info_t *pci, uint32_t gpu_id,
+                            uint32_t driver_major, uint32_t driver_minor,
+                            int *fd_out)
+{
+    if (!pci || !fd_out) {
+        return -EINVAL;
+    }
+    drmDevicePtr devices[NV_MAX_DEVICES];
+    int count = drmGetDevices2(0, devices, NV_MAX_DEVICES);
+    if (count < 0) {
+        return count;
+    }
+    int fd = -ENODEV;
+    for (int i = 0; i < count; ++i) {
+        drmDevicePtr device = devices[i];
+        if (device->bustype != DRM_BUS_PCI ||
+            !(device->available_nodes & (1u << DRM_NODE_RENDER))) {
+            continue;
+        }
+        drmPciBusInfoPtr bus = device->businfo.pci;
+        if (!bus || bus->domain != pci->domain || bus->bus != pci->bus ||
+            bus->dev != pci->slot || bus->func != pci->function) {
+            continue;
+        }
+        fd = open(device->nodes[DRM_NODE_RENDER], O_RDWR | O_CLOEXEC);
+        if (fd < 0) {
+            fd = -errno;
+        }
+        break;
+    }
+    drmFreeDevices(devices, count);
+    if (fd < 0) {
+        return fd;
+    }
+
+    nv_drm_device_info info = {0};
+    int rc = nv_drm_device_info_query(fd, driver_major, driver_minor, &info);
+    if (rc) {
+        close(fd);
+        return rc;
+    }
+    if (info.gpu_id != gpu_id) {
+        close(fd);
+        return -EXDEV;
+    }
+    if (info.supports_alloc_known && !info.supports_alloc) {
+        close(fd);
+        return -ENOTSUP;
+    }
+    *fd_out = fd;
+    return 0;
+}
+
+int nv_drm_device_info_query(int fd, uint32_t driver_major,
+                             uint32_t driver_minor, nv_drm_device_info *out)
 {
     if (fd < 0 || !out) {
         return -EINVAL;
     }
     *out = (nv_drm_device_info){0};
 
-    int rc = query_575(fd, out);
-    if (rc == 0) {
-        return 0;
+    if (driver_major >= 575) {
+        return query_575(fd, out);
     }
-    int first_rc = rc;
-    rc = query_545(fd, out);
-    if (rc == 0) {
-        return 0;
+    if (driver_major > 545 ||
+        (driver_major == 545 && driver_minor >= 29)) {
+        return query_545(fd, out);
     }
-    rc = query_470(fd, out);
-    if (rc == 0) {
-        return 0;
-    }
-    return first_rc ? first_rc : rc;
+    return query_470(fd, out);
 }

@@ -1,0 +1,103 @@
+#include "export_desc.h"
+
+#include <errno.h>
+#include <stdbool.h>
+
+#include <drm_fourcc.h>
+#include <va/va.h>
+
+typedef struct nv_export_planes {
+    uint32_t drm_fourcc;
+    uint32_t planes[4];
+    uint32_t plane_count;
+} nv_export_planes;
+
+static const nv_export_planes export_planes[] = {
+    { DRM_FORMAT_NV12, { DRM_FORMAT_R8, DRM_FORMAT_GR88 }, 2 },
+    { DRM_FORMAT_NV21, { DRM_FORMAT_R8, DRM_FORMAT_RG88 }, 2 },
+    { DRM_FORMAT_NV16, { DRM_FORMAT_R8, DRM_FORMAT_GR88 }, 2 },
+    { DRM_FORMAT_NV61, { DRM_FORMAT_R8, DRM_FORMAT_RG88 }, 2 },
+    { DRM_FORMAT_P010, { DRM_FORMAT_R16, DRM_FORMAT_GR1616 }, 2 },
+    { DRM_FORMAT_P012, { DRM_FORMAT_R16, DRM_FORMAT_GR1616 }, 2 },
+    { DRM_FORMAT_P016, { DRM_FORMAT_R16, DRM_FORMAT_GR1616 }, 2 },
+    { DRM_FORMAT_P210, { DRM_FORMAT_R16, DRM_FORMAT_GR1616 }, 2 },
+    { DRM_FORMAT_YUV420, { DRM_FORMAT_R8, DRM_FORMAT_R8, DRM_FORMAT_R8 }, 3 },
+    { DRM_FORMAT_YUV444, { DRM_FORMAT_R8, DRM_FORMAT_R8, DRM_FORMAT_R8 }, 3 },
+};
+
+static const nv_export_planes *find_export_planes(uint32_t drm_fourcc)
+{
+    for (size_t i = 0; i < sizeof export_planes / sizeof *export_planes; ++i) {
+        if (export_planes[i].drm_fourcc == drm_fourcc) {
+            return &export_planes[i];
+        }
+    }
+    return NULL;
+}
+
+static int fill_composed_layer(const nv_layout *layout,
+                               VADRMPRIME3SurfaceDescriptor *out)
+{
+    out->num_layers = 1;
+    out->layers[0].drm_format = layout->fourcc;
+    out->layers[0].num_planes = layout->plane_count;
+    for (uint32_t i = 0; i < layout->plane_count; ++i) {
+        out->layers[0].object_index[i] = layout->planes[i].object_index;
+        out->layers[0].offset[i] = (uint32_t)layout->planes[i].offset;
+        out->layers[0].pitch[i] = layout->planes[i].pitch;
+    }
+    return 0;
+}
+
+static int fill_separate_layers(const nv_layout *layout,
+                                VADRMPRIME3SurfaceDescriptor *out)
+{
+    const nv_export_planes *formats = find_export_planes(layout->fourcc);
+    if (!formats || formats->plane_count != layout->plane_count) {
+        return -ENOTSUP;
+    }
+    out->num_layers = layout->plane_count;
+    for (uint32_t i = 0; i < layout->plane_count; ++i) {
+        out->layers[i].drm_format = formats->planes[i];
+        out->layers[i].num_planes = 1;
+        out->layers[i].object_index[0] = layout->planes[i].object_index;
+        out->layers[i].offset[0] = (uint32_t)layout->planes[i].offset;
+        out->layers[i].pitch[0] = layout->planes[i].pitch;
+    }
+    return 0;
+}
+
+int nv_va_export_fill_descriptor(const nv_layout *layout, uint32_t va_fourcc,
+                                 uint32_t flags, int fd, uint32_t object_size,
+                                 VADRMPRIME3SurfaceDescriptor *out)
+{
+    if (!layout || !layout->plane_count || layout->plane_count > 4 ||
+        !va_fourcc || fd < 0 || !object_size || !out) {
+        return -EINVAL;
+    }
+    if (layout->object_count != 1) {
+        return -ENOTSUP;
+    }
+    bool separate = (flags & VA_EXPORT_SURFACE_SEPARATE_LAYERS) != 0;
+    bool composed = (flags & VA_EXPORT_SURFACE_COMPOSED_LAYERS) != 0;
+    if (separate == composed) {
+        return -EINVAL;
+    }
+    for (uint32_t i = 0; i < layout->plane_count; ++i) {
+        if (layout->planes[i].object_index != 0 ||
+            layout->planes[i].offset > UINT32_MAX) {
+            return -ENOTSUP;
+        }
+    }
+
+    *out = (VADRMPRIME3SurfaceDescriptor){0};
+    out->fourcc = va_fourcc;
+    out->width = layout->width;
+    out->height = layout->height;
+    out->num_objects = 1;
+    out->objects[0].fd = fd;
+    out->objects[0].size = object_size;
+    out->objects[0].drm_format_modifier = DRM_FORMAT_MOD_LINEAR;
+    return separate ? fill_separate_layers(layout, out) :
+                      fill_composed_layer(layout, out);
+}
