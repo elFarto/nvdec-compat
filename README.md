@@ -3,25 +3,27 @@
 Use `nvdec_compat` to check whether this project's video decoder works with your NVIDIA GPU, driver and Linux kernel. 
 The results help us build a VA-API driver that submits video directly to NVDEC through NVIDIA's kernel driver.
 
-The tester reports your hardware and driver versions. When the driver branch and GPU classes match a [supported profile](src/compat/rm_profile.c), 
+The tester reports your hardware and driver versions. When the driver branch and GPU classes match a [supported profile](src/compat/rm_profile.c),
 it also decodes test videos, compares the frames with reference images and checks DMA-BUF export and EGL import.
 If your combination is unverified, an NVDEC trace helps us add support.
 
 ## GPU support
 
 **The table records hardware we’ve tested.**
-Patch versions can vary. See [how profiles are selected](docs/rm-portability.md#profile-selection). If the suite skips 
+Patch versions can vary. See [how profiles are selected](docs/rm-portability.md#profile-selection). If the suite skips
 your GPU, [send a trace](#capture-a-trace-and-report-a-problem).
 
 | Architecture | Example GPUs | Direct decode status | Verified chip and Linux driver |
 | --- | --- | --- | --- |
 | Rubin | Rubin GPU in Vera Rubin NVL72 | ❓ Untested | — |
 | Blackwell | **GeForce RTX 5070** | ✅ Verified | GB205 · `615.78.08`, `620.85.02` |
-| Blackwell | GeForce RTX 5080, RTX 5090, B200 | ❓ Untested | — |
-| Ada Lovelace | RTX 4080 SUPER | ✅ Verified | AD103 · `620.85.02` |
+| Blackwell | **GeForce RTX 5080** | ✅ Verified | GB203 · [`620.85.02`](https://github.com/elFarto/nvdec-compat/issues/6) |
+| Blackwell | GeForce RTX 5090, B200 | ❓ Untested | — |
+| Ada Lovelace | **GeForce RTX 4080 SUPER** | ✅ Verified | AD103 · [`620.85.02`](https://github.com/elFarto/nvdec-compat/pull/5) |
 | Ada Lovelace | GeForce RTX 4060, RTX 4070, RTX 4090 | ❓ Untested | — |
 | Hopper | H100, H200 | ❓ Untested | — |
 | Ampere | **GeForce RTX 3090** | ✅ Verified | GA102 · `620.70.10` |
+| Ampere | **GeForce RTX 3060 Ti** | ✅ Verified | GA104 · [`620.85.02`](https://github.com/elFarto/nvdec-compat/issues/4) |
 | Ampere | GeForce RTX 3060, RTX 3080, A100 | ❓ Untested | — |
 | Turing | GeForce GTX 1660, RTX 2060, RTX 2080 | ❓ Untested | — |
 | Volta | TITAN V, Tesla V100 | ❓ Untested | — |
