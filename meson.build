@@ -151,7 +151,10 @@ rm_smoke = executable('rm-smoke', 'tests/rm_smoke.c',
 )
 alias_target('tools', egl_modifiers, rm_smoke)
 
-va_driver = shared_module('nvidia_drv_video',
+va_sources = files(
+  'src/va/va/buffer.c',
+  'src/va/va/context.c',
+  'src/va/va/pool.c',
   'src/va/va/config.c',
   'src/va/va/driver.c',
   'src/va/va/export.c',
@@ -172,6 +175,8 @@ va_driver = shared_module('nvidia_drv_video',
   'src/va/rm/semaphore.c',
   'src/va/rm/surface.c',
   'src/va/rm/transport.c',
+)
+va_driver = shared_module('nvidia_drv_video', va_sources,
   include_directories: [include_directories('src/va', 'src/va/va'), nv_headers],
   c_args: ['-D_GNU_SOURCE'],
   dependencies: [
@@ -186,6 +191,7 @@ test('check-rm-profile', profile_check)
 test('rm-abi', abi)
 test('va-profiles', executable('va-profiles',
   'tests/va_profiles.c',
+  'src/va/va/pool.c',
   'src/va/va/config.c',
   'src/va/rm/decode_caps.c',
   'src/va/rm/profile.c',
@@ -195,6 +201,7 @@ test('va-profiles', executable('va-profiles',
   c_args: ['-D_GNU_SOURCE'],
   dependencies: [
     dependency('libva'),
+    dependency('threads'),
     dependency('libdrm'),
   ],
 ))
@@ -211,6 +218,17 @@ test('va-surfaces', executable('va-surfaces',
   'src/va/rm/memory.c',
   'src/va/rm/transport.c',
   'src/va/drm/layout.c',
+
+  include_directories: [include_directories('src/va', 'src/va/va'), nv_headers],
+  c_args: ['-D_GNU_SOURCE'],
+  dependencies: [
+    dependency('libva'),
+    dependency('libdrm'),
+    dependency('threads'),
+  ],
+))
+test('va-pools', executable('va-pools',
+  'tests/va_pools.c', va_sources,
   include_directories: [include_directories('src/va', 'src/va/va'), nv_headers],
   c_args: ['-D_GNU_SOURCE'],
   dependencies: [

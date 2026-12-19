@@ -1,6 +1,9 @@
 #include "config.h"
 
 #include <errno.h>
+#include <stdlib.h>
+
+#include "driver.h"
 
 #include "drm/layout.h"
 
@@ -208,4 +211,77 @@ int nv_va_config_attrib_value(const nv_va_profile_desc *desc,
         break;
     }
     return 0;
+}
+
+VAStatus nv_va_config_pool_create(nv_driver *drv, VAProfile profile,
+                                  VAEntrypoint entrypoint,
+                                  const VAConfigAttrib *attrib_list,
+                                  uint32_t num_attribs, VAConfigID *config_id)
+{
+    if (!nv_va_profiles_contains(&drv->profiles, profile)) {
+        return VA_STATUS_ERROR_UNSUPPORTED_PROFILE;
+    }
+    const nv_va_profile_desc *desc = nv_va_profile_find(profile, entrypoint);
+    if (!desc) {
+        return VA_STATUS_ERROR_UNSUPPORTED_ENTRYPOINT;
+    }
+
+    uint32_t formats = 0;
+    if (nv_va_config_attrib_value(desc, &drv->rm->profile.layout,
+                                  &drv->decode_caps, VAConfigAttribRTFormat,
+                                  &formats) ||
+        !formats || formats == VA_ATTRIB_NOT_SUPPORTED) {
+        return VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT;
+    }
+    for (uint32_t i = 0; i < num_attribs; ++i) {
+        if (attrib_list[i].type != VAConfigAttribRTFormat) {
+            return VA_STATUS_ERROR_ATTR_NOT_SUPPORTED;
+        }
+        uint32_t requested = attrib_list[i].value;
+        if (!requested || (requested & ~formats)) {
+            return VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT;
+        }
+        formats = requested;
+    }
+
+    nv_va_config *config = malloc(sizeof *config);
+    if (!config) {
+        return VA_STATUS_ERROR_ALLOCATION_FAILED;
+    }
+    config->desc = *desc;
+    config->desc.rt_formats = formats;
+
+    pthread_mutex_lock(&drv->lock);
+    VAStatus status = nv_va_pool_insert(&drv->configs, config, config_id);
+    pthread_mutex_unlock(&drv->lock);
+    if (status != VA_STATUS_SUCCESS) {
+        free(config);
+    }
+    return status;
+}
+
+VAStatus nv_va_config_pool_destroy(nv_driver *drv, VAConfigID config_id)
+{
+    pthread_mutex_lock(&drv->lock);
+    nv_va_config *config = nv_va_pool_remove(&drv->configs, config_id);
+    pthread_mutex_unlock(&drv->lock);
+    if (!config) {
+        return VA_STATUS_ERROR_INVALID_CONFIG;
+    }
+    free(config);
+    return VA_STATUS_SUCCESS;
+}
+
+VAStatus nv_va_config_pool_get(nv_driver *drv, VAConfigID id,
+                               nv_va_config *out)
+{
+    pthread_mutex_lock(&drv->lock);
+    const nv_va_config *config = nv_va_pool_get(&drv->configs, id);
+    if (!config) {
+        pthread_mutex_unlock(&drv->lock);
+        return VA_STATUS_ERROR_INVALID_CONFIG;
+    }
+    *out = *config;
+    pthread_mutex_unlock(&drv->lock);
+    return VA_STATUS_SUCCESS;
 }

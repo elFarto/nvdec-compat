@@ -11,6 +11,7 @@
 #include "gpu_select.h"
 #include "rm/decode_caps.h"
 #include "rm/device.h"
+#include "pool.h"
 #include "surface.h"
 
 typedef struct nv_driver {
@@ -25,6 +26,7 @@ typedef struct nv_driver {
     rm_device *rm;
     nv_decode_caps decode_caps;
     nv_va_profiles profiles;
+    nv_va_pool configs, contexts, buffers;
     nv_va_surface_pool surfaces;
     pthread_mutex_t export_lock;
     int export_drm_fd;
@@ -33,6 +35,7 @@ typedef struct nv_driver {
 
 int nv_driver_open(VADriverContextP ctx, nv_driver **out);
 void nv_driver_close(nv_driver *drv);
+void nv_va_init_vtable(VADriverContextP ctx, nv_driver *drv);
 
 __attribute__((visibility("default")))
 VAStatus __vaDriverInit_1_0(VADriverContextP ctx);

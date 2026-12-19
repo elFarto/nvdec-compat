@@ -36,4 +36,18 @@ int nv_va_config_attrib_value(const nv_va_profile_desc *desc,
                               const nv_decode_caps *decode_caps,
                               VAConfigAttribType type, uint32_t *value);
 
+typedef struct nv_va_config {
+    nv_va_profile_desc desc;
+} nv_va_config;
+
+typedef struct nv_driver nv_driver;
+
+VAStatus nv_va_config_pool_create(nv_driver *drv, VAProfile profile,
+                                  VAEntrypoint entrypoint,
+                                  const VAConfigAttrib *attrib_list,
+                                  uint32_t num_attribs, VAConfigID *config_id);
+VAStatus nv_va_config_pool_destroy(nv_driver *drv, VAConfigID config_id);
+VAStatus nv_va_config_pool_get(nv_driver *drv, VAConfigID id,
+                               nv_va_config *out);
+
 #endif

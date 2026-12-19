@@ -1,0 +1,135 @@
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include <drm_fourcc.h>
+
+#include "buffer.h"
+#include "driver.h"
+
+#define CHECK(cond)                                                        \
+    do {                                                                   \
+        if (!(cond)) {                                                     \
+            fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); \
+            exit(EXIT_FAILURE);                                            \
+        }                                                                  \
+    } while (0)
+
+static void check_buffers(VADriverContextP ctx, VAContextID context)
+{
+    const struct VADriverVTable *vt = ctx->vtable;
+    VABufferID ids[65];
+    uint32_t data[] = {11, 22, 33};
+    CHECK(vt->vaCreateBuffer(ctx, context, VAEncCodedBufferType, 4, 1,
+                             NULL, ids) ==
+          VA_STATUS_ERROR_UNSUPPORTED_BUFFERTYPE);
+    CHECK(vt->vaCreateBuffer(ctx, context, VASliceDataBufferType, 0, 1,
+                             NULL, ids) == VA_STATUS_ERROR_INVALID_PARAMETER);
+    CHECK(vt->vaCreateBuffer(ctx, context, VASliceParameterBufferType, 4, 3,
+                             data, ids) == VA_STATUS_SUCCESS);
+    data[0] = 99;
+    void *ptr, *again;
+    CHECK(vt->vaMapBuffer(ctx, ids[0], &ptr) == VA_STATUS_SUCCESS);
+    for (size_t i = 1; i < sizeof ids / sizeof *ids; ++i) {
+        CHECK(vt->vaCreateBuffer(ctx, context, VASliceDataBufferType, 1, 16,
+                                 NULL, &ids[i]) == VA_STATUS_SUCCESS);
+    }
+    CHECK(((uint32_t *)ptr)[0] == 11 && ((uint32_t *)ptr)[2] == 33);
+    CHECK(vt->vaMapBuffer2(ctx, ids[0], &again, VA_MAPBUFFER_FLAG_READ) ==
+          VA_STATUS_SUCCESS);
+    CHECK(ptr == again);
+    CHECK(vt->vaUnmapBuffer(ctx, ids[0]) == VA_STATUS_SUCCESS);
+    CHECK(vt->vaDestroyBuffer(ctx, ids[0]) == VA_STATUS_ERROR_OPERATION_FAILED);
+    CHECK(vt->vaUnmapBuffer(ctx, ids[0]) == VA_STATUS_SUCCESS);
+    CHECK(vt->vaUnmapBuffer(ctx, ids[0]) == VA_STATUS_ERROR_INVALID_BUFFER);
+    CHECK(vt->vaBufferSetNumElements(ctx, ids[0], 2) == VA_STATUS_SUCCESS);
+    CHECK(vt->vaBufferSetNumElements(ctx, ids[0], 4) ==
+          VA_STATUS_ERROR_INVALID_PARAMETER);
+    VABufferType type;
+    unsigned int size, count;
+    CHECK(vt->vaBufferInfo(ctx, ids[0], &type, &size, &count) ==
+          VA_STATUS_SUCCESS);
+    CHECK(type == VASliceParameterBufferType && size == 4 && count == 2);
+    CHECK(vt->vaBufferSetNumElements(ctx, ids[0], 3) == VA_STATUS_SUCCESS);
+
+    VABufferID stale = ids[0];
+    CHECK(vt->vaDestroyBuffer(ctx, stale) == VA_STATUS_SUCCESS);
+    CHECK(vt->vaCreateBuffer(ctx, context, VAPictureParameterBufferType,
+                             sizeof(VAPictureParameterBufferMPEG2), 1,
+                              NULL, ids) == VA_STATUS_SUCCESS);
+    CHECK(ids[0] != stale);
+    CHECK(vt->vaMapBuffer(ctx, stale, &ptr) == VA_STATUS_ERROR_INVALID_BUFFER);
+    CHECK(vt->vaDestroyBuffer(ctx, stale) == VA_STATUS_ERROR_INVALID_BUFFER);
+    CHECK(vt->vaMapBuffer2(ctx, ids[0], &ptr, VA_MAPBUFFER_FLAG_WRITE) ==
+          VA_STATUS_SUCCESS);
+    memset(ptr, 42, sizeof(VAPictureParameterBufferMPEG2));
+    CHECK(vt->vaUnmapBuffer(ctx, ids[0]) == VA_STATUS_SUCCESS);
+    CHECK(vt->vaDestroyContext(ctx, context) == VA_STATUS_SUCCESS);
+    CHECK(vt->vaCreateBuffer(ctx, context, VASliceDataBufferType, 1, 8,
+                             NULL, &stale) == VA_STATUS_ERROR_INVALID_CONTEXT);
+    CHECK(vt->vaDestroyBuffer(ctx, ids[0]) == VA_STATUS_SUCCESS);
+    /* Leave the other buffers live for termination. */
+}
+
+int main(void)
+{
+    rm_device dev = {0};
+    dev.profile.layout.supported_fourccs[0] = DRM_FORMAT_NV12;
+    dev.profile.layout.fourcc_count = 1;
+    nv_driver drv = { .rm = &dev };
+    struct VADriverVTable table;
+    struct VADriverContext ctx = { .vtable = &table };
+    nv_va_init_vtable(&ctx, &drv);
+    CHECK(pthread_mutex_init(&drv.lock, NULL) == 0);
+    drv.profiles.list[0] = VAProfileMPEG2Main;
+    drv.profiles.count = 1;
+    drv.decode_caps.codecs[NV_DECODE_CODEC_MPEG2] = (nv_decode_codec_caps){
+        .supported = true, .max_width = 4096, .max_height = 4096,
+    };
+
+    CHECK(table.vaDestroyContext(NULL, VA_INVALID_ID) ==
+          VA_STATUS_ERROR_INVALID_CONTEXT);
+    CHECK(table.vaMapBuffer(&ctx, VA_INVALID_ID, NULL) ==
+          VA_STATUS_ERROR_INVALID_PARAMETER);
+    VAContextID context, stale;
+    CHECK(table.vaCreateContext(&ctx, VA_INVALID_ID, -1, 360, 0, NULL, 0,
+                                &context) == VA_STATUS_ERROR_INVALID_PARAMETER);
+    VAConfigID config;
+    VAConfigAttrib attr = { VAConfigAttribRTFormat, VA_RT_FORMAT_YUV444 };
+    CHECK(table.vaCreateConfig(&ctx, VAProfileMPEG2Main, VAEntrypointVLD,
+                               &attr, 1, &config) ==
+          VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT);
+    attr.value = VA_RT_FORMAT_YUV420;
+    CHECK(table.vaCreateConfig(&ctx, VAProfileMPEG2Main, VAEntrypointVLD,
+                               &attr, 1, &config) == VA_STATUS_SUCCESS);
+    VAProfile profile;
+    VAEntrypoint entry;
+    int count;
+    CHECK(table.vaQueryConfigAttributes(&ctx, config, &profile, &entry,
+                                        &attr, &count) == VA_STATUS_SUCCESS);
+    CHECK(profile == VAProfileMPEG2Main && entry == VAEntrypointVLD);
+    CHECK(count == 1 && attr.value == VA_RT_FORMAT_YUV420);
+
+    CHECK(table.vaCreateContext(&ctx, config, 5000, 360, 0, NULL, 0,
+                                &context) ==
+          VA_STATUS_ERROR_RESOLUTION_NOT_SUPPORTED);
+    CHECK(table.vaCreateContext(&ctx, config, 640, 360, 0, NULL, 0,
+                                &stale) == VA_STATUS_SUCCESS);
+    CHECK(table.vaDestroyContext(&ctx, stale) == VA_STATUS_SUCCESS);
+    /* Context creation ignores the optional target hints. */
+    VASurfaceID target = VA_INVALID_SURFACE;
+    CHECK(table.vaCreateContext(&ctx, config, 640, 360, VA_PROGRESSIVE, &target,
+                                1, &context) == VA_STATUS_SUCCESS);
+    CHECK(table.vaDestroyContext(&ctx, stale) ==
+          VA_STATUS_ERROR_INVALID_CONTEXT);
+    CHECK(table.vaDestroyConfig(&ctx, config) == VA_STATUS_SUCCESS);
+    CHECK(table.vaCreateContext(&ctx, config, 640, 360, 0, NULL, 0,
+                                &stale) == VA_STATUS_ERROR_INVALID_CONFIG);
+    check_buffers(&ctx, context);
+
+    nv_va_pool_fini(&drv.contexts, free);
+    nv_va_pool_fini(&drv.buffers, nv_va_buffer_free);
+    nv_va_pool_fini(&drv.configs, free);
+    pthread_mutex_destroy(&drv.lock);
+    return 0;
+}

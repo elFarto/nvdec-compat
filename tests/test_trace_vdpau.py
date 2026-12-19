@@ -18,7 +18,7 @@ class TraceBatch(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
-        source = Path(__file__).resolve().parents[1] / "src/trace/trace-vdpau.py"
+        source = Path(__file__).resolve().parents[1] / "src/compat/trace/trace-vdpau.py"
         self.script = self.root / "trace-nvdec"
         shutil.copyfile(source, self.script)
         (self.root / "rmtrace-cuvid.so").touch()
