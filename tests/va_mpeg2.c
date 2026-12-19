@@ -1,0 +1,270 @@
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define GST_USE_UNSTABLE_API
+#include <gst/codecparsers/gstmpegvideoparser.h>
+#include <drm_fourcc.h>
+
+#include "context.h"
+#include "driver.h"
+#include "nvdec/mpeg2.h"
+#include "../src/compat/decode/mpeg2_ts.h"
+
+#define CHECK(cond)                                                        \
+    do {                                                                   \
+        if (!(cond)) {                                                     \
+            fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); \
+            exit(EXIT_FAILURE);                                            \
+        }                                                                  \
+    } while (0)
+
+static struct VADriverVTable vt;
+static struct VADriverContext va = { .vtable = &vt };
+static VAContextID context;
+static VASurfaceID targets[3];
+static nv_surface *surfaces[3];
+static nvdec_mpeg2_pic_s expected;
+static uint8_t bytes[1024 * 1024];
+static uint32_t offsets[4096];
+static unsigned submissions;
+
+static VAStatus compare_picture(nv_va_context *ctx, const nv_picture *picture)
+{
+    const nv_picture_mpeg2 *pic = (const nv_picture_mpeg2 *)picture;
+    const nv_bitstream *stream = &picture->stream;
+    CHECK(ctx->picture == picture && picture->target == surfaces[0]);
+    CHECK(pic->forward == (expected.picture_coding_type == MPEG2_PICTURE_I ?
+                           NULL : surfaces[1]));
+    CHECK(pic->backward == (expected.picture_coding_type == MPEG2_PICTURE_B ?
+                            surfaces[2] : NULL));
+    CHECK(!memcmp(&pic->setup, &expected, sizeof expected));
+    CHECK(stream->count == expected.slice_count);
+    CHECK(stream->size == expected.stream_len);
+    CHECK(!memcmp(stream->data, bytes, stream->size));
+    CHECK(!memcmp(stream->offsets, offsets, (stream->count + 1) * sizeof *offsets));
+    ++submissions;
+    return VA_STATUS_SUCCESS;
+}
+
+/* Destroy every client buffer immediately, including pending slice metadata. */
+static VAStatus render(VABufferType type, void *data, unsigned size, unsigned count)
+{
+    VABufferID id;
+    CHECK(vt.vaCreateBuffer(&va, context, type, size, count, data, &id) == 0);
+    VAStatus status = vt.vaRenderPicture(&va, context, &id, 1);
+    CHECK(vt.vaDestroyBuffer(&va, id) == 0);
+    return status;
+}
+
+static VAPictureParameterBufferMPEG2 parameters(void)
+{
+    VAPictureParameterBufferMPEG2 p = {
+        .horizontal_size = expected.FrameWidth,
+        .vertical_size = expected.FrameHeight,
+        .forward_reference_picture = targets[1],
+        .backward_reference_picture = targets[2],
+        .picture_coding_type = expected.picture_coding_type,
+        .picture_coding_extension.bits = {
+            .progressive_frame = 1,
+            .picture_structure = expected.picture_structure,
+            .intra_dc_precision = expected.intra_dc_precision,
+            .top_field_first = expected.top_field_first,
+            .frame_pred_frame_dct = expected.frame_pred_frame_dct,
+            .concealment_motion_vectors = expected.concealment_motion_vectors,
+            .q_scale_type = expected.q_scale_type,
+            .intra_vlc_format = expected.intra_vlc_format,
+            .alternate_scan = expected.alternate_scan,
+        },
+    };
+    for (int i = 0; i < 4; ++i) {
+        p.f_code = (p.f_code << 4) | expected.f_code[i];
+    }
+    return p;
+}
+
+static void fixture(const char *path)
+{
+    struct mpeg2_reader reader = {0};
+    CHECK(mpeg2_read_ts(path, &reader) == 0);
+    struct mpeg2_picture parsed;
+    unsigned frames = 0;
+    size_t total = 0;
+    int next;
+    while ((next = mpeg2_next_picture(&reader, &parsed)) > 0) {
+        expected = parsed.setup;
+        int len = mpeg2_fill_slices(&parsed, offsets, 4096, bytes, sizeof bytes);
+        CHECK(len > 0);
+        expected.stream_len = len;
+        total += len;
+        VAPictureParameterBufferMPEG2 p = parameters();
+        VASliceParameterBufferMPEG2 *slices = calloc(expected.slice_count,
+                                                     sizeof *slices);
+        CHECK(slices);
+        for (unsigned i = 0; i < expected.slice_count; ++i) {
+            slices[i].slice_data_offset = offsets[i];
+            slices[i].slice_data_size = offsets[i + 1] - offsets[i];
+        }
+        CHECK(vt.vaBeginPicture(&va, context, targets[0]) == 0);
+        CHECK(render(VAPictureParameterBufferType, &p, sizeof p, 1) == 0);
+        CHECK(render(VASliceParameterBufferType, slices, sizeof *slices,
+                     expected.slice_count) == 0);
+        free(slices);
+        CHECK(render(VASliceDataBufferType, (void *)parsed.slices,
+                     parsed.slice_bytes, 1) == 0);
+        CHECK(vt.vaEndPicture(&va, context) == 0);
+        ++frames;
+    }
+    CHECK(next == 0 && frames && submissions == frames);
+    printf("%s: %u matching descriptors and slice tables, %zu stream bytes\n",
+           path, frames, total);
+    free(reader.data);
+}
+
+static void check_assembly(nv_va_context *ctx)
+{
+    expected = (nvdec_mpeg2_pic_s){
+        .FrameWidth = 640, .FrameHeight = 360, .picture_coding_type = MPEG2_PICTURE_B,
+        .picture_structure = 3, .f_code = {1, 2, 3, 4},
+        .slice_count = 1, .stream_len = 22,
+    };
+    VAIQMatrixBufferMPEG2 iq = { .load_intra_quantiser_matrix = 1 };
+    for (unsigned i = 0; i < 64; ++i) {
+        iq.intra_quantiser_matrix[i] = i + 1;
+    }
+    gst_mpeg_video_quant_matrix_get_raster_from_zigzag(
+        expected.quant_mat_8x8intra, iq.intra_quantiser_matrix);
+    memset(expected.quant_mat_8x8nonintra, 16, 64);
+    memcpy(bytes, (uint8_t[]){0,0,1,1,42,43,0,0,1,0xb7,0,0,0,0,0,0,1,0xb7}, 18);
+    offsets[1] = 6;
+    VAPictureParameterBufferMPEG2 p = parameters();
+    VASliceParameterBufferMPEG2 slice = { .slice_data_size = 6 };
+    CHECK(vt.vaEndPicture(&va, context) == VA_STATUS_ERROR_OPERATION_FAILED);
+    CHECK(vt.vaBeginPicture(&va, context, VA_INVALID_SURFACE) ==
+          VA_STATUS_ERROR_INVALID_SURFACE);
+    CHECK(vt.vaBeginPicture(&va, context, targets[0]) == 0);
+    CHECK(vt.vaBeginPicture(&va, context, targets[0]) == VA_STATUS_ERROR_OPERATION_FAILED);
+    CHECK(vt.vaEndPicture(&va, context) == VA_STATUS_ERROR_INVALID_PARAMETER);
+
+    VABufferID ids[2];
+    CHECK(vt.vaCreateBuffer(&va, context, VAPictureParameterBufferType,
+                            sizeof p, 1, &p, &ids[0]) == 0);
+    CHECK(vt.vaCreateBuffer(&va, context, VAIQMatrixBufferType,
+                            sizeof iq, 1, &iq, &ids[1]) == 0);
+    CHECK(vt.vaBeginPicture(&va, context, targets[0]) == 0);
+    CHECK(vt.vaRenderPicture(&va, context, ids, 2) == 0);
+    CHECK(vt.vaDestroyBuffer(&va, ids[0]) == 0);
+    CHECK(vt.vaDestroyBuffer(&va, ids[1]) == 0);
+    CHECK(vt.vaRenderPicture(&va, context, ids, 1) == VA_STATUS_ERROR_INVALID_BUFFER);
+    CHECK(vt.vaEndPicture(&va, context) == VA_STATUS_ERROR_OPERATION_FAILED);
+
+    for (unsigned frame = 0; frame < 3; ++frame) {
+        CHECK(vt.vaBeginPicture(&va, context, targets[0]) == 0);
+        CHECK(render(VAPictureParameterBufferType, &p, sizeof p, 1) == 0);
+        if (frame < 2) {
+            CHECK(render(VAIQMatrixBufferType, &iq, sizeof iq, 1) == 0);
+        }
+        /* Split a start code across buffers and skip a byte of leading padding. */
+        uint32_t flags[] = {VA_SLICE_DATA_FLAG_BEGIN, VA_SLICE_DATA_FLAG_MIDDLE,
+                            VA_SLICE_DATA_FLAG_END};
+        for (int i = 0; i < 3; ++i) {
+            uint8_t fragment[] = {99, bytes[2 * i], bytes[2 * i + 1]};
+            slice.slice_data_offset = 1;
+            slice.slice_data_size = 2;
+            slice.slice_data_flag = flags[i];
+            CHECK(render(VASliceParameterBufferType, &slice, sizeof slice, 1) == 0);
+            CHECK(render(VASliceDataBufferType, fragment, 1, sizeof fragment) == 0);
+        }
+        CHECK(vt.vaEndPicture(&va, context) ==
+              (frame ? VA_STATUS_SUCCESS : VA_STATUS_ERROR_UNIMPLEMENTED));
+        ctx->submit = compare_picture;
+    }
+    CHECK(submissions == 2);
+
+    CHECK(vt.vaBeginPicture(&va, context, targets[0]) == 0);
+    CHECK(render(VAPictureParameterBufferType, &p, sizeof p, 1) == 0);
+    slice.slice_data_offset = 0;
+    slice.slice_data_flag = VA_SLICE_DATA_FLAG_BEGIN;
+    CHECK(render(VASliceParameterBufferType, &slice, sizeof slice, 1) == 0);
+    CHECK(render(VASliceDataBufferType, bytes, 6, 1) == 0);
+    CHECK(vt.vaEndPicture(&va, context) == VA_STATUS_ERROR_INVALID_PARAMETER);
+
+    CHECK(vt.vaBeginPicture(&va, context, targets[0]) == 0);
+    slice.slice_data_flag = VA_SLICE_DATA_FLAG_END;
+    CHECK(render(VASliceParameterBufferType, &slice, sizeof slice, 1) == 0);
+    CHECK(render(VASliceDataBufferType, bytes, 6, 1) == VA_STATUS_ERROR_INVALID_PARAMETER);
+    CHECK(vt.vaBeginPicture(&va, context, targets[0]) == 0);
+    slice.slice_data_flag = VA_SLICE_DATA_FLAG_ALL;
+    slice.slice_data_offset = UINT32_MAX;
+    CHECK(render(VASliceParameterBufferType, &slice, sizeof slice, 1) == 0);
+    CHECK(render(VASliceDataBufferType, bytes, 6, 1) == VA_STATUS_ERROR_INVALID_PARAMETER);
+    CHECK(vt.vaBeginPicture(&va, context, targets[0]) == 0);
+    p.backward_reference_picture = VA_INVALID_SURFACE;
+    CHECK(render(VAPictureParameterBufferType, &p, sizeof p, 1) ==
+          VA_STATUS_ERROR_INVALID_SURFACE);
+    CHECK(vt.vaBeginPicture(&va, context, targets[0]) == 0);
+    /* Destroy an unfinished picture in main. */
+}
+
+int main(int argc, char **argv)
+{
+    rm_device dev = {0};
+    dev.profile.layout.supported_fourccs[0] = DRM_FORMAT_NV12;
+    dev.profile.layout.fourcc_count = 1;
+    nv_driver drv = { .rm = &dev };
+    drv.profiles.list[0] = VAProfileMPEG2Main;
+    drv.profiles.count = 1;
+    drv.decode_caps.codecs[NV_DECODE_CODEC_MPEG2] = (nv_decode_codec_caps){
+        .supported = true, .max_width = 4096, .max_height = 4096,
+    };
+    CHECK(pthread_mutex_init(&dev.rm_lock, NULL) == 0);
+    CHECK(pthread_mutex_init(&drv.lock, NULL) == 0);
+    CHECK(nv_va_surface_pool_init(&drv.surfaces) == 0);
+    nv_va_init_vtable(&va, &drv);
+    VAConfigID config;
+    CHECK(vt.vaCreateConfig(&va, VAProfileMPEG2Main, VAEntrypointVLD,
+                            NULL, 0, &config) == 0);
+    VAImageFormat format;
+    int formats;
+    CHECK(vt.vaQueryImageFormats(&va, &format, &formats) == 0);
+    CHECK(formats == 1 && format.fourcc == VA_FOURCC_NV12);
+    unsigned count = 0;
+    CHECK(vt.vaQuerySurfaceAttributes(&va, config, NULL, &count) == 0);
+    CHECK(count == 3);
+    VASurfaceAttrib attrs[3];
+    count = 1;
+    CHECK(vt.vaQuerySurfaceAttributes(&va, config, attrs, &count) ==
+          VA_STATUS_ERROR_MAX_NUM_EXCEEDED);
+    CHECK(count == 3);
+    CHECK(vt.vaQuerySurfaceAttributes(&va, config, attrs, &count) == 0);
+    CHECK(attrs[0].value.value.i == VA_FOURCC_NV12);
+    CHECK(vt.vaCreateContext(&va, config, 640, 360, VA_PROGRESSIVE,
+                             NULL, 0, &context) == 0);
+    CHECK(vt.vaDestroyConfig(&va, config) == 0);
+    CHECK(vt.vaCreateSurfaces(&va, 640, 368, VA_RT_FORMAT_YUV420, 3, targets) == 0);
+    for (int i = 0; i < 3; ++i) {
+        surfaces[i] = nv_va_surface_pool_get(&drv.surfaces, targets[i]);
+        CHECK(surfaces[i]);
+    }
+    nv_va_context *ctx = nv_va_pool_get(&drv.contexts, context);
+    CHECK(ctx);
+    if (argc > 1) {
+        ctx->submit = compare_picture;
+        fixture(argv[1]);
+    } else {
+        check_assembly(ctx);
+    }
+    CHECK(vt.vaDestroyContext(&va, context) == 0);
+    for (int i = 0; i < 3; ++i) {
+        CHECK(surfaces[i]->refs == 2);
+        surface_unref(surfaces[i]);
+    }
+    CHECK(vt.vaDestroySurfaces(&va, targets, 3) == 0);
+    nv_va_pool_fini(&drv.contexts, nv_va_context_free);
+    nv_va_pool_fini(&drv.buffers, nv_va_buffer_free);
+    nv_va_pool_fini(&drv.configs, free);
+    nv_va_surface_pool_fini(&drv.surfaces);
+    pthread_mutex_destroy(&drv.lock);
+    pthread_mutex_destroy(&dev.rm_lock);
+    return 0;
+}

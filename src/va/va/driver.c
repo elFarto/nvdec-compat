@@ -1,5 +1,6 @@
 #include "driver.h"
 #include "buffer.h"
+#include "context.h"
 
 #include <errno.h>
 #include <stdlib.h>
@@ -206,7 +207,7 @@ void nv_driver_close(nv_driver *drv)
     if (drv->export_drm_fd >= 0) {
         close(drv->export_drm_fd);
     }
-    nv_va_pool_fini(&drv->contexts, free);
+    nv_va_pool_fini(&drv->contexts, nv_va_context_free);
     nv_va_pool_fini(&drv->buffers, nv_va_buffer_free);
     nv_va_pool_fini(&drv->configs, free);
     nv_va_surface_pool_fini(&drv->surfaces);

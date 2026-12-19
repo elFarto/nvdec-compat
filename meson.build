@@ -152,6 +152,8 @@ rm_smoke = executable('rm-smoke', 'tests/rm_smoke.c',
 alias_target('tools', egl_modifiers, rm_smoke)
 
 va_sources = files(
+  'src/va/va/decode/bitstream.c',
+  'src/va/va/decode/mpeg2.c',
   'src/va/va/buffer.c',
   'src/va/va/context.c',
   'src/va/va/pool.c',
@@ -257,3 +259,22 @@ runner_check = executable('check-test-runner',
   build_by_default: false,
 )
 test('test-runner', runner_check, timeout: 10)
+
+va_mpeg2 = executable('va-mpeg2',
+  'tests/va_mpeg2.c', 'src/compat/decode/mpeg2_ts.c', va_sources,
+  include_directories: [include_directories('src/va', 'src/va/va'), nv_headers],
+  c_args: ['-D_GNU_SOURCE'],
+  dependencies: [
+    dependency('libva'),
+    dependency('libdrm'),
+    dependency('threads'),
+    dependency('gstreamer-codecparsers-1.0'),
+  ],
+)
+test('va-mpeg2', va_mpeg2)
+foreach fixture : ['mpeg2-ip', 'mpeg2-ipb']
+  sample = root / 'samples/compat' / (fixture + '.ts')
+  if fs.exists(sample)
+    test('va-' + fixture, va_mpeg2, args: [sample])
+  endif
+endforeach

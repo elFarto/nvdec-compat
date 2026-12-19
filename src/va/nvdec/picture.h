@@ -1,0 +1,23 @@
+#ifndef NV_PICTURE_H
+#define NV_PICTURE_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "rm/surface.h"
+
+typedef struct nv_bitstream {
+    uint8_t *data;
+    size_t size, capacity;
+    uint32_t *offsets;
+    size_t count, offset_capacity;
+    bool fragment_open;
+} nv_bitstream;
+
+typedef struct nv_picture {
+    nv_surface *target;
+    nv_bitstream stream;
+} nv_picture;
+
+#endif

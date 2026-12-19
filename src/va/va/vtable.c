@@ -6,8 +6,20 @@
 
 #include "buffer.h"
 #include "context.h"
+#include "decode/mpeg2.h"
 #include "export.h"
 #include "log.h"
+
+static inline nv_driver *driver_from_context(VADriverContextP ctx)
+{
+    return ctx ? ctx->pDriverData : NULL;
+}
+
+#define NV_VA_GET_DRIVER(ctx, drv)                        \
+    nv_driver *drv = driver_from_context(ctx);            \
+    if (!drv) {                                           \
+        return VA_STATUS_ERROR_INVALID_CONTEXT;           \
+    }
 
 #define NV_VA_STUB()                                      \
     do {                                                  \
@@ -17,7 +29,7 @@
 
 static VAStatus nv_va_terminate(VADriverContextP ctx)
 {
-    nv_driver *drv = ctx ? ctx->pDriverData : NULL;
+    nv_driver *drv = driver_from_context(ctx);
     if (!drv) {
         return VA_STATUS_SUCCESS;
     }
@@ -30,10 +42,7 @@ static VAStatus nv_va_query_config_profiles(VADriverContextP ctx,
                                             VAProfile *profile_list,
                                             int *num_profiles)
 {
-    nv_driver *drv = ctx ? ctx->pDriverData : NULL;
-    if (!drv) {
-        return VA_STATUS_ERROR_INVALID_CONTEXT;
-    }
+    NV_VA_GET_DRIVER(ctx, drv);
     if (!profile_list || !num_profiles) {
         return VA_STATUS_ERROR_INVALID_PARAMETER;
     }
@@ -50,10 +59,7 @@ static VAStatus nv_va_query_config_entrypoints(VADriverContextP ctx,
                                                VAEntrypoint *entrypoint_list,
                                                int *num_entrypoints)
 {
-    nv_driver *drv = ctx ? ctx->pDriverData : NULL;
-    if (!drv) {
-        return VA_STATUS_ERROR_INVALID_CONTEXT;
-    }
+    NV_VA_GET_DRIVER(ctx, drv);
     if (!entrypoint_list || !num_entrypoints) {
         return VA_STATUS_ERROR_INVALID_PARAMETER;
     }
@@ -72,10 +78,7 @@ static VAStatus nv_va_get_config_attributes(VADriverContextP ctx,
                                             VAConfigAttrib *attrib_list,
                                             int num_attribs)
 {
-    nv_driver *drv = ctx ? ctx->pDriverData : NULL;
-    if (!drv) {
-        return VA_STATUS_ERROR_INVALID_CONTEXT;
-    }
+    NV_VA_GET_DRIVER(ctx, drv);
     if (num_attribs < 0 || (num_attribs > 0 && !attrib_list)) {
         return VA_STATUS_ERROR_INVALID_PARAMETER;
     }
@@ -111,10 +114,7 @@ static VAStatus nv_va_create_config(VADriverContextP ctx, VAProfile profile,
                                     VAConfigAttrib *attrib_list,
                                     int num_attribs, VAConfigID *config_id)
 {
-    nv_driver *drv = ctx ? ctx->pDriverData : NULL;
-    if (!drv) {
-        return VA_STATUS_ERROR_INVALID_CONTEXT;
-    }
+    NV_VA_GET_DRIVER(ctx, drv);
     if (!config_id || num_attribs < 0 || (num_attribs && !attrib_list)) {
         return VA_STATUS_ERROR_INVALID_PARAMETER;
     }
@@ -124,10 +124,7 @@ static VAStatus nv_va_create_config(VADriverContextP ctx, VAProfile profile,
 
 static VAStatus nv_va_destroy_config(VADriverContextP ctx, VAConfigID config_id)
 {
-    nv_driver *drv = ctx ? ctx->pDriverData : NULL;
-    if (!drv) {
-        return VA_STATUS_ERROR_INVALID_CONTEXT;
-    }
+    NV_VA_GET_DRIVER(ctx, drv);
     return nv_va_config_pool_destroy(drv, config_id);
 }
 
@@ -138,10 +135,7 @@ static VAStatus nv_va_query_config_attributes(VADriverContextP ctx,
                                               VAConfigAttrib *attrib_list,
                                               int *num_attribs)
 {
-    nv_driver *drv = ctx ? ctx->pDriverData : NULL;
-    if (!drv) {
-        return VA_STATUS_ERROR_INVALID_CONTEXT;
-    }
+    NV_VA_GET_DRIVER(ctx, drv);
     if (!profile || !entrypoint || !attrib_list || !num_attribs) {
         return VA_STATUS_ERROR_INVALID_PARAMETER;
     }
@@ -164,10 +158,7 @@ static VAStatus nv_va_create_surfaces(VADriverContextP ctx, int width,
                                       int height, int format, int num_surfaces,
                                       VASurfaceID *surfaces)
 {
-    nv_driver *drv = ctx ? ctx->pDriverData : NULL;
-    if (!drv) {
-        return VA_STATUS_ERROR_INVALID_CONTEXT;
-    }
+    NV_VA_GET_DRIVER(ctx, drv);
     if (width <= 0 || height <= 0 || num_surfaces <= 0 || !surfaces) {
         return VA_STATUS_ERROR_INVALID_PARAMETER;
     }
@@ -181,10 +172,7 @@ static VAStatus nv_va_destroy_surfaces(VADriverContextP ctx,
                                        VASurfaceID *surface_list,
                                        int num_surfaces)
 {
-    nv_driver *drv = ctx ? ctx->pDriverData : NULL;
-    if (!drv) {
-        return VA_STATUS_ERROR_INVALID_CONTEXT;
-    }
+    NV_VA_GET_DRIVER(ctx, drv);
     if (num_surfaces < 0 ||
         (num_surfaces > 0 && !surface_list)) {
         return VA_STATUS_ERROR_INVALID_PARAMETER;
@@ -203,10 +191,7 @@ static VAStatus nv_va_create_context(VADriverContextP ctx, VAConfigID config_id,
     (void)render_targets;
     (void)num_render_targets;
 
-    nv_driver *drv = ctx ? ctx->pDriverData : NULL;
-    if (!drv) {
-        return VA_STATUS_ERROR_INVALID_CONTEXT;
-    }
+    NV_VA_GET_DRIVER(ctx, drv);
     if (!context || picture_width <= 0 || picture_height <= 0 ||
         (flag & ~VA_PROGRESSIVE)) {
         return VA_STATUS_ERROR_INVALID_PARAMETER;
@@ -218,10 +203,7 @@ static VAStatus nv_va_create_context(VADriverContextP ctx, VAConfigID config_id,
 static VAStatus nv_va_destroy_context(VADriverContextP ctx,
                                       VAContextID context)
 {
-    nv_driver *drv = ctx ? ctx->pDriverData : NULL;
-    if (!drv) {
-        return VA_STATUS_ERROR_INVALID_CONTEXT;
-    }
+    NV_VA_GET_DRIVER(ctx, drv);
     return nv_va_context_pool_destroy(drv, context);
 }
 
@@ -230,10 +212,7 @@ static VAStatus nv_va_create_buffer(VADriverContextP ctx, VAContextID context,
                                     unsigned int num_elements, void *data,
                                     VABufferID *buf_id)
 {
-    nv_driver *drv = ctx ? ctx->pDriverData : NULL;
-    if (!drv) {
-        return VA_STATUS_ERROR_INVALID_CONTEXT;
-    }
+    NV_VA_GET_DRIVER(ctx, drv);
     if (!buf_id || !size || !num_elements || num_elements > SIZE_MAX / size) {
         return VA_STATUS_ERROR_INVALID_PARAMETER;
     }
@@ -245,20 +224,14 @@ static VAStatus nv_va_buffer_set_num_elements(VADriverContextP ctx,
                                               VABufferID buf_id,
                                               unsigned int num_elements)
 {
-    nv_driver *drv = ctx ? ctx->pDriverData : NULL;
-    if (!drv) {
-        return VA_STATUS_ERROR_INVALID_CONTEXT;
-    }
+    NV_VA_GET_DRIVER(ctx, drv);
     return nv_va_buffer_pool_set_count(drv, buf_id, num_elements);
 }
 
 static VAStatus nv_va_map_buffer2(VADriverContextP ctx, VABufferID buf_id,
                                   void **pbuf, uint32_t flags)
 {
-    nv_driver *drv = ctx ? ctx->pDriverData : NULL;
-    if (!drv) {
-        return VA_STATUS_ERROR_INVALID_CONTEXT;
-    }
+    NV_VA_GET_DRIVER(ctx, drv);
     if (!pbuf || (flags & ~(VA_MAPBUFFER_FLAG_READ | VA_MAPBUFFER_FLAG_WRITE))) {
         return VA_STATUS_ERROR_INVALID_PARAMETER;
     }
@@ -273,10 +246,7 @@ static VAStatus nv_va_map_buffer(VADriverContextP ctx, VABufferID buf_id,
 
 static VAStatus nv_va_unmap_buffer(VADriverContextP ctx, VABufferID buf_id)
 {
-    nv_driver *drv = ctx ? ctx->pDriverData : NULL;
-    if (!drv) {
-        return VA_STATUS_ERROR_INVALID_CONTEXT;
-    }
+    NV_VA_GET_DRIVER(ctx, drv);
     return nv_va_buffer_pool_unmap(drv, buf_id);
 }
 
@@ -284,10 +254,7 @@ static VAStatus nv_va_buffer_info(VADriverContextP ctx, VABufferID buf_id,
                                   VABufferType *type, unsigned int *size,
                                   unsigned int *num_elements)
 {
-    nv_driver *drv = ctx ? ctx->pDriverData : NULL;
-    if (!drv) {
-        return VA_STATUS_ERROR_INVALID_CONTEXT;
-    }
+    NV_VA_GET_DRIVER(ctx, drv);
     if (!type || !size || !num_elements) {
         return VA_STATUS_ERROR_INVALID_PARAMETER;
     }
@@ -297,43 +264,37 @@ static VAStatus nv_va_buffer_info(VADriverContextP ctx, VABufferID buf_id,
 static VAStatus nv_va_destroy_buffer(VADriverContextP ctx,
                                      VABufferID buffer_id)
 {
-    nv_driver *drv = ctx ? ctx->pDriverData : NULL;
-    if (!drv) {
-        return VA_STATUS_ERROR_INVALID_CONTEXT;
-    }
+    NV_VA_GET_DRIVER(ctx, drv);
     return nv_va_buffer_pool_destroy(drv, buffer_id);
 }
 
 static VAStatus nv_va_begin_picture(VADriverContextP ctx, VAContextID context,
                                     VASurfaceID render_target)
 {
-    (void)ctx;
-    (void)context;
-    (void)render_target;
-    NV_VA_STUB();
+    NV_VA_GET_DRIVER(ctx, drv);
+    return nv_va_context_begin(drv, context, render_target);
 }
 
 static VAStatus nv_va_render_picture(VADriverContextP ctx, VAContextID context,
                                      VABufferID *buffers, int num_buffers)
 {
-    (void)ctx;
-    (void)context;
-    (void)buffers;
-    (void)num_buffers;
-    NV_VA_STUB();
+    NV_VA_GET_DRIVER(ctx, drv);
+    if (num_buffers <= 0 || !buffers) {
+        return VA_STATUS_ERROR_INVALID_PARAMETER;
+    }
+    return nv_va_context_render(drv, context, buffers, num_buffers);
 }
 
 static VAStatus nv_va_end_picture(VADriverContextP ctx, VAContextID context)
 {
-    (void)ctx;
-    (void)context;
-    NV_VA_STUB();
+    NV_VA_GET_DRIVER(ctx, drv);
+    return nv_va_context_end(drv, context);
 }
 
 static VAStatus nv_va_sync_surface(VADriverContextP ctx,
                                    VASurfaceID render_target)
 {
-    (void)ctx;
+    NV_VA_GET_DRIVER(ctx, drv);
     (void)render_target;
     NV_VA_STUB();
 }
@@ -342,7 +303,7 @@ static VAStatus nv_va_query_surface_status(VADriverContextP ctx,
                                            VASurfaceID render_target,
                                            VASurfaceStatus *status)
 {
-    (void)ctx;
+    NV_VA_GET_DRIVER(ctx, drv);
     (void)render_target;
     (void)status;
     NV_VA_STUB();
@@ -353,7 +314,7 @@ static VAStatus nv_va_query_surface_error(VADriverContextP ctx,
                                           VAStatus error_status,
                                           void **error_info)
 {
-    (void)ctx;
+    NV_VA_GET_DRIVER(ctx, drv);
     (void)render_target;
     (void)error_status;
     (void)error_info;
@@ -369,7 +330,7 @@ static VAStatus nv_va_put_surface(VADriverContextP ctx, VASurfaceID surface,
                                   unsigned int number_cliprects,
                                   unsigned int flags)
 {
-    (void)ctx;
+    NV_VA_GET_DRIVER(ctx, drv);
     (void)surface;
     (void)draw;
     (void)srcx;
@@ -390,16 +351,24 @@ static VAStatus nv_va_query_image_formats(VADriverContextP ctx,
                                           VAImageFormat *format_list,
                                           int *num_formats)
 {
-    (void)ctx;
-    (void)format_list;
-    (void)num_formats;
-    NV_VA_STUB();
+    NV_VA_GET_DRIVER(ctx, drv);
+    if (!format_list || !num_formats) {
+        return VA_STATUS_ERROR_INVALID_PARAMETER;
+    }
+    /* FFmpeg also uses this list to select its hardware frame format. */
+    format_list[0] = (VAImageFormat){
+        .fourcc = VA_FOURCC_NV12,
+        .byte_order = VA_LSB_FIRST,
+        .bits_per_pixel = 12,
+    };
+    *num_formats = 1;
+    return VA_STATUS_SUCCESS;
 }
 
 static VAStatus nv_va_create_image(VADriverContextP ctx, VAImageFormat *format,
                                    int width, int height, VAImage *image)
 {
-    (void)ctx;
+    NV_VA_GET_DRIVER(ctx, drv);
     (void)format;
     (void)width;
     (void)height;
@@ -410,7 +379,7 @@ static VAStatus nv_va_create_image(VADriverContextP ctx, VAImageFormat *format,
 static VAStatus nv_va_derive_image(VADriverContextP ctx, VASurfaceID surface,
                                    VAImage *image)
 {
-    (void)ctx;
+    NV_VA_GET_DRIVER(ctx, drv);
     (void)surface;
     (void)image;
     NV_VA_STUB();
@@ -418,7 +387,7 @@ static VAStatus nv_va_derive_image(VADriverContextP ctx, VASurfaceID surface,
 
 static VAStatus nv_va_destroy_image(VADriverContextP ctx, VAImageID image)
 {
-    (void)ctx;
+    NV_VA_GET_DRIVER(ctx, drv);
     (void)image;
     NV_VA_STUB();
 }
@@ -426,7 +395,7 @@ static VAStatus nv_va_destroy_image(VADriverContextP ctx, VAImageID image)
 static VAStatus nv_va_set_image_palette(VADriverContextP ctx, VAImageID image,
                                         unsigned char *palette)
 {
-    (void)ctx;
+    NV_VA_GET_DRIVER(ctx, drv);
     (void)image;
     (void)palette;
     NV_VA_STUB();
@@ -436,7 +405,7 @@ static VAStatus nv_va_get_image(VADriverContextP ctx, VASurfaceID surface,
                                 int x, int y, unsigned int width,
                                 unsigned int height, VAImageID image)
 {
-    (void)ctx;
+    NV_VA_GET_DRIVER(ctx, drv);
     (void)surface;
     (void)x;
     (void)y;
@@ -453,7 +422,7 @@ static VAStatus nv_va_put_image(VADriverContextP ctx, VASurfaceID surface,
                                 int dest_y, unsigned int dest_width,
                                 unsigned int dest_height)
 {
-    (void)ctx;
+    NV_VA_GET_DRIVER(ctx, drv);
     (void)surface;
     (void)image;
     (void)src_x;
@@ -472,7 +441,7 @@ static VAStatus nv_va_query_subpicture_formats(VADriverContextP ctx,
                                                unsigned int *flags,
                                                unsigned int *num_formats)
 {
-    (void)ctx;
+    NV_VA_GET_DRIVER(ctx, drv);
     (void)format_list;
     (void)flags;
     (void)num_formats;
@@ -482,7 +451,7 @@ static VAStatus nv_va_query_subpicture_formats(VADriverContextP ctx,
 static VAStatus nv_va_create_subpicture(VADriverContextP ctx, VAImageID image,
                                         VASubpictureID *subpicture)
 {
-    (void)ctx;
+    NV_VA_GET_DRIVER(ctx, drv);
     (void)image;
     (void)subpicture;
     NV_VA_STUB();
@@ -491,7 +460,7 @@ static VAStatus nv_va_create_subpicture(VADriverContextP ctx, VAImageID image,
 static VAStatus nv_va_destroy_subpicture(VADriverContextP ctx,
                                          VASubpictureID subpicture)
 {
-    (void)ctx;
+    NV_VA_GET_DRIVER(ctx, drv);
     (void)subpicture;
     NV_VA_STUB();
 }
@@ -500,7 +469,7 @@ static VAStatus nv_va_set_subpicture_image(VADriverContextP ctx,
                                            VASubpictureID subpicture,
                                            VAImageID image)
 {
-    (void)ctx;
+    NV_VA_GET_DRIVER(ctx, drv);
     (void)subpicture;
     (void)image;
     NV_VA_STUB();
@@ -512,7 +481,7 @@ static VAStatus nv_va_set_subpicture_chromakey(VADriverContextP ctx,
                                                unsigned int chromakey_max,
                                                unsigned int chromakey_mask)
 {
-    (void)ctx;
+    NV_VA_GET_DRIVER(ctx, drv);
     (void)subpicture;
     (void)chromakey_min;
     (void)chromakey_max;
@@ -524,7 +493,7 @@ static VAStatus nv_va_set_subpicture_global_alpha(VADriverContextP ctx,
                                                   VASubpictureID subpicture,
                                                   float global_alpha)
 {
-    (void)ctx;
+    NV_VA_GET_DRIVER(ctx, drv);
     (void)subpicture;
     (void)global_alpha;
     NV_VA_STUB();
@@ -541,7 +510,7 @@ static VAStatus nv_va_associate_subpicture(VADriverContextP ctx,
                                            unsigned short dest_height,
                                            unsigned int flags)
 {
-    (void)ctx;
+    NV_VA_GET_DRIVER(ctx, drv);
     (void)subpicture;
     (void)target_surfaces;
     (void)num_surfaces;
@@ -562,7 +531,7 @@ static VAStatus nv_va_deassociate_subpicture(VADriverContextP ctx,
                                              VASurfaceID *target_surfaces,
                                              int num_surfaces)
 {
-    (void)ctx;
+    NV_VA_GET_DRIVER(ctx, drv);
     (void)subpicture;
     (void)target_surfaces;
     (void)num_surfaces;
@@ -573,7 +542,7 @@ static VAStatus nv_va_query_display_attributes(VADriverContextP ctx,
                                                VADisplayAttribute *attr_list,
                                                int *num_attributes)
 {
-    (void)ctx;
+    NV_VA_GET_DRIVER(ctx, drv);
     (void)attr_list;
     (void)num_attributes;
     NV_VA_STUB();
@@ -583,7 +552,7 @@ static VAStatus nv_va_get_display_attributes(VADriverContextP ctx,
                                              VADisplayAttribute *attr_list,
                                              int num_attributes)
 {
-    (void)ctx;
+    NV_VA_GET_DRIVER(ctx, drv);
     (void)attr_list;
     (void)num_attributes;
     NV_VA_STUB();
@@ -593,7 +562,7 @@ static VAStatus nv_va_set_display_attributes(VADriverContextP ctx,
                                              VADisplayAttribute *attr_list,
                                              int num_attributes)
 {
-    (void)ctx;
+    NV_VA_GET_DRIVER(ctx, drv);
     (void)attr_list;
     (void)num_attributes;
     NV_VA_STUB();
@@ -609,7 +578,7 @@ static VAStatus nv_va_lock_surface(VADriverContextP ctx, VASurfaceID surface,
                                    unsigned int *chroma_v_offset,
                                    unsigned int *buffer_name, void **buffer)
 {
-    (void)ctx;
+    NV_VA_GET_DRIVER(ctx, drv);
     (void)surface;
     (void)fourcc;
     (void)luma_stride;
@@ -626,7 +595,7 @@ static VAStatus nv_va_lock_surface(VADriverContextP ctx, VASurfaceID surface,
 static VAStatus nv_va_unlock_surface(VADriverContextP ctx,
                                      VASurfaceID surface)
 {
-    (void)ctx;
+    NV_VA_GET_DRIVER(ctx, drv);
     (void)surface;
     NV_VA_STUB();
 }
@@ -636,7 +605,7 @@ static VAStatus nv_va_get_surface_attributes(VADriverContextP dpy,
                                              VASurfaceAttrib *attrib_list,
                                              unsigned int num_attribs)
 {
-    (void)dpy;
+    NV_VA_GET_DRIVER(dpy, drv);
     (void)config;
     (void)attrib_list;
     (void)num_attribs;
@@ -652,10 +621,7 @@ static VAStatus nv_va_create_surfaces2(VADriverContextP ctx,
                                       VASurfaceAttrib *attrib_list,
                                       unsigned int num_attribs)
 {
-    nv_driver *drv = ctx ? ctx->pDriverData : NULL;
-    if (!drv) {
-        return VA_STATUS_ERROR_INVALID_CONTEXT;
-    }
+    NV_VA_GET_DRIVER(ctx, drv);
     if (!surfaces || !width || !height || !num_surfaces ||
         (num_attribs > 0 && !attrib_list)) {
         return VA_STATUS_ERROR_INVALID_PARAMETER;
@@ -670,18 +636,26 @@ static VAStatus nv_va_query_surface_attributes(VADriverContextP dpy,
                                                VASurfaceAttrib *attrib_list,
                                                unsigned int *num_attribs)
 {
-    (void)dpy;
-    (void)config;
-    (void)attrib_list;
-    (void)num_attribs;
-    NV_VA_STUB();
+    NV_VA_GET_DRIVER(dpy, drv);
+    if (!num_attribs) {
+        return VA_STATUS_ERROR_INVALID_PARAMETER;
+    }
+    nv_va_config cfg;
+    VAStatus status = nv_va_config_pool_get(drv, config, &cfg);
+    if (status != VA_STATUS_SUCCESS) {
+        return status;
+    }
+    if (cfg.desc.codec != NV_DECODE_CODEC_MPEG2) {
+        return VA_STATUS_ERROR_UNIMPLEMENTED;
+    }
+    return nv_va_mpeg2_surface_attributes(drv, attrib_list, num_attribs);
 }
 
 static VAStatus nv_va_acquire_buffer_handle(VADriverContextP ctx,
                                             VABufferID buf_id,
                                             VABufferInfo *buf_info)
 {
-    (void)ctx;
+    NV_VA_GET_DRIVER(ctx, drv);
     (void)buf_id;
     (void)buf_info;
     NV_VA_STUB();
@@ -690,7 +664,7 @@ static VAStatus nv_va_acquire_buffer_handle(VADriverContextP ctx,
 static VAStatus nv_va_release_buffer_handle(VADriverContextP ctx,
                                             VABufferID buf_id)
 {
-    (void)ctx;
+    NV_VA_GET_DRIVER(ctx, drv);
     (void)buf_id;
     NV_VA_STUB();
 }
@@ -698,7 +672,7 @@ static VAStatus nv_va_release_buffer_handle(VADriverContextP ctx,
 static VAStatus nv_va_create_mf_context(VADriverContextP ctx,
                                         VAMFContextID *mfe_context)
 {
-    (void)ctx;
+    NV_VA_GET_DRIVER(ctx, drv);
     (void)mfe_context;
     NV_VA_STUB();
 }
@@ -707,7 +681,7 @@ static VAStatus nv_va_mf_add_context(VADriverContextP ctx,
                                      VAMFContextID mf_context,
                                      VAContextID context)
 {
-    (void)ctx;
+    NV_VA_GET_DRIVER(ctx, drv);
     (void)mf_context;
     (void)context;
     NV_VA_STUB();
@@ -717,7 +691,7 @@ static VAStatus nv_va_mf_release_context(VADriverContextP ctx,
                                          VAMFContextID mf_context,
                                          VAContextID context)
 {
-    (void)ctx;
+    NV_VA_GET_DRIVER(ctx, drv);
     (void)mf_context;
     (void)context;
     NV_VA_STUB();
@@ -726,7 +700,7 @@ static VAStatus nv_va_mf_release_context(VADriverContextP ctx,
 static VAStatus nv_va_mf_submit(VADriverContextP ctx, VAMFContextID mf_context,
                                 VAContextID *contexts, int num_contexts)
 {
-    (void)ctx;
+    NV_VA_GET_DRIVER(ctx, drv);
     (void)mf_context;
     (void)contexts;
     (void)num_contexts;
@@ -739,7 +713,7 @@ static VAStatus nv_va_create_buffer2(VADriverContextP ctx, VAContextID context,
                                      unsigned int *unit_size,
                                      unsigned int *pitch, VABufferID *buf_id)
 {
-    (void)ctx;
+    NV_VA_GET_DRIVER(ctx, drv);
     (void)context;
     (void)type;
     (void)width;
@@ -754,7 +728,7 @@ static VAStatus nv_va_query_processing_rate(
     VADriverContextP ctx, VAConfigID config_id,
     VAProcessingRateParameter *proc_buf, unsigned int *processing_rate)
 {
-    (void)ctx;
+    NV_VA_GET_DRIVER(ctx, drv);
     (void)config_id;
     (void)proc_buf;
     (void)processing_rate;
@@ -766,10 +740,7 @@ static VAStatus nv_va_export_surface_handle(VADriverContextP ctx,
                                             uint32_t mem_type, uint32_t flags,
                                             void *descriptor)
 {
-    nv_driver *drv = ctx ? ctx->pDriverData : NULL;
-    if (!drv) {
-        return VA_STATUS_ERROR_INVALID_CONTEXT;
-    }
+    NV_VA_GET_DRIVER(ctx, drv);
     VAStatus status = nv_va_export_surface(drv, surface_id, mem_type, flags,
                                            descriptor);
     if (status != VA_STATUS_SUCCESS) {
@@ -782,7 +753,7 @@ static VAStatus nv_va_export_surface_handle(VADriverContextP ctx,
 static VAStatus nv_va_sync_surface2(VADriverContextP ctx, VASurfaceID surface,
                                     uint64_t timeout_ns)
 {
-    (void)ctx;
+    NV_VA_GET_DRIVER(ctx, drv);
     (void)surface;
     (void)timeout_ns;
     NV_VA_STUB();
@@ -791,7 +762,7 @@ static VAStatus nv_va_sync_surface2(VADriverContextP ctx, VASurfaceID surface,
 static VAStatus nv_va_sync_buffer(VADriverContextP ctx, VABufferID buf_id,
                                   uint64_t timeout_ns)
 {
-    (void)ctx;
+    NV_VA_GET_DRIVER(ctx, drv);
     (void)buf_id;
     (void)timeout_ns;
     NV_VA_STUB();
@@ -800,7 +771,7 @@ static VAStatus nv_va_sync_buffer(VADriverContextP ctx, VABufferID buf_id,
 static VAStatus nv_va_copy(VADriverContextP ctx, VACopyObject *dst,
                            VACopyObject *src, VACopyOption option)
 {
-    (void)ctx;
+    NV_VA_GET_DRIVER(ctx, drv);
     (void)dst;
     (void)src;
     (void)option;

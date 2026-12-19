@@ -5,6 +5,7 @@
 #include <drm_fourcc.h>
 
 #include "buffer.h"
+#include "context.h"
 #include "driver.h"
 
 #define CHECK(cond)                                                        \
@@ -87,6 +88,11 @@ int main(void)
         .supported = true, .max_width = 4096, .max_height = 4096,
     };
 
+    struct VADriverContext empty = {0};
+    CHECK(table.vaBeginPicture(&empty, VA_INVALID_ID, VA_INVALID_SURFACE) ==
+          VA_STATUS_ERROR_INVALID_CONTEXT);
+    CHECK(table.vaSyncSurface(&empty, VA_INVALID_SURFACE) ==
+          VA_STATUS_ERROR_INVALID_CONTEXT);
     CHECK(table.vaDestroyContext(NULL, VA_INVALID_ID) ==
           VA_STATUS_ERROR_INVALID_CONTEXT);
     CHECK(table.vaMapBuffer(&ctx, VA_INVALID_ID, NULL) ==
@@ -127,7 +133,7 @@ int main(void)
                                 &stale) == VA_STATUS_ERROR_INVALID_CONFIG);
     check_buffers(&ctx, context);
 
-    nv_va_pool_fini(&drv.contexts, free);
+    nv_va_pool_fini(&drv.contexts, nv_va_context_free);
     nv_va_pool_fini(&drv.buffers, nv_va_buffer_free);
     nv_va_pool_fini(&drv.configs, free);
     pthread_mutex_destroy(&drv.lock);
