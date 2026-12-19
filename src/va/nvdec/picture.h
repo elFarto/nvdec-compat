@@ -15,7 +15,12 @@ typedef struct nv_bitstream {
     bool fragment_open;
 } nv_bitstream;
 
+typedef struct nv_dimensions {
+    uint32_t width, height;
+} nv_dimensions;
+
 typedef struct nv_picture {
+    nv_dimensions coded;
     nv_surface *target;
     nv_bitstream stream;
 } nv_picture;

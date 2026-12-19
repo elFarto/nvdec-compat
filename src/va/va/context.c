@@ -23,6 +23,7 @@ static void release_picture(nv_va_context *ctx, bool submitted)
 void nv_va_context_free(void *object)
 {
     nv_va_context *ctx = object;
+    nv_decoder_close(&ctx->decoder);
     release_picture(ctx, false);
     free(ctx->state);
     pthread_mutex_destroy(&ctx->lock);
@@ -89,6 +90,9 @@ VAStatus nv_va_context_pool_create(nv_driver *drv, VAConfigID config_id,
     obj->refs = 1;
     if (config.desc.codec == NV_DECODE_CODEC_MPEG2) {
         obj->codec = &nv_va_mpeg2_ops;
+        if (drv->rm->profile.decoder && !drv->rm->profile.reconstruction_class) {
+            obj->submit = nv_va_mpeg2_submit;
+        }
         obj->state = calloc(1, obj->codec->state_size);
         if (!obj->state) {
             nv_va_context_free(obj);
@@ -102,6 +106,9 @@ VAStatus nv_va_context_pool_create(nv_driver *drv, VAConfigID config_id,
 
     pthread_mutex_lock(&drv->lock);
     status = nv_va_pool_insert(&drv->contexts, obj, context);
+    if (status == VA_STATUS_SUCCESS) {
+        obj->id = *context;
+    }
     pthread_mutex_unlock(&drv->lock);
     if (status != VA_STATUS_SUCCESS) {
         nv_va_context_free(obj);
@@ -193,10 +200,16 @@ VAStatus nv_va_context_end(nv_driver *drv, VAContextID id)
 
     VAStatus status = ctx->codec->finish(ctx);
     if (status == VA_STATUS_SUCCESS) {
-        NV_LOG(NV_LOG_DEBUG, "assembled picture: %zu slices, %zu stream bytes",
+        nv_dimensions previous = ctx->decoder.coded;
+        ctx->decoder.coded = ctx->picture->coded;
+        NV_LOG(NV_LOG_DEBUG, "assembled %ux%u picture: %zu slices, %zu stream bytes",
+               ctx->decoder.coded.width, ctx->decoder.coded.height,
                ctx->picture->stream.count, ctx->picture->stream.size);
         status = ctx->submit ? ctx->submit(ctx, ctx->picture) :
                                VA_STATUS_ERROR_UNIMPLEMENTED;
+        if (status != VA_STATUS_SUCCESS) {
+            ctx->decoder.coded = previous;
+        }
     }
     release_picture(ctx, status == VA_STATUS_SUCCESS);
     context_unlock(ctx);

@@ -34,6 +34,8 @@ static VAStatus compare_picture(nv_va_context *ctx, const nv_picture *picture)
     const nv_picture_mpeg2 *pic = (const nv_picture_mpeg2 *)picture;
     const nv_bitstream *stream = &picture->stream;
     CHECK(ctx->picture == picture && picture->target == surfaces[0]);
+    CHECK(ctx->decoder.coded.width == (uint32_t)expected.FrameWidth);
+    CHECK(ctx->decoder.coded.height == (uint32_t)expected.FrameHeight);
     CHECK(pic->forward == (expected.picture_coding_type == MPEG2_PICTURE_I ?
                            NULL : surfaces[1]));
     CHECK(pic->backward == (expected.picture_coding_type == MPEG2_PICTURE_B ?
@@ -181,6 +183,14 @@ static void check_assembly(nv_va_context *ctx)
     }
     CHECK(submissions == 2);
 
+    /* Fits the context but exceeds the target's 640x368 storage. */
+    CHECK(vt.vaBeginPicture(&va, context, targets[0]) == 0);
+    p.vertical_size = 480;
+    CHECK(render(VAPictureParameterBufferType, &p, sizeof p, 1) ==
+          VA_STATUS_ERROR_INVALID_SURFACE);
+    CHECK(ctx->decoder.coded.height == 360);
+    p.vertical_size = 360;
+
     CHECK(vt.vaBeginPicture(&va, context, targets[0]) == 0);
     CHECK(render(VAPictureParameterBufferType, &p, sizeof p, 1) == 0);
     slice.slice_data_offset = 0;
@@ -238,7 +248,8 @@ int main(int argc, char **argv)
     CHECK(count == 3);
     CHECK(vt.vaQuerySurfaceAttributes(&va, config, attrs, &count) == 0);
     CHECK(attrs[0].value.value.i == VA_FOURCC_NV12);
-    CHECK(vt.vaCreateContext(&va, config, 640, 360, VA_PROGRESSIVE,
+    /* Context limits, storage size and coded size are deliberately different. */
+    CHECK(vt.vaCreateContext(&va, config, 1920, 1080, VA_PROGRESSIVE,
                              NULL, 0, &context) == 0);
     CHECK(vt.vaDestroyConfig(&va, config) == 0);
     CHECK(vt.vaCreateSurfaces(&va, 640, 368, VA_RT_FORMAT_YUV420, 3, targets) == 0);
@@ -246,6 +257,16 @@ int main(int argc, char **argv)
         surfaces[i] = nv_va_surface_pool_get(&drv.surfaces, targets[i]);
         CHECK(surfaces[i]);
     }
+    VASurfaceStatus status;
+    CHECK(vt.vaSyncSurface(&va, VA_INVALID_SURFACE) == VA_STATUS_ERROR_INVALID_SURFACE);
+    CHECK(vt.vaSyncSurface(&va, targets[0]) == VA_STATUS_SUCCESS);
+    CHECK(vt.vaQuerySurfaceStatus(&va, targets[0], &status) == VA_STATUS_SUCCESS);
+    CHECK(status == VASurfaceReady);
+    pthread_mutex_lock(&surfaces[0]->lock);
+    CHECK(vt.vaSyncSurface2(&va, targets[0], 0) == VA_STATUS_ERROR_TIMEDOUT);
+    CHECK(vt.vaQuerySurfaceStatus(&va, targets[0], &status) == VA_STATUS_SUCCESS);
+    CHECK(status == VASurfaceRendering);
+    pthread_mutex_unlock(&surfaces[0]->lock);
     nv_va_context *ctx = nv_va_pool_get(&drv.contexts, context);
     CHECK(ctx);
     if (argc > 1) {

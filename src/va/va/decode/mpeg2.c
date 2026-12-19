@@ -8,7 +8,8 @@
 
 #include "bitstream.h"
 #include "driver.h"
-#include "nvdec/mpeg2.h"
+#include "log.h"
+#include "nvdec/mpeg2_nvdec.h"
 
 enum { MPEG2_I = 1, MPEG2_P, MPEG2_B, MPEG2_FRAME = 3 };
 
@@ -55,8 +56,7 @@ static void raster_order(uint8_t dst[64], const uint8_t src[64])
 static VAStatus begin(nv_va_context *ctx)
 {
     nv_surface *target = ctx->picture->target;
-    if (target->fourcc != DRM_FORMAT_NV12 ||
-        target->width < ctx->width || target->height < ctx->height) {
+    if (target->fourcc != DRM_FORMAT_NV12) {
         return VA_STATUS_ERROR_INVALID_SURFACE;
     }
 
@@ -101,7 +101,8 @@ static nv_surface *reference(nv_va_context *ctx, VASurfaceID id)
 {
     nv_surface *ref = nv_va_surface_pool_get(&ctx->drv->surfaces, id);
     if (!ref || ref == ctx->picture->target || ref->fourcc != DRM_FORMAT_NV12 ||
-        ref->width < ctx->width || ref->height < ctx->height) {
+        ref->width < ctx->picture->coded.width ||
+        ref->height < ctx->picture->coded.height) {
         surface_unref(ref);
         return NULL;
     }
@@ -124,9 +125,16 @@ static VAStatus parameters(nv_va_context *ctx,
         return VA_STATUS_ERROR_UNIMPLEMENTED;
     }
 
+    nv_dimensions coded = { params->horizontal_size, params->vertical_size };
+    const nv_surface *target = ctx->picture->target;
+    if (coded.width > target->width || coded.height > target->height) {
+        return VA_STATUS_ERROR_INVALID_SURFACE;
+    }
+    ctx->picture->coded = coded;
+
     nvdec_mpeg2_pic_s *p = &pic->hw.setup;
-    p->FrameWidth = params->horizontal_size;
-    p->FrameHeight = params->vertical_size;
+    p->FrameWidth = coded.width;
+    p->FrameHeight = coded.height;
     p->picture_coding_type = params->picture_coding_type;
     p->picture_structure = ext.picture_structure;
     p->intra_dc_precision = ext.intra_dc_precision;
@@ -289,4 +297,83 @@ VAStatus nv_va_mpeg2_surface_attributes(nv_driver *drv, VASurfaceAttrib *attrs,
     }
     *count = required;
     return VA_STATUS_SUCCESS;
+}
+
+/* Acquire the unique surfaces in address order across contexts. */
+static unsigned lock_picture(const nv_picture_mpeg2 *pic, nv_surface **locked)
+{
+    nv_surface *items[] = {pic->base.target, pic->forward, pic->backward};
+    unsigned count = 0;
+    for (unsigned i = 0; i < 3; ++i) {
+        nv_surface *surface = items[i];
+        if (!surface || (i == 2 && surface == pic->forward)) {
+            continue;
+        }
+        unsigned j = count++;
+        while (j && (uintptr_t)locked[j - 1] > (uintptr_t)surface) {
+            locked[j] = locked[j - 1];
+            --j;
+        }
+        locked[j] = surface;
+    }
+    for (unsigned i = 0; i < count; ++i) {
+        pthread_mutex_lock(&locked[i]->lock);
+    }
+    return count;
+}
+
+VAStatus nv_va_mpeg2_submit(nv_va_context *ctx, const nv_picture *picture)
+{
+    nv_decoder *dec = &ctx->decoder;
+    nv_surface *target = picture->target;
+    if (!nv_va_native_nv12(ctx->drv, target)) {
+        return VA_STATUS_ERROR_UNIMPLEMENTED;
+    }
+    if (dec->failed) {
+        return VA_STATUS_ERROR_DECODING_ERROR;
+    }
+    if (!dec->channel) {
+        int rc = nv_mpeg2_nvdec_open(dec, ctx->drv->rm);
+        if (rc) {
+            NV_LOG(NV_LOG_ERROR, "open MPEG-2 decoder: %s (%d)", rm_error_string(rc), rc);
+            nv_decoder_close(dec);
+            return VA_STATUS_ERROR_OPERATION_FAILED;
+        }
+    }
+
+    const rm_region *region;
+    nv_layout layout;
+    int rc = nv_va_ensure_nv12(ctx->drv, target, &layout, &region);
+    if (rc) {
+        NV_LOG(NV_LOG_ERROR, "allocate reconstruction: %s (%d)", rm_error_string(rc), rc);
+        return VA_STATUS_ERROR_ALLOCATION_FAILED;
+    }
+    const nv_picture_mpeg2 *pic = (const nv_picture_mpeg2 *)picture;
+    nv_surface *locked[3];
+    unsigned count = lock_picture(pic, locked);
+    VAStatus status = VA_STATUS_SUCCESS;
+    for (unsigned i = 0; i < count; ++i) {
+        nv_surface *ref = locked[i];
+        if (ref != target &&
+            (!ref->decode || ref->decode_failed || ref->writer_id != ctx->id ||
+             ref->width != target->width || ref->height != target->height)) {
+            status = VA_STATUS_ERROR_INVALID_SURFACE;
+            goto done;
+        }
+    }
+    rc = nv_mpeg2_nvdec_decode(dec, pic, &layout);
+    if (rc) {
+        NV_LOG(NV_LOG_ERROR, "decode MPEG-2 picture: %s (%d)", rm_error_string(rc), rc);
+        status = VA_STATUS_ERROR_DECODING_ERROR;
+    }
+    if (!rc || dec->failed) {
+        target->writer_id = ctx->id;
+        target->decode_failed = rc != 0;
+        ++target->generation;
+    }
+done:
+    while (count) {
+        pthread_mutex_unlock(&locked[--count]->lock);
+    }
+    return status;
 }

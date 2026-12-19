@@ -38,8 +38,16 @@ static int export_drm_fd(nv_driver *drv)
 
 static VAStatus ensure_presentation_layout(nv_driver *drv, nv_surface *surface,
                                            nv_layout *layout,
-                                           rm_region **region)
+                                           const rm_region **region)
 {
+    if (nv_va_native_nv12(drv, surface)) {
+        int rc = nv_va_ensure_nv12(drv, surface, layout, region);
+        if (rc) {
+            return VA_STATUS_ERROR_ALLOCATION_FAILED;
+        }
+        return VA_STATUS_SUCCESS;
+    }
+
     int rc = nv_layout_select(&drv->rm->profile.layout, surface->width,
                               surface->height, surface->fourcc,
                               surface->usage | NV_SURFACE_USAGE_EXPORT,
@@ -81,7 +89,7 @@ static VAStatus ensure_presentation_layout(nv_driver *drv, nv_surface *surface,
         return VA_STATUS_ERROR_ALLOCATION_FAILED;
     }
     (void)gpu_va;
-    *region = (rm_region *)allocated;
+    *region = allocated;
     return VA_STATUS_SUCCESS;
 }
 
@@ -94,7 +102,8 @@ static VAStatus build_export(nv_driver *drv, nv_surface *surface,
     if (separate == composed) {
         return VA_STATUS_ERROR_INVALID_PARAMETER;
     }
-    if (surface->modifier != 0 && surface->modifier != DRM_FORMAT_MOD_LINEAR) {
+    if (!nv_va_native_nv12(drv, surface) &&
+        surface->modifier != DRM_FORMAT_MOD_LINEAR) {
         NV_LOG(NV_LOG_ERROR, "surface modifier 0x%llx is not supported",
                (unsigned long long)surface->modifier);
         return VA_STATUS_ERROR_UNIMPLEMENTED;
@@ -105,7 +114,7 @@ static VAStatus build_export(nv_driver *drv, nv_surface *surface,
     }
 
     nv_layout layout = {0};
-    rm_region *region = NULL;
+    const rm_region *region = NULL;
     VAStatus status = ensure_presentation_layout(drv, surface, &layout,
                                                  &region);
     if (status != VA_STATUS_SUCCESS) {
@@ -129,6 +138,7 @@ static VAStatus build_export(nv_driver *drv, nv_surface *surface,
     uint32_t pitch = layout.plane_count ? layout.planes[0].pitch : 0;
     int prime_fd = -1;
     rc = nv_drm_export_memory(drm_fd, rm_fd, layout.allocation_size, pitch,
+                              layout.modifier != DRM_FORMAT_MOD_LINEAR,
                               drv->rm->driver.major, &prime_fd);
     close(rm_fd);
     if (rc) {

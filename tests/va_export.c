@@ -80,6 +80,13 @@ static void test_separate(void)
     CHECK(out.layers[1].offset[0] == 0x43800);
     CHECK(out.layers[1].pitch[0] == 768);
 
+    layout.modifier = DRM_FORMAT_MOD_NVIDIA_BLOCK_LINEAR_2D(0, 1, 2, 6, 1);
+    CHECK(nv_va_export_fill_descriptor(&layout, VA_FOURCC_NV12,
+                                       VA_EXPORT_SURFACE_SEPARATE_LAYERS, 9,
+                                       0x60000, &out) == 0);
+    CHECK(out.objects[0].drm_format_modifier == layout.modifier);
+    CHECK(out.layers[1].drm_format == DRM_FORMAT_RG88);
+
     nv_layout yuv = {0};
     yuv.width = 64;
     yuv.height = 64;

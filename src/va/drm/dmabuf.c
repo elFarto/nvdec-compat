@@ -18,7 +18,8 @@ _Static_assert(sizeof(struct NvKmsKapiPrivImportMemoryParams) <= 0x20,
                "R470 import params exceed legacy size");
 
 int nv_drm_export_memory(int drm_fd, int rm_fd, uint64_t size, uint32_t pitch,
-                         uint32_t driver_major, int *prime_fd_out)
+                         bool block_linear, uint32_t driver_major,
+                         int *prime_fd_out)
 {
     if (drm_fd < 0 || rm_fd < 0 || !size || !pitch || !prime_fd_out) {
         return -EINVAL;
@@ -29,6 +30,11 @@ int nv_drm_export_memory(int drm_fd, int rm_fd, uint64_t size, uint32_t pitch,
             .layout = NvKmsSurfaceMemoryLayoutPitch,
         },
     };
+    if (block_linear) {
+        layout.surfaceParams.layout = NvKmsSurfaceMemoryLayoutBlockLinear;
+        layout.surfaceParams.blockLinear.log2GobsPerBlock.y = 1;
+        layout.surfaceParams.blockLinear.pitchInBlocks = pitch / 64;
+    }
     uint8_t legacy_layout[0x20] = {0};
     const void *params = &layout;
     size_t params_size = sizeof layout;

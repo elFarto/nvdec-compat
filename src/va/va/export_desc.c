@@ -64,6 +64,12 @@ static int fill_separate_layers(const nv_layout *layout,
         out->layers[i].offset[0] = (uint32_t)layout->planes[i].offset;
         out->layers[i].pitch[0] = layout->planes[i].pitch;
     }
+    /* NVIDIA EGL exposes the tiled NV12 chroma view as RG88. Importing
+     * GR88 fails with EGL_BAD_MATCH on GB205. */
+    if (layout->fourcc == DRM_FORMAT_NV12 &&
+        fourcc_mod_is_vendor(layout->modifier, NVIDIA)) {
+        out->layers[1].drm_format = DRM_FORMAT_RG88;
+    }
     return 0;
 }
 
@@ -97,7 +103,7 @@ int nv_va_export_fill_descriptor(const nv_layout *layout, uint32_t va_fourcc,
     out->num_objects = 1;
     out->objects[0].fd = fd;
     out->objects[0].size = object_size;
-    out->objects[0].drm_format_modifier = DRM_FORMAT_MOD_LINEAR;
+    out->objects[0].drm_format_modifier = layout->modifier;
     return separate ? fill_separate_layers(layout, out) :
                       fill_composed_layer(layout, out);
 }

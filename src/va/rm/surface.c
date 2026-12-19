@@ -80,8 +80,7 @@ static int ensure_storage_locked(nv_surface *surface,
         if (req->size > storage->region.size) {
             return -ENOSPC;
         }
-        if (req->modifier && storage->modifier &&
-            req->modifier != storage->modifier) {
+        if (req->modifier != storage->modifier) {
             return -EINVAL;
         }
         if (decode && req->exportable && !surface->exportable) {
@@ -105,7 +104,9 @@ static int ensure_storage_locked(nv_surface *surface,
     }
     *slot = storage;
     if (decode) {
-        surface->modifier = req->modifier;
+        if (!surface->modifier_requested) {
+            surface->modifier = req->modifier;
+        }
         surface->exportable = req->exportable;
     }
     *region = &storage->region;
@@ -142,6 +143,7 @@ int surface_create(rm_device *dev, const nv_surface_desc *desc,
     surface->fourcc = desc->fourcc;
     surface->usage = desc->usage;
     surface->modifier = desc->modifier;
+    surface->modifier_requested = desc->modifier_requested;
     surface->generation = 1;
     surface->refs = 1;
     *out = surface;
@@ -158,6 +160,10 @@ int surface_ensure_decode(nv_surface *surface,
         return -EINVAL;
     }
     pthread_mutex_lock(&surface->lock);
+    if (surface->modifier_requested && surface->modifier != req->modifier) {
+        pthread_mutex_unlock(&surface->lock);
+        return -ENOTSUP;
+    }
     int rc = ensure_storage_locked(surface, &surface->decode, req, region,
                                    gpu_va, true);
     pthread_mutex_unlock(&surface->lock);

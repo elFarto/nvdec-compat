@@ -152,6 +152,8 @@ rm_smoke = executable('rm-smoke', 'tests/rm_smoke.c',
 alias_target('tools', egl_modifiers, rm_smoke)
 
 va_sources = files(
+  'src/va/nvdec/decoder.c',
+  'src/va/nvdec/mpeg2_nvdec.c',
   'src/va/va/decode/bitstream.c',
   'src/va/va/decode/mpeg2.c',
   'src/va/va/buffer.c',
@@ -278,3 +280,14 @@ foreach fixture : ['mpeg2-ip', 'mpeg2-ipb']
     test('va-' + fixture, va_mpeg2, args: [sample])
   endif
 endforeach
+
+# Optional hardware test, run with tests/check-va-mpeg2.sh.
+gl = dependency('gl', required: false)
+if gl.found()
+  shared_module('va-mpeg2-egl', 'tests/va_mpeg2_egl.c',
+    dependencies: [gl, dependency('egl'), dependency('libdrm'), dependency('libva'),
+                   cc.find_library('dl')],
+    c_args: ['-D_GNU_SOURCE'],
+    build_by_default: false,
+  )
+endif

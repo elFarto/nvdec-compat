@@ -295,8 +295,7 @@ static VAStatus nv_va_sync_surface(VADriverContextP ctx,
                                    VASurfaceID render_target)
 {
     NV_VA_GET_DRIVER(ctx, drv);
-    (void)render_target;
-    NV_VA_STUB();
+    return nv_va_surface_wait(&drv->surfaces, render_target, VA_TIMEOUT_INFINITE, NULL);
 }
 
 static VAStatus nv_va_query_surface_status(VADriverContextP ctx,
@@ -304,9 +303,10 @@ static VAStatus nv_va_query_surface_status(VADriverContextP ctx,
                                            VASurfaceStatus *status)
 {
     NV_VA_GET_DRIVER(ctx, drv);
-    (void)render_target;
-    (void)status;
-    NV_VA_STUB();
+    if (!status) {
+        return VA_STATUS_ERROR_INVALID_PARAMETER;
+    }
+    return nv_va_surface_wait(&drv->surfaces, render_target, 0, status);
 }
 
 static VAStatus nv_va_query_surface_error(VADriverContextP ctx,
@@ -754,9 +754,7 @@ static VAStatus nv_va_sync_surface2(VADriverContextP ctx, VASurfaceID surface,
                                     uint64_t timeout_ns)
 {
     NV_VA_GET_DRIVER(ctx, drv);
-    (void)surface;
-    (void)timeout_ns;
-    NV_VA_STUB();
+    return nv_va_surface_wait(&drv->surfaces, surface, timeout_ns, NULL);
 }
 
 static VAStatus nv_va_sync_buffer(VADriverContextP ctx, VABufferID buf_id,

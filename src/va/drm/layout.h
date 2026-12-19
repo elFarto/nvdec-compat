@@ -40,6 +40,7 @@ typedef struct nv_layout {
     uint32_t object_count;
     nv_plane planes[4];
 
+    uint64_t modifier;
     uint64_t image_size;
     uint64_t allocation_size;
 } nv_layout;

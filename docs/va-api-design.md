@@ -2,7 +2,10 @@
 
 This is a proposal for a decode-only VA-API driver built on the RM and NVDEC
 work in this repository. The compatibility tester is the experimental basis.
-It does not yet implement these VA entry points or the multi-context scheduler.
+The first working VA-API path decodes progressive MPEG-2 on modern NVDEC
+and exports the reconstruction directly as NV12. See the
+[FFmpeg hardware check](#ffmpeg-hardware-check). Other codecs and the
+asynchronous scheduler below describe planned work.
 
 **The display owns memory mappings. Each decoder owns a submission channel.
 Surfaces own image storage. Decoders own separate auxiliary storage.**
@@ -283,8 +286,10 @@ struct nv_va_format {
 ```
 
 Use immutable tables with library lifetime. The VA table maps public
-formats to shared DRM records. For NV12 the plane views are R8 and GR88,
-with UV dimensions rounded up after division by two on both axes. P010
+formats to shared DRM records. The NV12 plane views are R8 and GR88 for
+linear storage. For NVIDIA block-linear NV12 use R8 and RG88. EGL on
+GB205 rejected GR88 with EGL_BAD_MATCH and returned the expected UV bytes
+with RG88. Round UV dimensions up after division by two on both axes. P010
 and P012 use R16 and GR1616 with different valid bit counts. NV16 and
 P210 retain full chroma height. Keep format geometry independent of the
 device-specific pitch, padded rows, offsets and modifiers in `nv_layout`.
@@ -706,7 +711,12 @@ Keep borrowed surface regions pinned through completion.
 It never uses the surface's decoder back-pointer. The picture owns its embedded
 codec parameters. Free it on abort or job retirement. Track
 coded, reconstructed and visible dimensions per picture independently of
-context limits and allocated plane geometry. AV1 size overrides and
+context limits and allocated plane geometry. The MPEG-2 adapter takes the
+coded size from the picture parameters. At submission, `nv_decoder.coded`
+drives the macroblock counts. A failed submission restores the previous
+size. The storage layout supplies pitch and field offsets, even when the
+coded picture is smaller. A display crop does not change either value.
+AV1 size overrides and
 super-resolution can change these without changing pitch or allocation.
 
 ### Bitstream assembly
@@ -769,6 +779,12 @@ report rendering when the surface lock is busy. Neither needs to reread a
 recycled hardware semaphore.
 
 ### Later asynchronous submission
+
+Keep exclusive surface mutexes while decoding is synchronous. When pictures
+can overlap, allow concurrent reads of the same reference surfaces. For
+example, two B-frames can share both anchors while writing separate targets.
+Consider reader-writer locks for CPU access. GPU reads must remain tracked
+until the jobs complete, even after the CPU releases the locks.
 
 Move pins and dependencies into each outstanding job. Reserve reads after
 the last writer and writes after all readers and the last writer, in one
@@ -891,6 +907,50 @@ matrix covering Intel and NVIDIA input fds, native and Intel importers,
 and repeated writes after a single export. Verify native runs report zero
 presentation copies and that reference-only surfaces never allocate a
 linear output.
+
+### FFmpeg hardware check
+
+On a system with NVIDIA DRM modesetting, the GL development files and
+FFmpeg VA-API support, run the following from the repository root.
+Generate the two MPEG-2 streams and VDPAU references once with
+`sh samples/gencompat.sh --vdpau` if missing. Reference generation needs
+a working VDPAU display. The actual EGL check runs headlessly.
+
+```sh
+tests/check-va-mpeg2.sh build /dev/dri/renderD128
+```
+
+The test loads the local driver, uses FFmpeg's `hwmap` filter to export
+each output in display order, and intercepts `vaExportSurfaceHandle` in
+the test process. It imports both layers with the returned pitches, offsets
+and modifier. The test repeats each stream with a 1920×1080 context and
+704×448 surfaces. Import the full exported dimensions into EGL and compare
+only the 640×360 visible rectangle. Only the test reads textures back.
+
+Both configurations matched all 36 frames of each fixture on each GPU.
+
+| GPU | Driver | NVDEC | NV12 modifier |
+|---|---|---|---|
+| GeForce GTX 1060 6GB | 470.256.02 | `C2B0` | `0x03000000004fe011` |
+| GeForce RTX 5070 | 620.85.02 | `CFB0` | `0x0300000000606011` |
+
+On GP106 with R470, `glGetTexImage` returned zeros for these imported
+textures. Binding the texture to a framebuffer with `GL_FRAMEBUFFER` and
+using `glReadPixels` produced the expected bytes. Binding only
+`GL_READ_FRAMEBUFFER` also produced a mismatch on that setup.
+The VA driver uses one synchronous job per context. FFmpeg probes
+`vaDeriveImage`, which remains unsupported.
+
+To exercise decoding and export alone, select the same render node for
+both devices. FFmpeg may be unable to derive a DRM device from VA-API.
+
+```sh
+node=/dev/dri/renderD128
+LIBVA_DRIVER_NAME=nvidia LIBVA_DRIVERS_PATH="$PWD/build" \
+ffmpeg -xerror -init_hw_device "drm=out:$node" -filter_hw_device out \
+    -hwaccel vaapi -hwaccel_device "$node" -hwaccel_output_format vaapi \
+    -i samples/compat/mpeg2-ipb.ts -vf hwmap=mode=read,format=drm_prime -f null -
+```
 
 ### Additional lifecycle and hardware tests
 

@@ -3,10 +3,12 @@
 #include <errno.h>
 #include <stdbool.h>
 #include <stdlib.h>
+#include <time.h>
 
 #include <drm_fourcc.h>
 #include <va/va_drmcommon.h>
 
+#include "driver.h"
 #include "drm/layout.h"
 
 #define NV_VA_SURFACE_INDEX_BITS 16u
@@ -175,6 +177,7 @@ VAStatus nv_va_surface_desc_parse(const rm_device *dev, uint32_t format,
     bool have_pixel_format = false;
     uint32_t pixel_format = 0;
     uint64_t modifier = 0;
+    bool modifier_requested = false;
     uint32_t usage = NV_SURFACE_USAGE_DECODE | NV_SURFACE_USAGE_REFERENCE;
 
     for (uint32_t i = 0; i < num_attribs; ++i) {
@@ -199,6 +202,7 @@ VAStatus nv_va_surface_desc_parse(const rm_device *dev, uint32_t format,
                     return VA_STATUS_ERROR_INVALID_PARAMETER;
                 }
                 modifier = list->modifiers[0];
+                modifier_requested = true;
             }
             break;
         }
@@ -246,6 +250,7 @@ VAStatus nv_va_surface_desc_parse(const rm_device *dev, uint32_t format,
         .fourcc = fourcc,
         .usage = usage,
         .modifier = modifier,
+        .modifier_requested = modifier_requested,
     };
     return VA_STATUS_SUCCESS;
 }
@@ -480,4 +485,91 @@ VAStatus nv_va_surface_pool_destroy(nv_va_surface_pool *pool,
     }
     free(surfaces);
     return VA_STATUS_SUCCESS;
+}
+
+bool nv_va_native_nv12(const nv_driver *drv, const nv_surface *surface)
+{
+    return surface->fourcc == DRM_FORMAT_NV12 && drv->has_drm_info &&
+           !(surface->modifier_requested && surface->modifier == DRM_FORMAT_MOD_LINEAR) &&
+           drv->drm_info.gpu_id == drv->decode_gpu_id &&
+           drv->rm->profile.decoder && !drv->rm->profile.reconstruction_class;
+}
+
+int nv_va_ensure_nv12(nv_driver *drv, nv_surface *surface,
+                      nv_layout *layout, const rm_region **region)
+{
+    /* Two GOBs per block, with two independently aligned fields per plane. */
+    nv_layout_caps caps = drv->rm->profile.layout;
+    caps.pitch_alignment = 64;
+    caps.row_alignment = 32;
+    caps.plane_alignment = 256;
+    caps.allocation_alignment = 65536;
+    uint32_t rows = (surface->height + 63u) & ~63u;
+    int rc = nv_layout_select(&caps, surface->width, rows, surface->fourcc,
+                              NV_SURFACE_USAGE_DECODE | NV_SURFACE_USAGE_REFERENCE |
+                              NV_SURFACE_USAGE_EXPORT, layout);
+    if (rc) {
+        return rc;
+    }
+    layout->height = surface->height;
+    const nv_drm_device_info *info = &drv->drm_info;
+    layout->modifier = DRM_FORMAT_MOD_NVIDIA_BLOCK_LINEAR_2D(
+        0, info->sector_layout, info->page_kind_generation,
+        info->generic_page_kind, 1);
+    nv_surface_alloc req = {
+        .size = layout->allocation_size,
+        .alignment = caps.allocation_alignment,
+        .memory_flags = RM_MEMORY_IMAGE | RM_MEMORY_BLOCK_LINEAR |
+                        RM_MEMORY_PERSISTENT | RM_MEMORY_CONTIGUOUS |
+                        RM_MEMORY_IGNORE_BANK,
+        .modifier = layout->modifier,
+        .exportable = true,
+    };
+    uint64_t va;
+    return surface_ensure_decode(surface, &req, region, &va);
+}
+
+/* Synchronous submission holds the surface lock until the GPU release. */
+VAStatus nv_va_surface_wait(nv_va_surface_pool *pool, VASurfaceID id,
+                            uint64_t timeout_ns, VASurfaceStatus *status)
+{
+    nv_surface *surface = nv_va_surface_pool_get(pool, id);
+    if (!surface) {
+        return VA_STATUS_ERROR_INVALID_SURFACE;
+    }
+    int rc;
+    if (timeout_ns == VA_TIMEOUT_INFINITE) {
+        rc = pthread_mutex_lock(&surface->lock);
+    } else if (!timeout_ns) {
+        rc = pthread_mutex_trylock(&surface->lock);
+    } else {
+        struct timespec deadline;
+        clock_gettime(CLOCK_MONOTONIC, &deadline);
+        deadline.tv_sec += timeout_ns / 1000000000;
+        deadline.tv_nsec += timeout_ns % 1000000000;
+        if (deadline.tv_nsec >= 1000000000) {
+            deadline.tv_nsec -= 1000000000;
+            ++deadline.tv_sec;
+        }
+        rc = pthread_mutex_clocklock(&surface->lock, CLOCK_MONOTONIC, &deadline);
+    }
+    VAStatus result = VA_STATUS_SUCCESS;
+    if (!rc) {
+        if (status) {
+            *status = VASurfaceReady;
+        } else if (surface->decode_failed) {
+            result = VA_STATUS_ERROR_DECODING_ERROR;
+        }
+        pthread_mutex_unlock(&surface->lock);
+    } else if (rc == EBUSY || rc == ETIMEDOUT) {
+        if (status) {
+            *status = VASurfaceRendering;
+        } else {
+            result = VA_STATUS_ERROR_TIMEDOUT;
+        }
+    } else {
+        result = VA_STATUS_ERROR_OPERATION_FAILED;
+    }
+    surface_unref(surface);
+    return result;
 }

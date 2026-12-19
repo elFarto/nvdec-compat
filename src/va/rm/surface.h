@@ -14,6 +14,7 @@ typedef struct nv_surface_desc {
     uint32_t height;
     uint32_t fourcc;
     uint32_t usage;          /* enum nv_surface_usage bitmask */
+    bool modifier_requested;
     uint64_t modifier;
 } nv_surface_desc;
 
@@ -40,12 +41,15 @@ typedef struct nv_surface {
     uint32_t height;
     uint32_t fourcc;
     uint32_t usage;
+    bool modifier_requested;
     uint64_t modifier;       /* modifier selected for the decode storage */
     bool exportable;         /* true when decode storage is export-ready */
     nv_surface_storage *decode;
     nv_surface_storage *presentation;
     rm_region aux;           /* decoder-attached auxiliary storage */
     uint64_t generation;
+    uint32_t writer_id;
+    bool decode_failed;
     uint32_t refs;
     pthread_mutex_t lock;
 } nv_surface;

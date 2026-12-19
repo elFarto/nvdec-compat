@@ -8,7 +8,7 @@
 
 #include "buffer.h"
 #include "config.h"
-#include "nvdec/picture.h"
+#include "nvdec/decoder.h"
 
 typedef struct nv_va_context nv_va_context;
 
@@ -23,6 +23,8 @@ typedef struct nv_va_codec_ops {
 
 struct nv_va_context {
     nv_driver *drv;
+    VAContextID id;
+    nv_decoder decoder;
     pthread_mutex_t lock;
     uint32_t refs;  /* protected by drv->lock */
     const nv_va_codec_ops *codec;
