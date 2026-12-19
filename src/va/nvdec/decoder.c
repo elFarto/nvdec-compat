@@ -1,4 +1,5 @@
 #include "decoder.h"
+#include "copy_pascal.h"
 
 #include <errno.h>
 #include <classes/video/clc9b0.h>
@@ -20,6 +21,12 @@ static void release_input(nv_decoder *dec)
 
 void nv_decoder_close(nv_decoder *dec)
 {
+    if (dec->present) {
+        channel_destroy(dec->present);
+    }
+    if (dec->reconstruct) {
+        channel_destroy(dec->reconstruct);
+    }
     if (dec->channel) {
         channel_destroy(dec->channel);
     }
@@ -42,7 +49,7 @@ int nv_decoder_open(nv_decoder *dec, rm_device *dev, uint32_t application)
     if (rc) {
         return rc;
     }
-    rc = rm_semaphore_create(&dec->done, dev, 1);
+    rc = rm_semaphore_create(&dec->done, dev, NVDEC_COPIED + 1);
     if (rc) {
         return rc;
     }
@@ -74,7 +81,7 @@ int nv_decoder_reserve(nv_decoder *dec, uint64_t bytes)
     /* One synchronous job, so the old input is idle here. */
     release_input(dec);
     bytes = (bytes + 0xffff) & ~0xffffull;
-    int rc = rm_memory_alloc(dec->dev, RM_MEMORY_SYSTEM, bytes, 0,
+    int rc = rm_memory_alloc(dec->dev, RM_MEMORY_KIND_SYSTEM, bytes, 0,
                              RM_MEMORY_NONCONTIGUOUS | RM_MEMORY_CACHED,
                              &dec->memory);
     if (rc) {
@@ -90,21 +97,38 @@ int nv_decoder_reserve(nv_decoder *dec, uint64_t bytes)
                              RM_GPU_MAP_DEFER_TLB, &dec->gpu);
 }
 
-int nv_decoder_submit(nv_decoder *dec, const nv_cmd_writer *writer)
+int nv_decoder_submit(nv_decoder *dec, const nv_cmd_writer *writer,
+                      const nv_surface *target, const nv_layout *layout)
 {
-    uint32_t value = ++dec->sequence;
+    uint32_t value = dec->sequence + 1;
+    uint32_t words[32];
+    nv_cmd_writer copy;
+    channel_writer_init(&copy, words, sizeof words / sizeof *words);
+    if (target->presentation) {
+        int rc = nv_pascal_prepare_copy(dec, &copy, target, layout, value);
+        if (rc) {
+            return rc;
+        }
+    }
     int rc = channel_submit_with_release(dec->channel, writer->words,
                                          writer->count, NVDEC_SUBCHANNEL,
-                                         NV_SEM_METHOD_VIDEO, dec->done, 0, value);
+                                         NV_SEM_METHOD_VIDEO, dec->done,
+                                         NVDEC_DECODED, value);
     if (rc) {
         return rc;
     }
-    rc = rm_semaphore_wait(dec->done, 0, value, 2000);
+    dec->sequence = value;
+    if (copy.count) {
+        rc = channel_submit(dec->present, copy.words, copy.count);
+    }
+    if (!rc) {
+        unsigned slot = copy.count ? NVDEC_COPIED : NVDEC_DECODED;
+        rc = rm_semaphore_wait(dec->done, slot, value, 2000);
+    }
     if (rc) {
-        /* Stop the channel before the caller drops any surface pins. */
+        /* Stop both channels before the caller drops any surface pins. */
+        nv_decoder_close(dec);
         dec->failed = true;
-        channel_destroy(dec->channel);
-        dec->channel = NULL;
     }
     return rc;
 }

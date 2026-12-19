@@ -328,7 +328,7 @@ int channel_create(nv_channel **out, rm_device *dev,
 
     int rc;
     ch->step = "allocate pushbuffer";
-    rc = rm_memory_alloc(dev, RM_MEMORY_SYSTEM, pb_bytes, 0,
+    rc = rm_memory_alloc(dev, RM_MEMORY_KIND_SYSTEM, pb_bytes, 0,
                          RM_MEMORY_NONCONTIGUOUS | RM_MEMORY_WRITE_COMBINE,
                          &ch->pb_memory);
     if (rc) {
@@ -398,7 +398,7 @@ int channel_create(nv_channel **out, rm_device *dev,
     NvHandle userd_handle = 0;
     if (ops->doorbell) {
         ch->step = "allocate USERD";
-        rc = rm_memory_alloc(dev, RM_MEMORY_LOCAL, USERD_BYTES, USERD_BYTES,
+        rc = rm_memory_alloc(dev, RM_MEMORY_KIND_LOCAL, USERD_BYTES, USERD_BYTES,
                              RM_MEMORY_PERSISTENT, &ch->userd_memory);
         if (rc) {
             goto err;

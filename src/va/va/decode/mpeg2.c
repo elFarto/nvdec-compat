@@ -10,6 +10,7 @@
 #include "driver.h"
 #include "log.h"
 #include "nvdec/mpeg2_nvdec.h"
+#include "nvdec/mpeg2_kepler.h"
 
 enum { MPEG2_I = 1, MPEG2_P, MPEG2_B, MPEG2_FRAME = 3 };
 
@@ -326,14 +327,25 @@ VAStatus nv_va_mpeg2_submit(nv_va_context *ctx, const nv_picture *picture)
 {
     nv_decoder *dec = &ctx->decoder;
     nv_surface *target = picture->target;
-    if (!nv_va_native_nv12(ctx->drv, target)) {
+    bool kepler = ctx->drv->rm->profile.kind == RM_PROFILE_KEPLER;
+    bool linear = nv_va_linear_nv12(ctx->drv, target);
+    if (linear) {
+        if (target->modifier_requested && target->modifier != DRM_FORMAT_MOD_LINEAR) {
+            return VA_STATUS_ERROR_UNIMPLEMENTED;
+        }
+        if (kepler && (dec->coded.width > KEPLER_MPEG2_MAX_WIDTH ||
+                       dec->coded.height > KEPLER_MPEG2_MAX_HEIGHT)) {
+            return VA_STATUS_ERROR_RESOLUTION_NOT_SUPPORTED;
+        }
+    } else if (!nv_va_native_nv12(ctx->drv, target)) {
         return VA_STATUS_ERROR_UNIMPLEMENTED;
     }
     if (dec->failed) {
         return VA_STATUS_ERROR_DECODING_ERROR;
     }
     if (!dec->channel) {
-        int rc = nv_mpeg2_nvdec_open(dec, ctx->drv->rm);
+        int rc = kepler ? nv_mpeg2_kepler_open(dec, ctx->drv->rm) :
+                          nv_mpeg2_nvdec_open(dec, ctx->drv->rm);
         if (rc) {
             NV_LOG(NV_LOG_ERROR, "open MPEG-2 decoder: %s (%d)", rm_error_string(rc), rc);
             nv_decoder_close(dec);
@@ -344,8 +356,11 @@ VAStatus nv_va_mpeg2_submit(nv_va_context *ctx, const nv_picture *picture)
     const rm_region *region;
     nv_layout layout;
     int rc = nv_va_ensure_nv12(ctx->drv, target, &layout, &region);
+    if (!rc && linear) {
+        rc = nv_va_ensure_private_nv12(target, &layout);
+    }
     if (rc) {
-        NV_LOG(NV_LOG_ERROR, "allocate reconstruction: %s (%d)", rm_error_string(rc), rc);
+        NV_LOG(NV_LOG_ERROR, "allocate MPEG-2 surfaces: %s (%d)", rm_error_string(rc), rc);
         return VA_STATUS_ERROR_ALLOCATION_FAILED;
     }
     const nv_picture_mpeg2 *pic = (const nv_picture_mpeg2 *)picture;
@@ -356,18 +371,22 @@ VAStatus nv_va_mpeg2_submit(nv_va_context *ctx, const nv_picture *picture)
         nv_surface *ref = locked[i];
         if (ref != target &&
             (!ref->decode || ref->decode_failed || ref->writer_id != ctx->id ||
+             ref->coded_width != dec->coded.width || ref->coded_height != dec->coded.height ||
              ref->width != target->width || ref->height != target->height)) {
             status = VA_STATUS_ERROR_INVALID_SURFACE;
             goto done;
         }
     }
-    rc = nv_mpeg2_nvdec_decode(dec, pic, &layout);
+    rc = kepler ? nv_mpeg2_kepler_decode(dec, pic, &layout) :
+                  nv_mpeg2_nvdec_decode(dec, pic, &layout);
     if (rc) {
         NV_LOG(NV_LOG_ERROR, "decode MPEG-2 picture: %s (%d)", rm_error_string(rc), rc);
         status = VA_STATUS_ERROR_DECODING_ERROR;
     }
     if (!rc || dec->failed) {
         target->writer_id = ctx->id;
+        target->coded_width = picture->coded.width;
+        target->coded_height = picture->coded.height;
         target->decode_failed = rc != 0;
         ++target->generation;
     }

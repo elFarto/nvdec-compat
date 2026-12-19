@@ -6,6 +6,7 @@
 #include <time.h>
 
 #include <drm_fourcc.h>
+#include <classes/dma-copy/clc1b5.h>
 #include <va/va_drmcommon.h>
 
 #include "driver.h"
@@ -487,18 +488,51 @@ VAStatus nv_va_surface_pool_destroy(nv_va_surface_pool *pool,
     return VA_STATUS_SUCCESS;
 }
 
+bool nv_va_linear_nv12(const nv_driver *drv, const nv_surface *surface)
+{
+    const rm_profile *profile = &drv->rm->profile;
+    return surface->fourcc == DRM_FORMAT_NV12 &&
+           (profile->kind == RM_PROFILE_KEPLER ||
+            (drv->presentation != NV_PRESENTATION_SAME_GPU &&
+             profile->copy_class == PASCAL_DMA_COPY_B));
+}
+
 bool nv_va_native_nv12(const nv_driver *drv, const nv_surface *surface)
 {
     return surface->fourcc == DRM_FORMAT_NV12 && drv->has_drm_info &&
+           drv->presentation == NV_PRESENTATION_SAME_GPU &&
            !(surface->modifier_requested && surface->modifier == DRM_FORMAT_MOD_LINEAR) &&
            drv->drm_info.gpu_id == drv->decode_gpu_id &&
            drv->rm->profile.decoder && !drv->rm->profile.reconstruction_class;
 }
 
+int nv_va_ensure_private_nv12(nv_surface *target, const nv_layout *layout)
+{
+    /* Both reconstructions fit the padded NV12 allocation. Kepler stores
+     * split fields in 16x16 tiles. Pascal needs a block-linear allocation
+     * for the copy engine to read the NVDEC surface. Neither is exported. */
+    nv_surface_alloc req = {
+        .kind = RM_MEMORY_KIND_LOCAL,
+        .size = layout->allocation_size,
+        .alignment = 65536,
+        .memory_flags = RM_MEMORY_IMAGE | RM_MEMORY_PERSISTENT |
+                        RM_MEMORY_CONTIGUOUS | RM_MEMORY_IGNORE_BANK,
+        .modifier = DRM_FORMAT_MOD_INVALID,
+    };
+    if (target->dev->profile.kind != RM_PROFILE_KEPLER) {
+        req.memory_flags |= RM_MEMORY_BLOCK_LINEAR;
+    }
+    const rm_region *region;
+    uint64_t va;
+    return surface_ensure_decode(target, &req, &region, &va);
+}
+
 int nv_va_ensure_nv12(nv_driver *drv, nv_surface *surface,
                       nv_layout *layout, const rm_region **region)
 {
-    /* Two GOBs per block, with two independently aligned fields per plane. */
+    /* Both paths align each field separately. Keep the advertised geometry
+     * independent of the padded rows and the decoder's coded dimensions. */
+    bool linear = nv_va_linear_nv12(drv, surface);
     nv_layout_caps caps = drv->rm->profile.layout;
     caps.pitch_alignment = 64;
     caps.row_alignment = 32;
@@ -506,26 +540,38 @@ int nv_va_ensure_nv12(nv_driver *drv, nv_surface *surface,
     caps.allocation_alignment = 65536;
     uint32_t rows = (surface->height + 63u) & ~63u;
     int rc = nv_layout_select(&caps, surface->width, rows, surface->fourcc,
-                              NV_SURFACE_USAGE_DECODE | NV_SURFACE_USAGE_REFERENCE |
                               NV_SURFACE_USAGE_EXPORT, layout);
     if (rc) {
         return rc;
     }
     layout->height = surface->height;
     const nv_drm_device_info *info = &drv->drm_info;
-    layout->modifier = DRM_FORMAT_MOD_NVIDIA_BLOCK_LINEAR_2D(
-        0, info->sector_layout, info->page_kind_generation,
-        info->generic_page_kind, 1);
+    layout->modifier = linear ? DRM_FORMAT_MOD_LINEAR :
+        DRM_FORMAT_MOD_NVIDIA_BLOCK_LINEAR_2D(0, info->sector_layout,
+            info->page_kind_generation, info->generic_page_kind, 1);
     nv_surface_alloc req = {
+        .kind = RM_MEMORY_KIND_LOCAL,
         .size = layout->allocation_size,
         .alignment = caps.allocation_alignment,
-        .memory_flags = RM_MEMORY_IMAGE | RM_MEMORY_BLOCK_LINEAR |
-                        RM_MEMORY_PERSISTENT | RM_MEMORY_CONTIGUOUS |
-                        RM_MEMORY_IGNORE_BANK,
+        .memory_flags = RM_MEMORY_IMAGE | RM_MEMORY_PERSISTENT |
+                        RM_MEMORY_CONTIGUOUS | RM_MEMORY_IGNORE_BANK,
         .modifier = layout->modifier,
         .exportable = true,
     };
     uint64_t va;
+    if (linear) {
+        /* R470 NVIDIA EGL imports RM system memory through NVKMS. i915
+         * needs the scatterlist provided by a userspace GEM object. */
+        if (drv->presentation == NV_PRESENTATION_OTHER_NVIDIA) {
+            req.kind = RM_MEMORY_KIND_SYSTEM;
+            req.memory_flags = RM_MEMORY_NONCONTIGUOUS | RM_MEMORY_CACHED;
+        } else if (drv->presentation == NV_PRESENTATION_FOREIGN) {
+            req.kind = RM_MEMORY_KIND_SHARED;
+            req.memory_flags = 0;
+        }
+        return surface_ensure_presentation(surface, &req, region, &va);
+    }
+    req.memory_flags |= RM_MEMORY_BLOCK_LINEAR;
     return surface_ensure_decode(surface, &req, region, &va);
 }
 

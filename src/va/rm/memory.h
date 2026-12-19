@@ -11,8 +11,9 @@
 #include "device.h"
 
 enum rm_memory_kind {
-    RM_MEMORY_SYSTEM,
-    RM_MEMORY_LOCAL,
+    RM_MEMORY_KIND_SYSTEM,
+    RM_MEMORY_KIND_SHARED,
+    RM_MEMORY_KIND_LOCAL,
 };
 
 /* Allocation hints, translated to class-specific RM fields by memory.c. */
@@ -44,6 +45,7 @@ typedef struct rm_memory {
     rm_device *dev;
     rm_object object;
     enum rm_memory_kind kind;
+    void *shared;
     uint64_t size;
     uint32_t refs;
 } rm_memory;

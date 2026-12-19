@@ -90,7 +90,7 @@ VAStatus nv_va_context_pool_create(nv_driver *drv, VAConfigID config_id,
     obj->refs = 1;
     if (config.desc.codec == NV_DECODE_CODEC_MPEG2) {
         obj->codec = &nv_va_mpeg2_ops;
-        if (drv->rm->profile.decoder && !drv->rm->profile.reconstruction_class) {
+        if (drv->rm->profile.decoder) {
             obj->submit = nv_va_mpeg2_submit;
         }
         obj->state = calloc(1, obj->codec->state_size);

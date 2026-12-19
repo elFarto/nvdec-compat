@@ -2,13 +2,17 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <stddef.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <unistd.h>
 
 #include <class/cl003e.h>
+#include <class/cl0071.h>
 #include <nv-ioctl-numbers.h>
 #include <nv_escape.h>
 #include <nv-unix-nvos-params-wrappers.h>
@@ -21,8 +25,7 @@ _Static_assert(offsetof(NVOS64_PARAMETERS, paramsSize) == 32 &&
                "legacy RM status offsets");
 _Static_assert(sizeof(NVOS46_PARAMETERS) == 64 &&
                offsetof(NVOS46_PARAMETERS, dmaOffset) == 0x30, "RM DMA map ABI");
-_Static_assert(sizeof(nv_ioctl_nvos33_parameters_with_fd) == 56 &&
-               sizeof(nv_ioctl_nvos02_parameters_with_fd) == 56, "RM Linux map ABI");
+_Static_assert(sizeof(nv_ioctl_nvos33_parameters_with_fd) == 56, "RM Linux map ABI");
 
 typedef struct rm_dma_map_legacy {
     NvHandle hClient, hDevice, hDma, hMemory;
@@ -36,7 +39,10 @@ _Static_assert(sizeof(rm_dma_map_legacy) == 56 &&
                offsetof(rm_dma_map_legacy, dmaOffset) == 40,
                "R470 DMA map ABI");
 
-int rm_ioctl_fd(int fd, uint32_t nr, void *arg, size_t size)
+const rm_abi_ops *detected_abi = nullptr;
+rm_driver_version detected_driver = { 0 };
+
+static int rm_ioctl_fd(int fd, uint32_t nr, void *arg, size_t size)
 {
     int ret;
     do {
@@ -45,12 +51,52 @@ int rm_ioctl_fd(int fd, uint32_t nr, void *arg, size_t size)
     return ret < 0 ? -errno : 0;
 }
 
-int rm_ioctl(rm_device *dev, uint32_t nr, void *arg, size_t size)
+static int query_version_common(int fd, nv_ioctl_rm_api_version_t *version)
 {
-    if (!dev) {
-        return -EINVAL;
+    *version = (nv_ioctl_rm_api_version_t){ .cmd = NV_RM_API_VERSION_CMD_RELAXED };
+    return rm_ioctl_fd(fd, NV_ESC_CHECK_VERSION_STR, version, sizeof *version);
+}
+
+int rm_card_info_query(int fd, nv_ioctl_card_info_t cards[NV_MAX_DEVICES])
+{
+    return rm_ioctl_fd(fd, NV_ESC_CARD_INFO, cards,
+                       NV_MAX_DEVICES * sizeof *cards);
+}
+
+static int register_fd_common(rm_device *dev)
+{
+    nv_ioctl_register_fd_t reg = { .ctl_fd = dev->ctl_fd };
+    return rm_ioctl_fd(dev->gpu_fd, NV_ESC_REGISTER_FD, &reg, sizeof reg);
+}
+
+static int attach_gpu_common(rm_device *dev, int fd)
+{
+    uint32_t gpu_id = dev->card.gpu_id;
+    return rm_ioctl_fd(fd, NV_ESC_ATTACH_GPUS_TO_FD, &gpu_id, sizeof gpu_id);
+}
+
+/* The Unix heap ioctl pins userspace pages before creating the RM object.
+ * Passing the virtual address directly to NV_ESC_RM_ALLOC fails on R470. */
+static int alloc_os_descriptor(rm_device *dev, NvHandle parent, NvHandle *handle,
+                               const NV_OS_DESC_MEMORY_ALLOCATION_PARAMS *params)
+{
+    NVOS32_PARAMETERS args = {
+        .hRoot = dev->client,
+        .hObjectParent = parent,
+        .function = NVOS32_FUNCTION_ALLOC_OS_DESCRIPTOR,
+        .data.AllocOsDesc = {
+            .type = params->type, .flags = params->flags,
+            .attr = params->attr, .attr2 = params->attr2,
+            .descriptor = params->descriptor, .limit = params->limit,
+            .descriptorType = params->descriptorType,
+        },
+    };
+    int rc = rm_ioctl_fd(dev->ctl_fd, NV_ESC_RM_VID_HEAP_CONTROL,
+                         &args, sizeof args);
+    if (!rc && !args.status) {
+        *handle = args.data.AllocOsDesc.hMemory;
     }
-    return rm_ioctl_fd(dev->ctl_fd, nr, arg, size);
+    return rc ? rc : (int)args.status;
 }
 
 static int alloc_common(rm_device *dev, NvHandle parent, NvHandle *handle,
@@ -58,6 +104,12 @@ static int alloc_common(rm_device *dev, NvHandle parent, NvHandle *handle,
 {
     if (!dev || !handle) {
         return -EINVAL;
+    }
+    if (cls == NV01_MEMORY_SYSTEM_OS_DESCRIPTOR) {
+        if (!params || size != sizeof(NV_OS_DESC_MEMORY_ALLOCATION_PARAMS)) {
+            return -EINVAL;
+        }
+        return alloc_os_descriptor(dev, parent, handle, params);
     }
     NVOS64_PARAMETERS args = {
         .hRoot = dev->client,
@@ -163,7 +215,7 @@ static int map_cpu_common(rm_device *dev, enum rm_memory_kind kind,
         return -EINVAL;
     }
     int fd;
-    if (kind == RM_MEMORY_SYSTEM) {
+    if (kind == RM_MEMORY_KIND_SYSTEM) {
         fd = open("/dev/nvidiactl", O_RDWR | O_CLOEXEC);
     } else {
         fd = open_gpu_fd(dev);
@@ -190,7 +242,7 @@ static int map_cpu_common(rm_device *dev, enum rm_memory_kind kind,
     return rc;
 }
 
-static int map_dma_common(rm_device *dev, NvHandle device, NvHandle dma,
+static int map_dma_470(rm_device *dev, NvHandle device, NvHandle dma,
                           NvHandle memory, uint64_t offset, uint64_t length,
                           uint32_t flags, uint64_t *va_out)
 {
@@ -198,24 +250,31 @@ static int map_dma_common(rm_device *dev, NvHandle device, NvHandle dma,
         return -EINVAL;
     }
 
-    if (dev->driver.major < 580) {
-        /* NVOS46 before flags2 and kindOverride (R470 family). */
-        rm_dma_map_legacy legacy = {
-            .hClient = dev->client,
-            .hDevice = device,
-            .hDma = dma,
-            .hMemory = memory,
-            .offset = offset,
-            .length = length,
-            .flags = flags,
-            .dmaOffset = 0,
-        };
-        int rc = rm_ioctl_fd(dev->ctl_fd, NV_ESC_RM_MAP_MEMORY_DMA,
-                             &legacy, sizeof legacy);
-        if (!rc && !legacy.status) {
-            *va_out = legacy.dmaOffset;
-        }
-        return rc ? rc : (int)legacy.status;
+    rm_dma_map_legacy legacy = {
+        .hClient = dev->client,
+        .hDevice = device,
+        .hDma = dma,
+        .hMemory = memory,
+        .offset = offset,
+        .length = length,
+        .flags = flags,
+        .dmaOffset = 0,
+    };
+    int rc = rm_ioctl_fd(dev->ctl_fd, NV_ESC_RM_MAP_MEMORY_DMA,
+                         &legacy, sizeof legacy);
+    if (!rc && !legacy.status) {
+        *va_out = legacy.dmaOffset;
+    }
+    return rc ? rc : (int)legacy.status;
+}
+
+
+static int map_dma_common(rm_device *dev, NvHandle device, NvHandle dma,
+                          NvHandle memory, uint64_t offset, uint64_t length,
+                          uint32_t flags, uint64_t *va_out)
+{
+    if (!dev || !va_out || !length) {
+        return -EINVAL;
     }
 
     NVOS46_PARAMETERS args = {
@@ -270,57 +329,6 @@ static int invalidate_tlb_common(rm_device *dev, NvHandle vaspace,
     };
     return control_common(dev, dev->device, NV0080_CTRL_CMD_DMA_INVALIDATE_TLB,
                           &args, sizeof args);
-}
-
-static const rm_abi_ops abi_470 = {
-    .name = "R470",
-    .alloc = alloc_common,
-    .control = control_470,
-    .free = free_common,
-    .map_cpu = map_cpu_common,
-    .map_dma = map_dma_common,
-    .unmap_dma = unmap_dma_common,
-    .invalidate_tlb = invalidate_tlb_common,
-};
-
-static const rm_abi_ops abi_580 = {
-    .name = "R580",
-    .alloc = alloc_common,
-    .control = control_common,
-    .free = free_common,
-    .map_cpu = map_cpu_common,
-    .map_dma = map_dma_common,
-    .unmap_dma = unmap_dma_common,
-    .invalidate_tlb = invalidate_tlb_common,
-};
-
-static const rm_abi_ops abi_610 = {
-    .name = "R610",
-    .alloc = alloc_common,
-    .control = control_common,
-    .free = free_common,
-    .map_cpu = map_cpu_common,
-    .map_dma = map_dma_common,
-    .unmap_dma = unmap_dma_common,
-    .invalidate_tlb = invalidate_tlb_common,
-};
-
-const rm_abi_ops *rm_abi_select(uint32_t branch)
-{
-    switch (branch) {
-    case 470:
-        return &abi_470;
-    case 580:
-    case 590:
-    case 595:
-        return &abi_580;
-    case 610:
-    case 615:
-    case 620:
-        return &abi_610;
-    default:
-        return NULL;
-    }
 }
 
 int rm_alloc(rm_device *dev, NvHandle parent, NvHandle *handle,
@@ -398,6 +406,141 @@ int rm_object_cpu_map(rm_device *dev, const rm_object *obj,
     if (!dev->backend.abi || !dev->backend.abi->map_cpu) {
         return -ENOTSUP;
     }
-    return dev->backend.abi->map_cpu(dev, RM_MEMORY_LOCAL, obj->handle,
+    return dev->backend.abi->map_cpu(dev, RM_MEMORY_KIND_LOCAL, obj->handle,
                                      length, out);
+}
+
+static const rm_abi_ops abi_470 = {
+    .name = "R470",
+    .register_fd = register_fd_common,
+    .attach_gpu = attach_gpu_common,
+    .alloc = alloc_common,
+    .control = control_470,
+    .free = free_common,
+    .map_cpu = map_cpu_common,
+    .map_dma = map_dma_470,
+    .unmap_dma = unmap_dma_common,
+    .invalidate_tlb = invalidate_tlb_common,
+};
+
+static const rm_abi_ops abi_580 = {
+    .name = "R580",
+    .register_fd = register_fd_common,
+    .attach_gpu = attach_gpu_common,
+    .alloc = alloc_common,
+    .control = control_common,
+    .free = free_common,
+    .map_cpu = map_cpu_common,
+    .map_dma = map_dma_common,
+    .unmap_dma = unmap_dma_common,
+    .invalidate_tlb = invalidate_tlb_common,
+};
+
+static const rm_abi_ops abi_610 = {
+    .name = "R610",
+    .register_fd = register_fd_common,
+    .attach_gpu = attach_gpu_common,
+    .alloc = alloc_common,
+    .control = control_common,
+    .free = free_common,
+    .map_cpu = map_cpu_common,
+    .map_dma = map_dma_common,
+    .unmap_dma = unmap_dma_common,
+    .invalidate_tlb = invalidate_tlb_common,
+};
+
+const rm_abi_ops *rm_abi_select(uint32_t branch)
+{
+    switch (branch) {
+        case 470:
+            return &abi_470;
+        case 580:
+        case 590:
+        case 595:
+            return &abi_580;
+        case 610:
+        case 615:
+        case 620:
+            return &abi_610;
+        default:
+            return NULL;
+    }
+}
+
+static bool read_module_version(char *out, size_t out_size)
+{
+    FILE *module_version = fopen("/sys/module/nvidia/version", "r");
+    if (!module_version) {
+        return false;
+    }
+    bool ok = false;
+    if (fgets(out, (int)out_size, module_version)) {
+        out[strcspn(out, "\r\n")] = '\0';
+        ok = out[0] != '\0';
+    }
+    fclose(module_version);
+    return ok;
+}
+
+static int detect_version_string(int fd, char version[64])
+{
+    nv_ioctl_rm_api_version_t api = {0};
+    int rc = query_version_common(fd, &api);
+    api.versionString[sizeof api.versionString - 1] = '\0';
+    if (api.versionString[0]) {
+        snprintf(version, 64, "%s", api.versionString);
+        return 0;
+    }
+    if (read_module_version(version, 64)) {
+        return 0;
+    }
+    return rc ? rc : -EINVAL;
+}
+
+static int parse_driver_version(const char *string, rm_driver_version *out)
+{
+    if (!string || !*string || !out) {
+        return -EINVAL;
+    }
+    *out = (rm_driver_version){0};
+    char *end = NULL;
+    out->major = (uint32_t)strtoul(string, &end, 10);
+    if (end == string || !out->major) {
+        return -EINVAL;
+    }
+    if (*end == '.') {
+        out->minor = (uint32_t)strtoul(end + 1, NULL, 10);
+    }
+    snprintf(out->string, sizeof out->string, "%s", string);
+    return 0;
+}
+
+int rm_abi_detect(int fd, rm_driver_version *version, const rm_abi_ops **abi)
+{
+    if (!detected_abi) {
+        char version_string[64] = {0};
+        int rc = detect_version_string(fd, version_string);
+        if (rc) {
+            return rc;
+        }
+
+        rm_driver_version driver;
+        rc = parse_driver_version(version_string, &driver);
+        if (rc) {
+            return rc;
+        }
+
+        const rm_abi_ops *ops = rm_abi_select(driver.major);
+        if (!ops) {
+            return -ENOTSUP;
+        }
+
+        detected_abi = ops;
+        detected_driver = driver;
+    }
+
+    *abi = detected_abi;
+    *version = detected_driver;
+
+    return 0;
 }

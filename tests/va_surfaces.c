@@ -6,6 +6,9 @@
 #include <drm_fourcc.h>
 #include <va/va_drmcommon.h>
 
+#include <classes/dma-copy/clc1b5.h>
+
+#include "driver.h"
 #include "surface.h"
 
 static int failures;
@@ -256,12 +259,40 @@ static void test_pool(rm_device *dev)
     nv_va_surface_pool_fini(&pool);
 }
 
+static void test_nv12_presentation(void)
+{
+    rm_device dev = { .profile = { .kind = RM_PROFILE_PASCAL, .decoder = 0xc2b0 } };
+    nv_driver drv = { .rm = &dev, .presentation = NV_PRESENTATION_FOREIGN };
+    nv_surface surface = { .dev = &dev, .fourcc = DRM_FORMAT_NV12 };
+    CHECK(!nv_va_native_nv12(&drv, &surface));
+    CHECK(!nv_va_linear_nv12(&drv, &surface));
+
+    dev.profile.copy_class = PASCAL_DMA_COPY_B;
+    CHECK(nv_va_linear_nv12(&drv, &surface));
+    CHECK(!nv_va_native_nv12(&drv, &surface));
+    surface.fourcc = DRM_FORMAT_P010;
+    CHECK(!nv_va_linear_nv12(&drv, &surface));
+
+    surface.fourcc = DRM_FORMAT_NV12;
+    drv.has_drm_info = true;
+    drv.presentation = NV_PRESENTATION_OTHER_NVIDIA;
+    CHECK(nv_va_linear_nv12(&drv, &surface));
+    CHECK(!nv_va_native_nv12(&drv, &surface));
+    dev.profile.copy_class = 0;
+    CHECK(!nv_va_linear_nv12(&drv, &surface));
+    dev.profile.copy_class = PASCAL_DMA_COPY_B;
+    drv.presentation = NV_PRESENTATION_SAME_GPU;
+    CHECK(nv_va_native_nv12(&drv, &surface));
+    CHECK(!nv_va_linear_nv12(&drv, &surface));
+}
+
 int main(void)
 {
     rm_device dev = {0};
     init_device(&dev);
     test_desc_parse(&dev);
     test_pool(&dev);
+    test_nv12_presentation();
     pthread_mutex_destroy(&dev.rm_lock);
 
     if (failures) {

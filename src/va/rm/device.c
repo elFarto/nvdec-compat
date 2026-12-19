@@ -11,7 +11,6 @@
 #include <class/cl0080.h>
 #include <class/cl2080.h>
 #include <ctrl/ctrl0000/ctrl0000gpu.h>
-#include <nv-ioctl-numbers.h>
 
 #include "channel.h"
 #include "memory.h"
@@ -29,39 +28,16 @@ int rm_query_cards(rm_inventory *out)
         return -errno;
     }
 
-    nv_ioctl_rm_api_version_t version = {
-        .cmd = NV_RM_API_VERSION_CMD_QUERY,
-    };
-    int rc = rm_ioctl_fd(fd, NV_ESC_CHECK_VERSION_STR, &version, sizeof version);
+    const rm_abi_ops *abi = NULL;
+    int rc = rm_abi_detect(fd, &out->driver, &abi);
     if (rc) {
         close(fd);
         return rc;
     }
-    if (!version.versionString[0]) {
-        FILE *module_version = fopen("/sys/module/nvidia/version", "r");
-        if (module_version) {
-            if (fgets(version.versionString, sizeof version.versionString,
-                      module_version)) {
-                version.versionString[strcspn(version.versionString, "\r\n")] = '\0';
-            }
-            fclose(module_version);
-        }
-    }
-    if (!version.versionString[0]) {
-        close(fd);
-        return -EINVAL;
-    }
-    version.versionString[sizeof version.versionString - 1] = '\0';
-    char *version_end = NULL;
-    out->driver.major = (uint32_t)strtoul(version.versionString, &version_end, 10);
-    if (version_end && *version_end == '.') {
-        out->driver.minor = (uint32_t)strtoul(version_end + 1, NULL, 10);
-    }
-    snprintf(out->driver.string, sizeof out->driver.string, "%s",
-             version.versionString);
+    out->abi = abi;
 
     nv_ioctl_card_info_t cards[NV_MAX_DEVICES] = {0};
-    rc = rm_ioctl_fd(fd, NV_ESC_CARD_INFO, cards, sizeof cards);
+    rc = rm_card_info_query(fd, cards);
     close(fd);
     if (rc) {
         return rc;
@@ -111,7 +87,10 @@ int rm_open(rm_device **out, const rm_inventory *inventory,
         return -ENOENT;
     }
 
-    const rm_abi_ops *abi = rm_abi_select(inventory->driver.major);
+    const rm_abi_ops *abi = inventory->abi;
+    if (!abi) {
+        abi = rm_abi_select(inventory->driver.major);
+    }
     if (!abi) {
         return -ENOTSUP;
     }
@@ -140,9 +119,8 @@ int rm_open(rm_device **out, const rm_inventory *inventory,
         rc = -errno;
         goto err;
     }
-    nv_ioctl_register_fd_t reg = { .ctl_fd = dev->ctl_fd };
     dev->step = "register GPU fd";
-    rc = rm_ioctl_fd(dev->gpu_fd, NV_ESC_REGISTER_FD, &reg, sizeof reg);
+    rc = abi->register_fd(dev);
     if (rc) {
         goto err;
     }

@@ -11,6 +11,9 @@
 typedef struct rm_abi_ops {
     const char *name;
 
+    int (*register_fd)(rm_device *dev);
+    int (*attach_gpu)(rm_device *dev, int fd);
+
     int (*alloc)(rm_device *dev, NvHandle parent, NvHandle *handle,
                  uint32_t cls, void *params, uint32_t size);
     int (*control)(rm_device *dev, NvHandle object, uint32_t cmd,
@@ -30,8 +33,11 @@ typedef struct rm_abi_ops {
 
 const rm_abi_ops *rm_abi_select(uint32_t branch);
 
-int rm_ioctl_fd(int fd, uint32_t nr, void *arg, size_t size);
-int rm_ioctl(rm_device *dev, uint32_t nr, void *arg, size_t size);
+/* Detect the loaded driver's ABI once. Later calls reuse the cached result. */
+int rm_abi_detect(int fd, rm_driver_version *version,
+                  const rm_abi_ops **abi);
+int rm_card_info_query(int fd, nv_ioctl_card_info_t cards[NV_MAX_DEVICES]);
+
 int rm_control(rm_device *dev, NvHandle object, uint32_t cmd,
                void *params, size_t size);
 int rm_alloc(rm_device *dev, NvHandle parent, NvHandle *handle,

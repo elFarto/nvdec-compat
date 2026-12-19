@@ -8,6 +8,7 @@
 
 #include <class/cl003e.h>
 #include <class/cl0040.h>
+#include <class/cl0071.h>
 #include <class/cl2080.h>
 #include <class/cla06f.h>
 #include <class/clca6f.h>
@@ -65,6 +66,7 @@ typedef struct fake_abi_state {
     uint32_t invalidate_count;
     uint32_t seen_classes[64];
     uint32_t seen_count;
+    NV_OS_DESC_MEMORY_ALLOCATION_PARAMS last_descriptor;
     NV_MEMORY_ALLOCATION_PARAMS last_local_params;
     bool have_local_params;
     NV_MEMORY_ALLOCATION_PARAMS last_system_params;
@@ -95,13 +97,16 @@ static bool fake_saw_class(uint32_t cls)
 static int fake_alloc(rm_device *dev, NvHandle parent, NvHandle *handle,
                       uint32_t cls, void *params, uint32_t size)
 {
-    (void)dev;
-    (void)parent;
-    (void)size;
     if (!handle) {
         return -EINVAL;
     }
-    if (cls == NV01_MEMORY_LOCAL_USER && params) {
+    if (cls == NV01_MEMORY_SYSTEM_OS_DESCRIPTOR) {
+        if (parent != dev->device || *handle || !params ||
+            size != sizeof fake.last_descriptor) {
+            return -EINVAL;
+        }
+        memcpy(&fake.last_descriptor, params, sizeof fake.last_descriptor);
+    } else if (cls == NV01_MEMORY_LOCAL_USER && params) {
         memcpy(&fake.last_local_params, params,
                sizeof fake.last_local_params);
         fake.have_local_params = true;
@@ -561,6 +566,27 @@ static int test_encoders(void)
     return 0;
 }
 
+static int test_shared_memory(void)
+{
+    fake_reset();
+    rm_device dev = {0};
+    rm_profile profile = {0};
+    fake_device_init(&dev, &profile);
+
+    rm_memory *memory = NULL;
+    CHECK_RC(rm_memory_alloc(&dev, RM_MEMORY_KIND_SHARED, 0x10000, 0, 0, &memory));
+    CHECK(fake.alloc_count == 1 && memory->object.handle == fake.handle);
+    CHECK(memory->object.cls == NV01_MEMORY_SYSTEM_OS_DESCRIPTOR);
+    CHECK(memory->shared && fake.last_descriptor.descriptor == memory->shared);
+    CHECK(fake.last_descriptor.descriptorType == NVOS32_DESCRIPTOR_TYPE_VIRTUAL_ADDRESS);
+    CHECK(fake.last_descriptor.limit == 0xffff);
+    CHECK(fake.last_descriptor.flags == NVOS32_ALLOC_FLAGS_MAP_NOT_REQUIRED);
+    rm_memory_unref(memory);
+    CHECK(fake.free_count == 1);
+    pthread_mutex_destroy(&dev.rm_lock);
+    return 0;
+}
+
 static int test_memory_and_semaphore(void)
 {
     fake_reset();
@@ -576,10 +602,10 @@ static int test_memory_and_semaphore(void)
     CHECK(rm_va_space_create(NULL, &dev.va_space) == -EINVAL);
 
     rm_memory *memory = NULL;
-    CHECK_RC(rm_memory_alloc(&dev, RM_MEMORY_LOCAL, 0x2000, 0x1000,
+    CHECK_RC(rm_memory_alloc(&dev, RM_MEMORY_KIND_LOCAL, 0x2000, 0x1000,
                              RM_MEMORY_IMAGE | RM_MEMORY_BLOCK_LINEAR |
                              RM_MEMORY_WRITE_COMBINE, &memory));
-    CHECK(memory && memory->kind == RM_MEMORY_LOCAL && memory->size == 0x2000);
+    CHECK(memory && memory->kind == RM_MEMORY_KIND_LOCAL && memory->size == 0x2000);
     CHECK(memory->refs == 1 && memory->object.handle != 0);
     CHECK(fake.have_local_params &&
           fake.last_local_params.type == NVOS32_TYPE_IMAGE);
@@ -588,7 +614,7 @@ static int test_memory_and_semaphore(void)
     CHECK(DRF_VAL(OS32, _ATTR, _FORMAT, fake.last_local_params.attr) ==
           NVOS32_ATTR_FORMAT_BLOCK_LINEAR);
     rm_memory *mapped = NULL;
-    CHECK_RC(rm_memory_alloc(&dev, RM_MEMORY_LOCAL, 0x2000, 0x1000,
+    CHECK_RC(rm_memory_alloc(&dev, RM_MEMORY_KIND_LOCAL, 0x2000, 0x1000,
                              RM_MEMORY_IMAGE | RM_MEMORY_MAP_REQUIRED, &mapped));
     CHECK((fake.last_local_params.flags &
           NVOS32_ALLOC_FLAGS_MAP_NOT_REQUIRED) == 0);
@@ -636,10 +662,10 @@ static int test_memory_and_semaphore(void)
     CHECK(fake.free_count == memory_frees + 1);
 
     rm_memory *sysmem = NULL;
-    CHECK_RC(rm_memory_alloc(&dev, RM_MEMORY_SYSTEM, 0x1000, 0,
+    CHECK_RC(rm_memory_alloc(&dev, RM_MEMORY_KIND_SYSTEM, 0x1000, 0,
                              RM_MEMORY_NONCONTIGUOUS | RM_MEMORY_CACHED,
                              &sysmem));
-    CHECK(sysmem->kind == RM_MEMORY_SYSTEM &&
+    CHECK(sysmem->kind == RM_MEMORY_KIND_SYSTEM &&
           sysmem->object.cls == NV01_MEMORY_SYSTEM);
     CHECK(fake.have_system_params &&
           DRF_VAL(OS32, _ATTR, _LOCATION, fake.last_system_params.attr) ==
@@ -741,6 +767,7 @@ static int test_surface(void)
                               desc.height, desc.fourcc, desc.usage,
                               &layout));
     nv_surface_alloc req = {
+        .kind = RM_MEMORY_KIND_LOCAL,
         .size = layout.allocation_size,
         .alignment = dev.profile.layout.allocation_alignment,
         .memory_flags = RM_MEMORY_IMAGE | RM_MEMORY_WRITE_COMBINE,
@@ -755,7 +782,7 @@ static int test_surface(void)
     CHECK(gpu_va != 0);
     CHECK(surface->decode && surface->decode->gpu.va == gpu_va);
     CHECK(surface->decode->cpu.ptr != NULL);
-    CHECK(surface->modifier == req.modifier);
+    CHECK(surface->decode->modifier == req.modifier);
     CHECK(surface->exportable);
     CHECK(surface->presentation == NULL);
     CHECK(fake.alloc_count == allocations + 1);
@@ -776,6 +803,9 @@ static int test_surface(void)
     bigger.size += 0x1000;
     CHECK(surface_ensure_decode(surface, &bigger, &again, &again_va) ==
           -ENOSPC);
+    nv_surface_alloc other_kind = req;
+    other_kind.kind = RM_MEMORY_KIND_SYSTEM;
+    CHECK(surface_ensure_decode(surface, &other_kind, &again, &again_va) == -EINVAL);
     nv_surface_alloc other_modifier = req;
     other_modifier.modifier = 0x9999;
     CHECK(surface_ensure_decode(surface, &other_modifier, &again,
@@ -798,7 +828,7 @@ static int test_surface(void)
     CHECK(surface->decode && surface->decode->gpu.va == gpu_va);
     CHECK((fake.last_local_params.flags &
           NVOS32_ALLOC_FLAGS_MAP_NOT_REQUIRED) != 0);
-    CHECK(surface->modifier == req.modifier);
+    CHECK(surface->decode->modifier == req.modifier);
 
     uint32_t unmaps = fake.unmap_dma_count;
     uint32_t invalidates = fake.invalidate_count;
@@ -818,6 +848,7 @@ static int test_surface(void)
     CHECK_RC(surface_create(&dev, &desc, &surface));
     CHECK(surface->decode == NULL);
     nv_surface_alloc pascal_req = {
+        .kind = RM_MEMORY_KIND_LOCAL,
         .size = 0x4000,
         .alignment = dev.profile.layout.allocation_alignment,
         .memory_flags = RM_MEMORY_IMAGE | RM_MEMORY_BLOCK_LINEAR |
@@ -897,7 +928,7 @@ static int test_channel(void)
     CHECK(ch->put == 3);
 
     rm_memory *dummy = NULL;
-    CHECK_RC(rm_memory_alloc(&dev, RM_MEMORY_LOCAL, 0x1000, 0x1000, 0,
+    CHECK_RC(rm_memory_alloc(&dev, RM_MEMORY_KIND_LOCAL, 0x1000, 0x1000, 0,
                              &dummy));
     rm_gpu_mapping deferred = {0};
     CHECK_RC(rm_memory_gpu_map(&dev, (rm_region){
@@ -969,6 +1000,7 @@ int main(void)
     rc |= test_layout();
     rc |= test_profile_and_backend();
     rc |= test_encoders();
+    rc |= test_shared_memory();
     rc |= test_memory_and_semaphore();
     rc |= test_surface();
     rc |= test_channel();

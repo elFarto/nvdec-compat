@@ -198,6 +198,20 @@ Notes:
 
 ### Pitch-linear (`S = 000/001`) — proven
 
+The [VA-API tests](va-api-design.md#ffmpeg-hardware-check) also verified
+`0x1000` on real 640×360 progressive MPEG-2 pictures with a **704-byte
+pitch**. Set the MSPDEC picture width to 40 macroblocks, the luma and
+chroma pitches to 704 bytes and the field offsets using that pitch.
+Program both high bytes of `0x700` and `0x704` and the low width byte
+of `0x704` to 44. The height byte stays 23. Changing only the high
+bytes of `0x700` left a 640-byte pitch. Widening MSPPP alone with
+640-byte reconstruction produced the first mismatch at luma row 32.
+
+The 704×448 presentation allocation places UV at byte 315392 (704 × 448).
+The private reconstruction places UV at byte 270336 (704 × 384) for
+the same picture. Use the two allocations' own offsets. The padding
+outside the visible image was excluded from the comparison.
+
 `bit 4 = 0` (`0x1000`): one **640-byte-pitch** frame with the fields woven on
 alternating lines. Line `2*r` is even-field row `r`, line `2*r+1` is odd-field
 row `r`; the same parity rule applies to chroma. This is byte-identical to a

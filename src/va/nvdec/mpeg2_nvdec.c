@@ -80,5 +80,5 @@ int nv_mpeg2_nvdec_decode(nv_decoder *dec, const nv_picture_mpeg2 *pic,
             return rc;
         }
     }
-    return nv_decoder_submit(dec, &writer);
+    return nv_decoder_submit(dec, &writer, target, layout);
 }

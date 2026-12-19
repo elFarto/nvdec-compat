@@ -3,15 +3,18 @@
  * No GL readback or reference handling belongs in the driver. */
 #include <dlfcn.h>
 #include <stdint.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 #define GL_GLEXT_PROTOTYPES
-#include <GL/gl.h>
+#include <GLES3/gl3.h>
+#include <GLES2/gl2ext.h>
 #include <drm_fourcc.h>
 #include <va/va.h>
 #include <va/va_drmcommon.h>
@@ -63,16 +66,95 @@ static void initialise(void)
     }
     drmFreeDevice(&drm);
     CHECK(display && eglInitialize(display, NULL, NULL));
-    CHECK(eglBindAPI(EGL_OPENGL_API));
-    context = eglCreateContext(display, EGL_NO_CONFIG_KHR, EGL_NO_CONTEXT, NULL);
+    bool linear = getenv("NV_TEST_LINEAR") != NULL;
+    CHECK(eglBindAPI(linear ? EGL_OPENGL_ES_API : EGL_OPENGL_API));
+    const EGLint es[] = { EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE };
+    context = eglCreateContext(display, EGL_NO_CONFIG_KHR, EGL_NO_CONTEXT, linear ? es : NULL);
     CHECK(context);
+}
+
+/* Linear images can be external-only on R470. Sample the exported plane
+ * in a GLES shader and read the visible rectangle from an RGBA8 FBO. */
+static GLuint compile_shader(GLenum type, const char *source)
+{
+    GLuint shader = glCreateShader(type);
+    glShaderSource(shader, 1, &source, NULL);
+    glCompileShader(shader);
+    GLint ok;
+    glGetShaderiv(shader, GL_COMPILE_STATUS, &ok);
+    if (!ok) {
+        char log[1024];
+        glGetShaderInfoLog(shader, sizeof log, NULL, log);
+        fprintf(stderr, "%s\n", log);
+    }
+    CHECK(ok);
+    return shader;
+}
+
+static void sample_linear(EGLImage image, unsigned plane, unsigned width,
+                          unsigned height, uint8_t *actual)
+{
+    static GLuint program;
+    if (!program) {
+        GLuint vs = compile_shader(GL_VERTEX_SHADER,
+            "#version 300 es\n"
+            "void main() { gl_Position = vec4(gl_VertexID == 1 ? 3. : -1.,"
+            "gl_VertexID == 2 ? 3. : -1., 0., 1.); }");
+        GLuint fs = compile_shader(GL_FRAGMENT_SHADER,
+            "#version 300 es\n"
+            "#extension GL_OES_EGL_image_external_essl3 : require\n"
+            "precision highp float; uniform highp samplerExternalOES src;"
+            "uniform vec2 size; out vec4 color;"
+            "void main() { color = texture(src, gl_FragCoord.xy / size); }");
+        program = glCreateProgram();
+        glAttachShader(program, vs);
+        glAttachShader(program, fs);
+        glLinkProgram(program);
+        GLint ok;
+        glGetProgramiv(program, GL_LINK_STATUS, &ok);
+        CHECK(ok);
+        glDeleteShader(vs);
+        glDeleteShader(fs);
+        glUseProgram(program);
+        glDisable(GL_DITHER);
+    }
+    glUniform2f(glGetUniformLocation(program, "size"), width, height);
+    GLuint texture, fb, rb;
+    glGenTextures(1, &texture);
+    glBindTexture(GL_TEXTURE_EXTERNAL_OES, texture);
+    bind_image(GL_TEXTURE_EXTERNAL_OES, image);
+    CHECK(glGetError() == GL_NO_ERROR);
+    glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glGenFramebuffers(1, &fb);
+    glBindFramebuffer(GL_FRAMEBUFFER, fb);
+    glGenRenderbuffers(1, &rb);
+    glBindRenderbuffer(GL_RENDERBUFFER, rb);
+    glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8, WIDTH >> plane, HEIGHT >> plane);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, rb);
+    CHECK(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+    glViewport(0, 0, WIDTH >> plane, HEIGHT >> plane);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    static uint8_t rgba[WIDTH * HEIGHT * 4];
+    glReadPixels(0, 0, WIDTH >> plane, HEIGHT >> plane, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    CHECK(glGetError() == GL_NO_ERROR);
+    unsigned channels = plane ? 2 : 1;
+    size_t pixels = (WIDTH >> plane) * (HEIGHT >> plane);
+    for (size_t i = 0; i < pixels; ++i) {
+        memcpy(actual + i * channels, rgba + i * 4, channels);
+    }
+    glDeleteRenderbuffers(1, &rb);
+    glDeleteFramebuffers(1, &fb);
+    glDeleteTextures(1, &texture);
 }
 
 static void check_plane(const VADRMPRIMESurfaceDescriptor *desc, unsigned plane)
 {
     const uint64_t modifier = desc->objects[0].drm_format_modifier;
     CHECK(desc->layers[plane].num_planes == 1);
-    CHECK(desc->layers[plane].drm_format == (plane ? DRM_FORMAT_RG88 : DRM_FORMAT_R8));
+    bool nvidia = strstr((const char *)glGetString(GL_VENDOR), "NVIDIA") != NULL;
+    uint32_t uv = nvidia ? DRM_FORMAT_RG88 : DRM_FORMAT_GR88;
+    CHECK(desc->layers[plane].drm_format == (plane ? uv : DRM_FORMAT_R8));
     CHECK(desc->layers[plane].object_index[0] == 0);
     const EGLAttrib attrs[] = {
         EGL_WIDTH, desc->width >> plane,
@@ -87,29 +169,36 @@ static void check_plane(const VADRMPRIMESurfaceDescriptor *desc, unsigned plane)
     };
     EGLImage image = eglCreateImage(display, EGL_NO_CONTEXT, EGL_LINUX_DMA_BUF_EXT,
                                     NULL, attrs);
+    if (!image) {
+        fprintf(stderr, "plane %u EGL error %#x\n", plane, eglGetError());
+    }
     CHECK(image);
-    GLuint texture;
-    glGenTextures(1, &texture);
-    glBindTexture(GL_TEXTURE_2D, texture);
-    bind_image(GL_TEXTURE_2D, image);
-    CHECK(glGetError() == GL_NO_ERROR);
-
-    /* On GP106/R470 glGetTexImage returns zeros for these EGL images.
-     * Attach the full plane and read only the visible rectangle. */
-    GLuint framebuffer;
-    glGenFramebuffers(1, &framebuffer);
-    glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
-                           GL_TEXTURE_2D, texture, 0);
-    CHECK(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
-
     static uint8_t actual[WIDTH * HEIGHT], expected[WIDTH * HEIGHT];
     size_t bytes = sizeof expected >> plane;
-    glReadPixels(0, 0, WIDTH >> plane, HEIGHT >> plane,
-                 plane ? GL_RG : GL_RED, GL_UNSIGNED_BYTE, actual);
-    CHECK(glGetError() == GL_NO_ERROR);
-    glDeleteFramebuffers(1, &framebuffer);
-    glDeleteTextures(1, &texture);
+    if (modifier == DRM_FORMAT_MOD_LINEAR) {
+        sample_linear(image, plane, desc->width >> plane, desc->height >> plane, actual);
+    } else {
+        GLuint texture;
+        glGenTextures(1, &texture);
+        glBindTexture(GL_TEXTURE_2D, texture);
+        bind_image(GL_TEXTURE_2D, image);
+        CHECK(glGetError() == GL_NO_ERROR);
+
+        /* On GP106/R470 glGetTexImage returns zeros for these EGL images.
+         * Attach the full plane and read only the visible rectangle. */
+        GLuint framebuffer;
+        glGenFramebuffers(1, &framebuffer);
+        glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                               GL_TEXTURE_2D, texture, 0);
+        CHECK(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+
+        glReadPixels(0, 0, WIDTH >> plane, HEIGHT >> plane,
+                     plane ? GL_RG : GL_RED, GL_UNSIGNED_BYTE, actual);
+        CHECK(glGetError() == GL_NO_ERROR);
+        glDeleteFramebuffers(1, &framebuffer);
+        glDeleteTextures(1, &texture);
+    }
     eglDestroyImage(display, image);
 
     CHECK(fread(expected, 1, bytes, reference) == bytes);
@@ -120,6 +209,39 @@ static void check_plane(const VADRMPRIMESurfaceDescriptor *desc, unsigned plane)
             exit(EXIT_FAILURE);
         }
     }
+}
+
+/* In padded runs, publish the composed view before the first write.
+ * FFmpeg later asks for separate layers in display order. */
+static struct {
+    VASurfaceID id;
+    ino_t inode;
+    uint32_t pitch, uv_offset;
+} early[FRAMES];
+static unsigned published;
+
+VAStatus vaBeginPicture(VADisplay dpy, VAContextID context_id, VASurfaceID id)
+{
+    typeof(&vaBeginPicture) begin = dlsym(RTLD_NEXT, "vaBeginPicture");
+    CHECK(begin);
+    if (getenv("NV_TEST_PADDED")) {
+        typeof(&vaExportSurfaceHandle) publish = dlsym(RTLD_NEXT, "vaExportSurfaceHandle");
+        CHECK(publish);
+        VADRMPRIMESurfaceDescriptor desc;
+        CHECK(publish(dpy, id, VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2,
+                      VA_EXPORT_SURFACE_READ_ONLY | VA_EXPORT_SURFACE_COMPOSED_LAYERS,
+                      &desc) == VA_STATUS_SUCCESS);
+        CHECK(desc.num_objects == 1 && desc.num_layers == 1);
+        CHECK(desc.layers[0].drm_format == DRM_FORMAT_NV12 && desc.layers[0].num_planes == 2);
+        struct stat st;
+        CHECK(fstat(desc.objects[0].fd, &st) == 0);
+        close(desc.objects[0].fd);
+        CHECK(published < FRAMES);
+        early[published++] = (typeof(early[0])){
+            id, st.st_ino, desc.layers[0].pitch[0], desc.layers[0].offset[1],
+        };
+    }
+    return begin(dpy, context_id, id);
 }
 
 VAStatus vaExportSurfaceHandle(VADisplay dpy, VASurfaceID id, uint32_t type,
@@ -137,9 +259,22 @@ VAStatus vaExportSurfaceHandle(VADisplay dpy, VASurfaceID id, uint32_t type,
     CHECK(desc->width >= WIDTH && desc->height >= HEIGHT);
     if (getenv("NV_TEST_PADDED")) {
         CHECK(desc->width == 704 && desc->height == 448);
+        struct stat st;
+        CHECK(fstat(desc->objects[0].fd, &st) == 0);
+        unsigned i = 0;
+        while (i < published && early[i].id != id) {
+            ++i;
+        }
+        CHECK(i < published && st.st_ino == early[i].inode);
+        CHECK(desc->layers[0].pitch[0] == early[i].pitch);
+        CHECK(desc->layers[1].offset[0] == early[i].uv_offset);
     }
     CHECK(desc->num_objects == 1 && frame < FRAMES);
-    CHECK(fourcc_mod_is_vendor(desc->objects[0].drm_format_modifier, NVIDIA));
+    if (getenv("NV_TEST_LINEAR")) {
+        CHECK(desc->objects[0].drm_format_modifier == DRM_FORMAT_MOD_LINEAR);
+    } else {
+        CHECK(fourcc_mod_is_vendor(desc->objects[0].drm_format_modifier, NVIDIA));
+    }
     CHECK(vaSyncSurface(dpy, id) == VA_STATUS_SUCCESS);
     if (!frame) {
         initialise();

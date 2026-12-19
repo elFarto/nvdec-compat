@@ -45,7 +45,9 @@ VAStatus nv_va_surface_wait(nv_va_surface_pool *pool, VASurfaceID id,
                             uint64_t timeout_ns, VASurfaceStatus *status);
 
 struct nv_driver;
+bool nv_va_linear_nv12(const struct nv_driver *drv, const nv_surface *surface);
 bool nv_va_native_nv12(const struct nv_driver *drv, const nv_surface *surface);
+int nv_va_ensure_private_nv12(nv_surface *target, const nv_layout *layout);
 int nv_va_ensure_nv12(struct nv_driver *drv, nv_surface *surface,
                       nv_layout *layout, const rm_region **region);
 

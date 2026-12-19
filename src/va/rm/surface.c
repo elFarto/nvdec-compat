@@ -2,11 +2,15 @@
 
 #include <errno.h>
 #include <stdlib.h>
+#include <unistd.h>
 
 static void release_storage(nv_surface_storage *storage)
 {
     if (!storage) {
         return;
+    }
+    if (storage->prime_fd >= 0) {
+        close(storage->prime_fd);
     }
     rm_device *dev = storage->region.memory ? storage->region.memory->dev :
                                                 NULL;
@@ -31,6 +35,7 @@ static int alloc_storage(rm_device *dev, const nv_surface_alloc *req,
     if (!storage) {
         return -ENOMEM;
     }
+    storage->prime_fd = -1;
     uint64_t alignment = req->alignment ? req->alignment :
                           dev->profile.layout.allocation_alignment;
     uint32_t memory_flags = req->memory_flags;
@@ -38,7 +43,7 @@ static int alloc_storage(rm_device *dev, const nv_surface_alloc *req,
         memory_flags |= RM_MEMORY_MAP_REQUIRED;
     }
 
-    int rc = rm_memory_alloc(dev, RM_MEMORY_LOCAL, req->size, alignment,
+    int rc = rm_memory_alloc(dev, req->kind, req->size, alignment,
                              memory_flags, &storage->region.memory);
     if (rc) {
         goto err;
@@ -48,7 +53,8 @@ static int alloc_storage(rm_device *dev, const nv_surface_alloc *req,
     storage->owned = true;
 
     rc = rm_memory_gpu_map(dev, storage->region,
-                           RM_GPU_MAP_4KB | RM_GPU_MAP_DEFER_TLB,
+                           RM_GPU_MAP_4KB | RM_GPU_MAP_DEFER_TLB |
+                           (req->kind != RM_MEMORY_KIND_LOCAL ? RM_GPU_MAP_COHERENT : 0),
                            &storage->gpu);
     if (rc) {
         goto err;
@@ -80,7 +86,8 @@ static int ensure_storage_locked(nv_surface *surface,
         if (req->size > storage->region.size) {
             return -ENOSPC;
         }
-        if (req->modifier != storage->modifier) {
+        if (req->modifier != storage->modifier ||
+            req->kind != storage->region.memory->kind) {
             return -EINVAL;
         }
         if (decode && req->exportable && !surface->exportable) {
@@ -104,9 +111,6 @@ static int ensure_storage_locked(nv_surface *surface,
     }
     *slot = storage;
     if (decode) {
-        if (!surface->modifier_requested) {
-            surface->modifier = req->modifier;
-        }
         surface->exportable = req->exportable;
     }
     *region = &storage->region;
@@ -160,7 +164,8 @@ int surface_ensure_decode(nv_surface *surface,
         return -EINVAL;
     }
     pthread_mutex_lock(&surface->lock);
-    if (surface->modifier_requested && surface->modifier != req->modifier) {
+    if (req->exportable && surface->modifier_requested &&
+        surface->modifier != req->modifier) {
         pthread_mutex_unlock(&surface->lock);
         return -ENOTSUP;
     }
@@ -180,6 +185,10 @@ int surface_ensure_presentation(nv_surface *surface,
         return -EINVAL;
     }
     pthread_mutex_lock(&surface->lock);
+    if (surface->modifier_requested && surface->modifier != req->modifier) {
+        pthread_mutex_unlock(&surface->lock);
+        return -ENOTSUP;
+    }
     int rc = ensure_storage_locked(surface, &surface->presentation, req,
                                    region, gpu_va, false);
     pthread_mutex_unlock(&surface->lock);

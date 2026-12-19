@@ -49,7 +49,7 @@ int rm_semaphore_create(rm_semaphore **out, rm_device *dev,
     semaphore->slots = slots;
     semaphore->refs = 1;
 
-    int rc = rm_memory_alloc(dev, RM_MEMORY_SYSTEM, bytes, 0,
+    int rc = rm_memory_alloc(dev, RM_MEMORY_KIND_SYSTEM, bytes, 0,
                              RM_MEMORY_NONCONTIGUOUS | RM_MEMORY_CACHED,
                              &semaphore->memory);
     if (rc) {

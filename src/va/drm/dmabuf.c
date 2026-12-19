@@ -17,6 +17,39 @@
 _Static_assert(sizeof(struct NvKmsKapiPrivImportMemoryParams) <= 0x20,
                "R470 import params exceed legacy size");
 
+static int export_handle(int drm_fd, uint32_t handle, int *prime_fd_out)
+{
+    int prime_fd = -1;
+    int rc = drmPrimeHandleToFD(drm_fd, handle, DRM_CLOEXEC | DRM_RDWR,
+                                &prime_fd);
+    if (rc) {
+        rc = -errno;
+    }
+    struct drm_gem_close release = { .handle = handle };
+    if (drmIoctl(drm_fd, DRM_IOCTL_GEM_CLOSE, &release) && !rc) {
+        rc = -errno;
+    }
+    if (rc) {
+        if (prime_fd >= 0) {
+            close(prime_fd);
+        }
+        return rc;
+    }
+    *prime_fd_out = prime_fd;
+    return 0;
+}
+
+int nv_drm_export_shared(int drm_fd, void *address, uint64_t size, int *prime_fd_out)
+{
+    struct drm_nvidia_gem_import_userspace_memory_params gem = {
+        .size = size, .address = (uintptr_t)address,
+    };
+    if (drmIoctl(drm_fd, DRM_IOCTL_NVIDIA_GEM_IMPORT_USERSPACE_MEMORY, &gem)) {
+        return -errno;
+    }
+    return export_handle(drm_fd, gem.handle, prime_fd_out);
+}
+
 int nv_drm_export_memory(int drm_fd, int rm_fd, uint64_t size, uint32_t pitch,
                          bool block_linear, uint32_t driver_major,
                          int *prime_fd_out)
@@ -51,22 +84,5 @@ int nv_drm_export_memory(int drm_fd, int rm_fd, uint64_t size, uint32_t pitch,
     if (drmIoctl(drm_fd, DRM_IOCTL_NVIDIA_GEM_IMPORT_NVKMS_MEMORY, &gem)) {
         return -errno;
     }
-    int prime_fd = -1;
-    int rc = drmPrimeHandleToFD(drm_fd, gem.handle, DRM_CLOEXEC | DRM_RDWR,
-                                &prime_fd);
-    if (rc) {
-        rc = -errno;
-    }
-    struct drm_gem_close release = { .handle = gem.handle };
-    if (drmIoctl(drm_fd, DRM_IOCTL_GEM_CLOSE, &release) && !rc) {
-        rc = -errno;
-    }
-    if (rc) {
-        if (prime_fd >= 0) {
-            close(prime_fd);
-        }
-        return rc;
-    }
-    *prime_fd_out = prime_fd;
-    return 0;
+    return export_handle(drm_fd, gem.handle, prime_fd_out);
 }

@@ -246,7 +246,8 @@ Choose the output mode per surface and keep the exported layout stable.
 | Input | Proposed behaviour | What remains unknown |
 |---|---|---|
 | NVIDIA DRM fd | Prefer the matching NVIDIA device and native tiled export | The client can still pass the DMA-BUF to Intel |
-| Intel DRM fd with `LIBVA_DRIVER_NAME=nvidia` | Experiment with using Intel as the presentation hint and selecting NVIDIA separately for decode | Forcing driver selection this way is a workaround. Test which clients pass the Intel fd through |
+| NVIDIA DRM fd with `NVD_GPU` selecting a different card | Use the fd for presentation and the selected card for decoding | Verified between GK104 and GP106 on R470 |
+| Intel DRM fd with `LIBVA_DRIVER_NAME=nvidia` | Use Intel as the presentation hint and select the NVIDIA decoder with `NVD_GPU` (verified on GK104 and GP106) | Forcing driver selection this way is a workaround. Test which clients pass the Intel fd through |
 | No usable fd | Select NVIDIA explicitly or by the normal discovery rules | The eventual importer is unknown |
 | Client-provided storage | Validate the actual allocation for direct decode and reference reads | The fd alone cannot establish layout compatibility |
 
@@ -389,9 +390,75 @@ On the GTX 760, [MSPPP experiments](msppp.md#egl--dma-buf-interoperability)
 found no match between the eight tested layouts and EGL's tiled NV12
 modifiers. The tested `0x1000` output weaves fields at 640-byte linear pitch.
 `0x1010` keeps fields separate. Changing the allocation format alone did
-not change the bytes. Validate geometry, stride, field edges and chroma
-against real decoded pictures before enabling a conversion for that layout.
-Do not assume arbitrary imported pitches or tiled destinations work.
+not change the bytes.
+
+The [VA MPEG-2 implementation](../src/va/nvdec/mpeg2_kepler.c) uses three
+channels. Each channel releases a separate semaphore slot with the same
+picture sequence number. MSPDEC waits for MSVLD and MSPPP waits for
+MSPDEC on the GPU. The CPU waits once for MSPPP in `vaEndPicture`.
+The tested workspace currently limits coded pictures to 640×368 progressive
+MPEG-2. Larger allocations and context limits are independent of this bound.
+
+The surface owns two allocations. The client modifier constrains presentation
+only. The private decode allocation in VRAM has no DRM layout and stores
+two fields per plane in 16×16 byte tiles. References always use that storage.
+The first decode or export allocates pitch-linear presentation storage.
+This prototype runs MSPPP on every picture, even before first export.
+An export after decode therefore needs no additional submission. Writable
+exports are unsupported because updates would bypass the reconstruction.
+
+For GP106, the [Pascal copy engine](../src/va/nvdec/copy_pascal.c)
+provides the same linear presentation when the VA display uses another
+GPU’s DRM fd and RM reports both `PASCAL_DMA_COPY_B` and `COPY0`. Same-GPU
+presentation still exports the native block-linear reconstruction.
+
+For cross-GPU presentation, NVDEC writes a private two-GOB NV12 allocation
+in VRAM. The copy channel acquires the decode semaphore before launching
+one non-pipelined C1B5 transfer to the shared linear allocation. Both
+planes have equal byte pitches and the same block height. UV begins on
+a whole block row, so the transfer spans all padded Y rows and the
+advertised UV rows. The destination uses the same pitch and UV offset.
+The copy engine flushes its writes and releases a second semaphore.
+`vaEndPicture` waits only for that final release. Every new write refreshes
+presentation, including when a client keeps an earlier export open.
+
+| Destination | Presentation allocation | Export path | Separate layers |
+|---|---|---|---|
+| Same GTX 760 | Linear VRAM | RM object fd → NVKMS GEM → PRIME | R8, RG88 |
+| Other NVIDIA GPU | Linear RM system memory | RM object fd → NVKMS GEM → PRIME | R8, RG88 |
+| Intel HD 4600 | Shared system pages | NVIDIA DRM userspace GEM → PRIME → i915 | R8, GR88 |
+
+All three linear paths use one DMA-BUF with modifier zero.
+
+**Between NVIDIA GPUs**, the source GPU writes directly into coherent
+`RM_MEMORY_SYSTEM` pages. Its DRM node exports the allocation through
+NVKMS. The destination EGL device samples the linear planes. On
+470.256.02, both directions failed with `EGL_BAD_ALLOC` on the first R8
+image when using the userspace GEM path. Exporting linear VRAM through
+NVKMS allowed import but returned incorrect luma bytes in both directions.
+These results establish a system-memory path for this pair of cards.
+Peer-to-peer VRAM access remains unverified.
+
+**For Intel**, the NVKMS route for
+RM-allocated system memory failed when i915 requested the scatterlist.
+[RM memory](../src/va/rm/memory.c) now allocates anonymous shared pages
+and registers their virtual address with `rm_object_alloc` using
+`NV01_MEMORY_SYSTEM_OS_DESCRIPTOR`. The [RM transport](../src/va/rm/transport.c)
+handles that class through `rm_abi_ops.alloc`. The Unix
+`NVOS32_FUNCTION_ALLOC_OS_DESCRIPTOR` operation pins the pages and returns
+an RM-generated handle. A direct `NV_ESC_RM_ALLOC` of the virtual address
+returned `NV_ERR_NOT_SUPPORTED` on R470. The coherent GPU mapping lets MSPPP or the Pascal
+copy engine write those pages directly. [NVIDIA DRM](../src/va/drm/dmabuf.c) pins
+the same pages through `DRM_IOCTL_NVIDIA_GEM_IMPORT_USERSPACE_MEMORY`.
+The GEM handle produces the DMA-BUF. No memfd or CPU pixel transfer is
+needed. The mapping stays alive until the RM memory object is released.
+
+Each exported storage object retains its PRIME fd until destruction.
+[Export](../src/va/va/export.c) duplicates it with `F_DUPFD_CLOEXEC`
+for each caller. Re-registering the same pages on every export would
+create different DMA-BUF identities. The client must synchronise before
+reading and finish reading before reusing the surface. Arbitrary imported
+pitches and tiled MSPPP destinations remain unverified.
 See [open questions](msppp.md#open-items) and [small surfaces](nvdec-small-surfaces.md).
 
 ### Decoder-owned auxiliary storage
@@ -558,8 +625,8 @@ The protocol differences are:
   `rm_profile.video` (`wide_addresses`, `extended_setup`, `native_nv12`,
   `scratch_4dc`, `vp9_extension`, `vp9_firmware_parser`, `intra_top`)
   parameterise one implementation per codec.
-- **Kepler split family**: GK104 uses MSVLD and MSPDEC on two channels and
-  needs its own implementation per codec.
+- **Kepler split family**: GK104 uses MSVLD and MSPDEC on two channels for
+  decode and a third MSPPP channel for linear presentation.
 
 Selection is a list of `(codec, matches, ops)` entries, specific before
 generic. A modern entry's `matches` checks the single-engine path; a Kepler
@@ -638,7 +705,7 @@ offset indices. Only codecs needing persistent hardware slots manage them.
 3. Use one synchronous job on Blackwell. Verify an I-frame, then moving
    fixtures in client display order through native EGL. Exercise export
    before decode, after decode and once across repeated writes.
-4. Add Kepler reconstruction and test MSPPP presentation independently.
+4. Verify Kepler reconstruction and MSPPP presentation on NVIDIA and Intel.
 5. Extend to additional codecs and asynchronous submission after validating
    ownership, error handling and reuse.
 
@@ -927,10 +994,35 @@ and modifier. The test repeats each stream with a 1920×1080 context and
 704×448 surfaces. Import the full exported dimensions into EGL and compare
 only the 640×360 visible rectangle. Only the test reads textures back.
 
+Padded runs also request composed NV12 before each `vaBeginPicture`.
+The later separate-layer export must preserve the DMA-BUF inode, pitch
+and UV offset. On R470, linear luma could not bind as `GL_TEXTURE_2D`.
+The linear test samples both planes with GLES external textures and
+compares the visible bytes against the VDPAU output.
+
+On the three-GPU test machine, the GTX 760 is NVIDIA minor 1 on
+`renderD130`, the GTX 1060 is minor 0 on `renderD129`, and Intel is
+`renderD128`. Adjust the identifiers for other systems. `NVD_GPU` selects
+the decoder and the render node selects the EGL importer. `NV_TEST_LINEAR`
+affects only the verifier.
+
+```sh
+NV_TEST_LINEAR=1 tests/check-va-mpeg2.sh build /dev/dri/renderD130
+NV_TEST_LINEAR=1 NVD_GPU=0 tests/check-va-mpeg2.sh build /dev/dri/renderD130
+NV_TEST_LINEAR=1 NVD_GPU=1 tests/check-va-mpeg2.sh build /dev/dri/renderD129
+NV_TEST_LINEAR=1 NVD_GPU=1 tests/check-va-mpeg2.sh build /dev/dri/renderD128
+NV_TEST_LINEAR=1 NVD_GPU=0 tests/check-va-mpeg2.sh build /dev/dri/renderD128
+```
+
 Both configurations matched all 36 frames of each fixture on each GPU.
 
 | GPU | Driver | NVDEC | NV12 modifier |
 |---|---|---|---|
+| GeForce GTX 760 → GTX 760 | 470.256.02 | `95B1` + `95B2` + `90B3` | Linear VRAM |
+| GeForce GTX 760 → GTX 1060 | 470.256.02 | `95B1` + `95B2` + `90B3` | Linear RM system memory |
+| GeForce GTX 1060 → GTX 760 | 470.256.02 | `C2B0` + `C1B5` | Linear RM system memory |
+| GeForce GTX 760 → Intel HD 4600 | 470.256.02 | `95B1` + `95B2` + `90B3` | Linear system memory |
+| GeForce GTX 1060 → Intel HD 4600 | 470.256.02 | `C2B0` + `C1B5` | Linear system memory |
 | GeForce GTX 1060 6GB | 470.256.02 | `C2B0` | `0x03000000004fe011` |
 | GeForce RTX 5070 | 620.85.02 | `CFB0` | `0x0300000000606011` |
 

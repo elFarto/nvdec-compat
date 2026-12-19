@@ -12,9 +12,9 @@
 #include <class/cl003e.h>
 #include <class/cl0040.h>
 #include <class/cl0070.h>
+#include <class/cl0071.h>
 #include <class/cl50a0.h>
 #include <ctrl/ctrl0000/ctrl0000unix.h>
-#include <nv-ioctl-numbers.h>
 
 #include "transport.h"
 
@@ -168,12 +168,43 @@ static void system_params(rm_device *dev, uint64_t size,
     params->alignment = alignment ? alignment : 0x100;
 }
 
+/* R470 cannot expose the scatterlist of an NVKMS allocation to i915.
+ * Register shared pages with RM and NVIDIA DRM independently instead. */
+static int register_shared(rm_memory *memory)
+{
+    rm_device *dev = memory->dev;
+    void *ptr = mmap(NULL, memory->size, PROT_READ | PROT_WRITE,
+                     MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    if (ptr == MAP_FAILED) {
+        return -errno;
+    }
+    NV_OS_DESC_MEMORY_ALLOCATION_PARAMS params = {
+        .type = NVOS32_TYPE_DMA,
+        .flags = NVOS32_ALLOC_FLAGS_MAP_NOT_REQUIRED,
+        .attr = DRF_DEF(OS32, _ATTR, _LOCATION, _PCI) |
+                DRF_DEF(OS32, _ATTR, _PHYSICALITY, _NONCONTIGUOUS) |
+                DRF_DEF(OS32, _ATTR, _COHERENCY, _WRITE_BACK),
+        .attr2 = DRF_DEF(OS32, _ATTR2, _GPU_CACHEABLE, _NO),
+        .descriptorType = NVOS32_DESCRIPTOR_TYPE_VIRTUAL_ADDRESS,
+        .descriptor = ptr,
+        .limit = memory->size - 1,
+    };
+    int rc = rm_object_alloc(dev, NULL, NV01_MEMORY_SYSTEM_OS_DESCRIPTOR,
+                             &params, sizeof params, &memory->object);
+    if (rc) {
+        munmap(ptr, memory->size);
+        return rc;
+    }
+    memory->shared = ptr;
+    return 0;
+}
+
 int rm_memory_alloc(rm_device *dev, enum rm_memory_kind kind,
                     uint64_t size, uint64_t alignment, uint32_t flags,
                     rm_memory **out)
 {
-    if (!dev || !out || !size || (kind != RM_MEMORY_SYSTEM &&
-                                  kind != RM_MEMORY_LOCAL)) {
+    if (!dev || !out || !size || (kind != RM_MEMORY_KIND_SYSTEM &&
+                                  kind != RM_MEMORY_KIND_SHARED && kind != RM_MEMORY_KIND_LOCAL)) {
         return -EINVAL;
     }
     rm_memory *memory = calloc(1, sizeof *memory);
@@ -185,9 +216,19 @@ int rm_memory_alloc(rm_device *dev, enum rm_memory_kind kind,
     memory->size = size;
     memory->refs = 1;
 
+    if (kind == RM_MEMORY_KIND_SHARED) {
+        int rc = register_shared(memory);
+        if (rc) {
+            free(memory);
+            return rc;
+        }
+        *out = memory;
+        return 0;
+    }
+
     NV_MEMORY_ALLOCATION_PARAMS params = {0};
     uint32_t cls;
-    if (kind == RM_MEMORY_SYSTEM) {
+    if (kind == RM_MEMORY_KIND_SYSTEM) {
         system_params(dev, size, alignment, flags, &params);
         cls = NV01_MEMORY_SYSTEM;
     } else {
@@ -226,22 +267,26 @@ void rm_memory_unref(rm_memory *memory)
         return;
     }
     rm_object_free(&memory->object);
+    if (memory->shared) {
+        munmap(memory->shared, memory->size);
+    }
     free(memory);
 }
 
 int rm_memory_export_fd(rm_memory *memory, int *fd_out)
 {
-    if (!memory || !memory->dev || !fd_out || memory->kind != RM_MEMORY_LOCAL) {
+    if (!memory || !memory->dev || !fd_out || memory->kind == RM_MEMORY_KIND_SHARED) {
         return -EINVAL;
     }
     rm_device *dev = memory->dev;
+    if (!dev->backend.abi || !dev->backend.abi->attach_gpu) {
+        return -ENOTSUP;
+    }
     int fd = open("/dev/nvidiactl", O_RDWR | O_CLOEXEC);
     if (fd < 0) {
         return -errno;
     }
-    uint32_t gpu_id = dev->card.gpu_id;
-    int rc = rm_ioctl_fd(fd, NV_ESC_ATTACH_GPUS_TO_FD, &gpu_id,
-                         sizeof gpu_id);
+    int rc = dev->backend.abi->attach_gpu(dev, fd);
     if (!rc) {
         NV0000_CTRL_OS_UNIX_EXPORT_OBJECT_TO_FD_PARAMS params = {
             .fd = fd,
@@ -480,7 +525,7 @@ int rm_error_context_create(rm_device *dev, rm_error_context **out)
     }
     ctx->dev = dev;
     const uint64_t bytes = sizeof(rm_error_context_size);
-    int rc = rm_memory_alloc(dev, RM_MEMORY_SYSTEM, bytes, 0,
+    int rc = rm_memory_alloc(dev, RM_MEMORY_KIND_SYSTEM, bytes, 0,
                              RM_MEMORY_NONCONTIGUOUS | RM_MEMORY_WRITE_BACK,
                              &ctx->memory);
     if (rc) {

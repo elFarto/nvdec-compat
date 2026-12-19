@@ -37,6 +37,7 @@ typedef struct rm_card_info {
 
 typedef struct rm_inventory {
     rm_driver_version driver;
+    const rm_abi_ops *abi;
     rm_card_info cards[NV_MAX_DEVICES];
     size_t count;
 } rm_inventory;

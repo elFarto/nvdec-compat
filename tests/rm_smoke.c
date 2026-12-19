@@ -58,7 +58,7 @@ static int test_memory(rm_device *dev)
     rm_memory *memory = NULL;
     rm_cpu_mapping cpu = {0};
 
-    int rc = rm_memory_alloc(dev, RM_MEMORY_LOCAL, MEMORY_BYTES, 0x1000,
+    int rc = rm_memory_alloc(dev, RM_MEMORY_KIND_LOCAL, MEMORY_BYTES, 0x1000,
                              RM_MEMORY_MAP_REQUIRED, &memory);
     if (rc) {
         fprintf(stderr, "  memory alloc failed: %s\n", rm_error_string(rc));

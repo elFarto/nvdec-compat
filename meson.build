@@ -131,7 +131,7 @@ egl_modifiers = executable('egl-modifiers', 'tests/egl_modifiers.c',
   ],
   build_by_default: false,
 )
-rm_smoke = executable('rm-smoke', 'tests/rm_smoke.c',
+rm_sources = files(
   'src/va/rm/backend.c',
   'src/va/rm/channel.c',
   'src/va/rm/device.c',
@@ -141,6 +141,8 @@ rm_smoke = executable('rm-smoke', 'tests/rm_smoke.c',
   'src/va/rm/surface.c',
   'src/va/rm/transport.c',
   'src/va/drm/layout.c',
+)
+rm_smoke = executable('rm-smoke', 'tests/rm_smoke.c', rm_sources,
   include_directories: [include_directories('src/va', 'src/va/va'), headers, nv_headers],
   c_args: ['-D_GNU_SOURCE'],
   dependencies: [
@@ -153,7 +155,9 @@ alias_target('tools', egl_modifiers, rm_smoke)
 
 va_sources = files(
   'src/va/nvdec/decoder.c',
+  'src/va/nvdec/copy_pascal.c',
   'src/va/nvdec/mpeg2_nvdec.c',
+  'src/va/nvdec/mpeg2_kepler.c',
   'src/va/va/decode/bitstream.c',
   'src/va/va/decode/mpeg2.c',
   'src/va/va/buffer.c',
@@ -193,6 +197,12 @@ va_driver = shared_module('nvidia_drv_video', va_sources,
 alias_target('va', va_driver)
 test('check-rm-profile', profile_check)
 test('rm-abi', abi)
+test('rm-layers', executable('rm-layers', 'tests/rm_layers.c', rm_sources,
+  include_directories: [include_directories('src/va', 'src/va/va'), headers, nv_headers],
+  c_args: ['-D_GNU_SOURCE'],
+  dependencies: [dependency('libdrm'), dependency('threads')],
+  build_by_default: false,
+))
 test('va-profiles', executable('va-profiles',
   'tests/va_profiles.c',
   'src/va/va/pool.c',
