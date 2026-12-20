@@ -40,7 +40,10 @@ int c1b5_prepare_copy(nv_decoder *dec, nv_cmd_writer *writer,
 {
     /* The UV plane starts at a two-GOB block-row boundary. With identical
      * pitch and padding in both allocations one launch covers both planes. */
-    const nv_layout *layout = &bindings->layout;
+    const nv_layout *layout = bindings->dst.layout;
+    if (!layout || !nv_layout_same_geometry(bindings->target.layout, layout)) {
+        return -EINVAL;
+    }
     const nv_plane *y = &layout->planes[0], *uv = &layout->planes[1];
     uint32_t pitch = y->pitch;
     if (!bindings->dst.size || layout->fourcc != DRM_FORMAT_NV12 ||

@@ -52,6 +52,8 @@ static int compare_picture(nv_decoder *dec, const nv_picture *picture,
     const nv_picture_mpeg2 *pic = (const nv_picture_mpeg2 *)picture;
     const nv_bitstream *stream = &picture->stream;
     CHECK(dec->opened && picture->target == surfaces[0]);
+    CHECK(surfaces[0]->decode == surfaces[0]->presentation);
+    CHECK(bindings->target.layout == &surfaces[0]->decode->spec.layout);
     CHECK(bindings->target.va == surfaces[0]->decode->gpu.va);
     CHECK(bindings->output == NV_OUTPUT_DIRECT && !bindings->dst.size);
     CHECK(bindings->refs[MPEG2_FORWARD].va == (picture->refs[MPEG2_FORWARD] ?
@@ -294,9 +296,15 @@ int main(int argc, char **argv)
         storage->prime_fd = -1;
         storage->gpu.va = (i + 1) * 0x100000;
         storage->region = (rm_region){ .memory = &memory, .size = 1024 * 1024 };
-        storage->modifier = DRM_FORMAT_MOD_NVIDIA_BLOCK_LINEAR_2D(0, 0, 0, 0, 1);
+        atomic_init(&storage->refs, 2);
+        storage->spec.exportable = true;
+        storage->spec.image_kind = NV_IMAGE_BLOCK_LINEAR;
+        storage->spec.kind = RM_MEMORY_KIND_LOCAL;
+        CHECK(!nv_layout_select(&dev.profile.layout, 640, 368, DRM_FORMAT_NV12,
+                                NV_SURFACE_USAGE_DECODE, &storage->spec.layout));
+        storage->spec.layout.modifier = DRM_FORMAT_MOD_NVIDIA_BLOCK_LINEAR_2D(0, 0, 0, 0, 1);
         surfaces[i]->decode = storage;
-        surfaces[i]->exportable = true;
+        surfaces[i]->presentation = storage;
         surfaces[i]->writer_id = context;
         surfaces[i]->coded_width = 640;
         surfaces[i]->coded_height = 360;

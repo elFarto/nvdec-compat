@@ -1,4 +1,5 @@
 #include <errno.h>
+#include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -36,7 +37,7 @@
 #include "rm/memory.h"
 #include "rm/profile.h"
 #include "rm/semaphore.h"
-#include "rm/surface.h"
+#include "video/surface.h"
 #include "rm/transport.h"
 
 #define CHECK(cond) do { \
@@ -766,103 +767,133 @@ static int test_surface(void)
     CHECK_RC(nv_layout_select(&dev.profile.layout, desc.width,
                               desc.height, desc.fourcc, desc.usage,
                               &layout));
+    layout.modifier = 0x1234;
     nv_surface_alloc req = {
         .kind = RM_MEMORY_KIND_LOCAL,
-        .size = layout.allocation_size,
+        .layout = layout,
         .alignment = dev.profile.layout.allocation_alignment,
         .memory_flags = RM_MEMORY_IMAGE | RM_MEMORY_WRITE_COMBINE,
-        .modifier = 0x1234,
         .exportable = true,
         .cpu_map = true,
     };
-    const rm_region *region = NULL;
-    uint64_t gpu_va = 0;
-    CHECK_RC(surface_ensure_decode(surface, &req, &region, &gpu_va));
-    CHECK(region && region->memory && region->size == req.size);
-    CHECK(gpu_va != 0);
-    CHECK(surface->decode && surface->decode->gpu.va == gpu_va);
-    CHECK(surface->decode->cpu.ptr != NULL);
-    CHECK(surface->decode->modifier == req.modifier);
-    CHECK(surface->exportable);
+    pthread_mutex_lock(&surface->lock);
+    CHECK_RC(surface_ensure_decode_locked(surface, &req));
+    nv_surface_storage *decode = surface->decode;
+    CHECK(decode && decode->region.memory && decode->region.size == layout.allocation_size);
+    CHECK(decode->gpu.va && decode->cpu.ptr);
+    CHECK(decode->spec.layout.modifier == layout.modifier && decode->spec.exportable);
     CHECK(surface->presentation == NULL);
     CHECK(fake.alloc_count == allocations + 1);
     CHECK((fake.last_local_params.flags &
           NVOS32_ALLOC_FLAGS_MAP_NOT_REQUIRED) == 0);
     CHECK(fake.have_local_params &&
           fake.last_local_params.type == NVOS32_TYPE_IMAGE);
-    memset(surface->decode->cpu.ptr, 0x33, 64);
+    memset(decode->cpu.ptr, 0x33, 64);
 
-    const rm_region *again = NULL;
-    uint64_t again_va = 0;
     uint32_t maps = fake.map_dma_count;
-    CHECK_RC(surface_ensure_decode(surface, &req, &again, &again_va));
-    CHECK(again == region && again_va == gpu_va);
-    CHECK(fake.alloc_count == allocations + 1);
-    CHECK(fake.map_dma_count == maps);
-    nv_surface_alloc bigger = req;
-    bigger.size += 0x1000;
-    CHECK(surface_ensure_decode(surface, &bigger, &again, &again_va) ==
-          -ENOSPC);
-    nv_surface_alloc other_kind = req;
-    other_kind.kind = RM_MEMORY_KIND_SYSTEM;
-    CHECK(surface_ensure_decode(surface, &other_kind, &again, &again_va) == -EINVAL);
-    nv_surface_alloc other_modifier = req;
-    other_modifier.modifier = 0x9999;
-    CHECK(surface_ensure_decode(surface, &other_modifier, &again,
-                                &again_va) == -EINVAL);
+    CHECK_RC(surface_ensure_decode_locked(surface, &req));
+    CHECK(surface->decode == decode && decode->refs == 1);
+    CHECK(fake.alloc_count == allocations + 1 && fake.map_dma_count == maps);
+    nv_surface_alloc other = req;
+    other.layout.allocation_size += 0x1000;
+    CHECK(surface_ensure_decode_locked(surface, &other) == -ENOSPC);
+    other = req;
+    other.kind = RM_MEMORY_KIND_SYSTEM;
+    CHECK(surface_ensure_decode_locked(surface, &other) == -EINVAL);
+    other = req;
+    other.layout.modifier = 0x9999;
+    CHECK(surface_ensure_decode_locked(surface, &other) == -EINVAL);
+    other = req;
+    other.layout.planes[1].offset += 256;
+    CHECK(surface_ensure_decode_locked(surface, &other) == -EINVAL);
+    CHECK(decode->spec.layout.planes[1].offset == layout.planes[1].offset);
 
-    nv_surface_alloc pres_req = req;
-    pres_req.modifier = 0x5678;
-    pres_req.exportable = false;
-    pres_req.cpu_map = false;
-    pres_req.size = 0x2000;
-    const rm_region *pres_region = NULL;
-    uint64_t pres_va = 0;
-    CHECK_RC(surface_ensure_presentation(surface, &pres_req, &pres_region,
-                                         &pres_va));
-    CHECK(pres_region && pres_region->memory &&
-          pres_region->size == pres_req.size);
-    CHECK(pres_va != 0 && pres_va != gpu_va);
-    CHECK(surface->presentation && surface->presentation->gpu.va == pres_va);
-    CHECK(surface->presentation->cpu.ptr == NULL);
-    CHECK(surface->decode && surface->decode->gpu.va == gpu_va);
+    other.cpu_map = false;
+    CHECK_RC(surface_ensure_presentation_locked(surface, &other));
+    CHECK(surface->presentation != decode && surface->decode == decode);
+    CHECK(surface->presentation->gpu.va && surface->presentation->gpu.va != decode->gpu.va);
+    CHECK(!surface->presentation->cpu.ptr);
     CHECK((fake.last_local_params.flags &
           NVOS32_ALLOC_FLAGS_MAP_NOT_REQUIRED) != 0);
-    CHECK(surface->decode->modifier == req.modifier);
+    pthread_mutex_unlock(&surface->lock);
 
     uint32_t unmaps = fake.unmap_dma_count;
     uint32_t invalidates = fake.invalidate_count;
     uint32_t frees = fake.free_count;
     surface_ref(surface);
-    surface_destroy(surface);
+    surface_unref(surface);
     CHECK(fake.unmap_dma_count == unmaps);
-    surface_destroy(surface);
+    surface_unref(surface);
     CHECK(fake.unmap_dma_count == unmaps + 2);
     CHECK(fake.invalidate_count == invalidates + 1);
     CHECK(fake.free_count == frees + 2);
 
     pascal_caps(&caps);
     CHECK_RC(rm_profile_select(&caps, &dev.profile));
-    surface = NULL;
-    desc.usage = NV_SURFACE_USAGE_EXPORT;
+    req.image_kind = NV_IMAGE_BLOCK_LINEAR;
+    req.memory_flags = RM_MEMORY_IMAGE | RM_MEMORY_BLOCK_LINEAR |
+                       RM_MEMORY_PERSISTENT | RM_MEMORY_CONTIGUOUS;
+    req.cpu_map = false;
+    for (int first = 0; first < 2; ++first) {
+        allocations = fake.alloc_count;
+        maps = fake.map_dma_count;
+        frees = fake.free_count;
+        unmaps = fake.unmap_dma_count;
+        CHECK_RC(surface_create(&dev, &desc, &surface));
+        pthread_mutex_lock(&surface->lock);
+        if (first) {
+            CHECK_RC(surface_ensure_presentation_locked(surface, &req));
+        }
+        CHECK_RC(surface_ensure_decode_locked(surface, &req));
+        CHECK_RC(surface_ensure_presentation_locked(surface, &req));
+        CHECK(surface->decode == surface->presentation && surface->decode->refs == 2);
+        CHECK(fake.alloc_count == allocations + 1 && fake.map_dma_count == maps + 1);
+        CHECK(fake.have_local_params &&
+              DRF_VAL(OS32, _ATTR, _FORMAT, fake.last_local_params.attr) ==
+              NVOS32_ATTR_FORMAT_BLOCK_LINEAR);
+        nv_surface_storage *held = surface->decode;
+        surface_storage_ref(held);
+        int fd = held->prime_fd = open("/dev/null", O_RDONLY | O_CLOEXEC);
+        CHECK(fd >= 0);
+        pthread_mutex_unlock(&surface->lock);
+        surface_unref(surface);
+        CHECK(held->refs == 1 && fcntl(fd, F_GETFD) >= 0);
+        CHECK(fake.free_count == frees && fake.unmap_dma_count == unmaps);
+        surface_storage_unref(held);
+        CHECK(fcntl(fd, F_GETFD) == -1 && errno == EBADF);
+        CHECK(fake.free_count == frees + 1 && fake.unmap_dma_count == unmaps + 1);
+    }
+    /* A padded presentation stays published across private layout changes. */
+    desc.width = 704;
+    desc.height = 448;
     CHECK_RC(surface_create(&dev, &desc, &surface));
-    CHECK(surface->decode == NULL);
-    nv_surface_alloc pascal_req = {
-        .kind = RM_MEMORY_KIND_LOCAL,
-        .size = 0x4000,
-        .alignment = dev.profile.layout.allocation_alignment,
-        .memory_flags = RM_MEMORY_IMAGE | RM_MEMORY_BLOCK_LINEAR |
-                        RM_MEMORY_PERSISTENT | RM_MEMORY_CONTIGUOUS,
-        .exportable = true,
-    };
-    CHECK_RC(surface_ensure_decode(surface, &pascal_req, &region, &gpu_va));
-    CHECK((fake.last_local_params.flags &
-          NVOS32_ALLOC_FLAGS_MAP_NOT_REQUIRED) != 0);
-    CHECK(fake.have_local_params &&
-          DRF_VAL(OS32, _ATTR, _FORMAT, fake.last_local_params.attr) ==
-          NVOS32_ATTR_FORMAT_BLOCK_LINEAR);
-    CHECK(surface->exportable);
-    surface_destroy(surface);
+    pthread_mutex_lock(&surface->lock);
+    nv_surface_alloc linear = { .kind = RM_MEMORY_KIND_LOCAL, .exportable = true };
+    nv_layout_caps geometry = dev.profile.layout;
+    geometry.pitch_alignment = 64;
+    geometry.row_alignment = 32;
+    geometry.plane_alignment = 256;
+    CHECK_RC(nv_layout_select(&geometry, desc.width, desc.height, desc.fourcc,
+                              desc.usage, &linear.layout));
+    CHECK_RC(surface_ensure_presentation_locked(surface, &linear));
+    nv_surface_storage *published = surface->presentation;
+    nv_surface_alloc fields = surface_private_nv12(&linear.layout, NV_IMAGE_MSPDEC_FIELDS, 360);
+    CHECK_RC(surface_ensure_decode_locked(surface, &fields));
+    CHECK(surface->decode != published && surface->decode->refs == 1 && published->refs == 1);
+    CHECK(surface->decode->spec.layout.planes[1].offset == 704 * 384);
+    CHECK(surface->decode->spec.layout.planes[1].padded_rows == 192);
+    CHECK(published->spec.layout.planes[1].offset == 704 * 448);
+    surface->writer_id = 42;
+    CHECK_RC(surface_ensure_decode_locked(surface, &fields));
+    CHECK(surface->writer_id == 42);
+    nv_surface_alloc tiled = surface_private_nv12(&linear.layout, NV_IMAGE_BLOCK_LINEAR, 360);
+    CHECK_RC(surface_ensure_decode_locked(surface, &tiled));
+    CHECK(!surface->writer_id && surface->presentation == published);
+    CHECK(surface->decode != published && !surface->decode->spec.exportable);
+    CHECK(nv_layout_same_geometry(&surface->decode->spec.layout, &published->spec.layout));
+    pthread_mutex_unlock(&surface->lock);
+    surface_unref(surface);
+
     desc.fourcc = DRM_FORMAT_P010;
     CHECK(surface_create(&dev, &desc, &surface) == -ENOTSUP);
 

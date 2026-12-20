@@ -15,7 +15,7 @@
 #include "export_desc.h"
 #include "log.h"
 #include "rm/memory.h"
-#include "rm/surface.h"
+#include "video/surface.h"
 #include "surface.h"
 
 static int export_drm_fd(nv_driver *drv)
@@ -37,67 +37,49 @@ static int export_drm_fd(nv_driver *drv)
     return fd;
 }
 
-static VAStatus ensure_presentation_layout(nv_driver *drv, nv_surface *surface,
-                                           nv_layout *layout,
-                                           const rm_region **region)
+static VAStatus ensure_presentation_locked(nv_driver *drv, nv_surface *surface)
 {
-    if (nv_va_native_nv12(drv, surface) || nv_va_linear_nv12(drv, surface)) {
-        int rc = nv_va_ensure_nv12(drv, surface, layout, region);
-        if (rc) {
-            return VA_STATUS_ERROR_ALLOCATION_FAILED;
-        }
+    if (surface->presentation) {
         return VA_STATUS_SUCCESS;
     }
+    if (nv_va_native_nv12(drv, surface) || nv_va_linear_nv12(drv, surface)) {
+        return nv_va_ensure_nv12_locked(drv, surface) ?
+               VA_STATUS_ERROR_ALLOCATION_FAILED : VA_STATUS_SUCCESS;
+    }
 
+    nv_layout layout;
     int rc = nv_layout_select(&drv->rm->profile.layout, surface->width,
                               surface->height, surface->fourcc,
                               surface->usage | NV_SURFACE_USAGE_EXPORT,
-                              layout);
+                              &layout);
     if (rc) {
         return VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT;
     }
-    layout->allocation_size = (layout->allocation_size + 0xffffu) &
+    layout.allocation_size = (layout.allocation_size + 0xffffu) &
                               ~0xffffull;
-    if (layout->allocation_size > UINT32_MAX) {
+    if (layout.allocation_size > UINT32_MAX) {
         return VA_STATUS_ERROR_ALLOCATION_FAILED;
     }
-
-    pthread_mutex_lock(&surface->lock);
-    if (surface->decode && surface->exportable &&
-        surface->decode->modifier == DRM_FORMAT_MOD_LINEAR &&
-        surface->decode->region.size >= layout->allocation_size) {
-        *region = &surface->decode->region;
-        pthread_mutex_unlock(&surface->lock);
-        return VA_STATUS_SUCCESS;
-    }
-    pthread_mutex_unlock(&surface->lock);
 
     nv_surface_alloc req = {
         .kind = RM_MEMORY_KIND_LOCAL,
-        .size = layout->allocation_size,
+        .layout = layout,
         .alignment = drv->rm->profile.layout.allocation_alignment,
         .memory_flags = RM_MEMORY_IMAGE | RM_MEMORY_PERSISTENT |
                         RM_MEMORY_CONTIGUOUS | RM_MEMORY_IGNORE_BANK,
-        .modifier = DRM_FORMAT_MOD_LINEAR,
         .exportable = true,
-        .cpu_map = false,
     };
-    const rm_region *allocated = NULL;
-    uint64_t gpu_va = 0;
-    rc = surface_ensure_presentation(surface, &req, &allocated, &gpu_va);
+    rc = surface_ensure_presentation_locked(surface, &req);
     if (rc) {
-        NV_LOG(NV_LOG_ERROR, "presentation allocation failed: %s",
-               strerror(-rc));
+        NV_LOG(NV_LOG_ERROR, "presentation allocation failed: %s", strerror(-rc));
         return VA_STATUS_ERROR_ALLOCATION_FAILED;
     }
-    (void)gpu_va;
-    *region = allocated;
     return VA_STATUS_SUCCESS;
 }
 
-static int export_storage(nv_driver *drv, nv_surface_storage *storage,
-                          const nv_layout *layout, int drm_fd)
+static int export_storage(nv_driver *drv, nv_surface_storage *storage, int drm_fd)
 {
+    const nv_layout *layout = &storage->spec.layout;
     rm_memory *memory = storage->region.memory;
     if (memory->shared) {
         return nv_drm_export_shared(drm_fd, memory->shared,
@@ -110,7 +92,7 @@ static int export_storage(nv_driver *drv, nv_surface_storage *storage,
     }
     rc = nv_drm_export_memory(drm_fd, rm_fd, layout->allocation_size,
                               layout->planes[0].pitch,
-                              storage->modifier != DRM_FORMAT_MOD_LINEAR,
+                              layout->modifier != DRM_FORMAT_MOD_LINEAR,
                               drv->rm->driver.major, &storage->prime_fd);
     close(rm_fd);
     return rc;
@@ -140,14 +122,6 @@ static VAStatus build_export(nv_driver *drv, nv_surface *surface,
         return VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT;
     }
 
-    nv_layout layout = {0};
-    const rm_region *region = NULL;
-    VAStatus status = ensure_presentation_layout(drv, surface, &layout,
-                                                 &region);
-    if (status != VA_STATUS_SUCCESS) {
-        return status;
-    }
-
     int drm_fd = export_drm_fd(drv);
     if (drm_fd < 0) {
         NV_LOG(NV_LOG_ERROR, "failed to open export render node: %s",
@@ -158,22 +132,21 @@ static VAStatus build_export(nv_driver *drv, nv_surface *surface,
     /* Export each backing object once. Re-registering the same pages
      * would create unrelated dma-bufs with independent reservations. */
     pthread_mutex_lock(&surface->lock);
-    nv_surface_storage *storage = surface->presentation;
-    if (!storage || &storage->region != region) {
-        storage = surface->decode;
-    }
-    int prime_fd = -1;
-    int rc = 0;
     if (surface->decode_failed) {
         pthread_mutex_unlock(&surface->lock);
         return VA_STATUS_ERROR_DECODING_ERROR;
     }
-    if (!storage || &storage->region != region || storage->modifier != layout.modifier) {
+    VAStatus status = ensure_presentation_locked(drv, surface);
+    if (status != VA_STATUS_SUCCESS) {
         pthread_mutex_unlock(&surface->lock);
-        return VA_STATUS_ERROR_INVALID_SURFACE;
+        return status;
     }
+    nv_surface_storage *storage = surface->presentation;
+    nv_layout layout = storage->spec.layout;
+    int prime_fd = -1;
+    int rc = 0;
     if (storage->prime_fd < 0) {
-        rc = export_storage(drv, storage, &layout, drm_fd);
+        rc = export_storage(drv, storage, drm_fd);
     }
     if (!rc) {
         prime_fd = fcntl(storage->prime_fd, F_DUPFD_CLOEXEC, 0);

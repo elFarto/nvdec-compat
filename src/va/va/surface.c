@@ -293,7 +293,7 @@ void nv_va_surface_pool_fini(nv_va_surface_pool *pool)
 
     for (uint32_t i = 0; i < capacity; ++i) {
         if (slots[i].surface) {
-            surface_destroy(slots[i].surface);
+            surface_unref(slots[i].surface);
         }
     }
     free(slots);
@@ -303,7 +303,7 @@ void nv_va_surface_pool_fini(nv_va_surface_pool *pool)
 static void destroy_created(nv_surface **created, uint32_t count)
 {
     for (uint32_t i = 0; i < count; ++i) {
-        surface_destroy(created[i]);
+        surface_unref(created[i]);
     }
     free(created);
 }
@@ -471,7 +471,7 @@ VAStatus nv_va_surface_pool_destroy(nv_va_surface_pool *pool,
     pthread_mutex_unlock(&pool->lock);
 
     for (uint32_t i = 0; i < count; ++i) {
-        surface_destroy(surfaces[i]);
+        surface_unref(surfaces[i]);
     }
     free(surfaces);
     return VA_STATUS_SUCCESS;
@@ -495,30 +495,12 @@ bool nv_va_native_nv12(const nv_driver *drv, const nv_surface *surface)
            drv->rm->profile.decoder && !drv->rm->profile.reconstruction_class;
 }
 
-int nv_va_ensure_private_nv12(nv_surface *target, const nv_layout *layout)
+int nv_va_ensure_nv12_locked(nv_driver *drv, nv_surface *surface)
 {
-    /* Both reconstructions fit the padded NV12 allocation. Kepler stores
-     * split fields in 16x16 tiles. Pascal needs a block-linear allocation
-     * for the copy engine to read the NVDEC surface. Neither is exported. */
-    nv_surface_alloc req = {
-        .kind = RM_MEMORY_KIND_LOCAL,
-        .size = layout->allocation_size,
-        .alignment = 65536,
-        .memory_flags = RM_MEMORY_IMAGE | RM_MEMORY_PERSISTENT |
-                        RM_MEMORY_CONTIGUOUS | RM_MEMORY_IGNORE_BANK,
-        .modifier = DRM_FORMAT_MOD_INVALID,
-    };
-    if (target->dev->profile.kind != RM_PROFILE_KEPLER) {
-        req.memory_flags |= RM_MEMORY_BLOCK_LINEAR;
+    if (surface->presentation) {
+        return 0;
     }
-    const rm_region *region;
-    uint64_t va;
-    return surface_ensure_decode(target, &req, &region, &va);
-}
-
-int nv_va_ensure_nv12(nv_driver *drv, nv_surface *surface,
-                      nv_layout *layout, const rm_region **region)
-{
+    nv_layout layout;
     /* Both paths align each field separately. Keep the advertised geometry
      * independent of the padded rows and the decoder's coded dimensions. */
     bool linear = nv_va_linear_nv12(drv, surface);
@@ -529,25 +511,24 @@ int nv_va_ensure_nv12(nv_driver *drv, nv_surface *surface,
     caps.allocation_alignment = 65536;
     uint32_t rows = (surface->height + 63u) & ~63u;
     int rc = nv_layout_select(&caps, surface->width, rows, surface->fourcc,
-                              NV_SURFACE_USAGE_EXPORT, layout);
+                              NV_SURFACE_USAGE_EXPORT, &layout);
     if (rc) {
         return rc;
     }
-    layout->height = surface->height;
+    layout.height = surface->height;
     const nv_drm_device_info *info = &drv->drm_info;
-    layout->modifier = linear ? DRM_FORMAT_MOD_LINEAR :
+    layout.modifier = linear ? DRM_FORMAT_MOD_LINEAR :
         DRM_FORMAT_MOD_NVIDIA_BLOCK_LINEAR_2D(0, info->sector_layout,
             info->page_kind_generation, info->generic_page_kind, 1);
     nv_surface_alloc req = {
         .kind = RM_MEMORY_KIND_LOCAL,
-        .size = layout->allocation_size,
+        .layout = layout,
+        .image_kind = linear ? NV_IMAGE_LINEAR : NV_IMAGE_BLOCK_LINEAR,
         .alignment = caps.allocation_alignment,
         .memory_flags = RM_MEMORY_IMAGE | RM_MEMORY_PERSISTENT |
                         RM_MEMORY_CONTIGUOUS | RM_MEMORY_IGNORE_BANK,
-        .modifier = layout->modifier,
         .exportable = true,
     };
-    uint64_t va;
     if (linear) {
         /* R470 NVIDIA EGL imports RM system memory through NVKMS. i915
          * needs the scatterlist provided by a userspace GEM object. */
@@ -558,10 +539,10 @@ int nv_va_ensure_nv12(nv_driver *drv, nv_surface *surface,
             req.kind = RM_MEMORY_KIND_SHARED;
             req.memory_flags = 0;
         }
-        return surface_ensure_presentation(surface, &req, region, &va);
+    } else {
+        req.memory_flags |= RM_MEMORY_BLOCK_LINEAR;
     }
-    req.memory_flags |= RM_MEMORY_BLOCK_LINEAR;
-    return surface_ensure_decode(surface, &req, region, &va);
+    return surface_ensure_presentation_locked(surface, &req);
 }
 
 /* Synchronous submission holds the surface lock until the GPU release. */

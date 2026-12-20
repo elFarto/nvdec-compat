@@ -138,7 +138,6 @@ rm_sources = files(
   'src/va/rm/memory.c',
   'src/va/rm/profile.c',
   'src/va/rm/semaphore.c',
-  'src/va/rm/surface.c',
   'src/va/rm/transport.c',
   'src/va/drm/layout.c',
 )
@@ -155,6 +154,7 @@ alias_target('tools', egl_modifiers, rm_smoke)
 
 va_sources = files(
   'src/va/video/decoder.c',
+  'src/va/video/surface.c',
   'src/va/nvdec/nvdec.c',
   'src/va/nvdec/mspdec.c',
   'src/va/nvdec/copy_c1b5.c',
@@ -184,7 +184,6 @@ va_sources = files(
   'src/va/rm/memory.c',
   'src/va/rm/profile.c',
   'src/va/rm/semaphore.c',
-  'src/va/rm/surface.c',
   'src/va/rm/transport.c',
 )
 va_driver = shared_module('nvidia_drv_video', va_sources,
@@ -200,7 +199,7 @@ va_driver = shared_module('nvidia_drv_video', va_sources,
 alias_target('va', va_driver)
 test('check-rm-profile', profile_check)
 test('rm-abi', abi)
-test('rm-layers', executable('rm-layers', 'tests/rm_layers.c', rm_sources,
+test('rm-layers', executable('rm-layers', 'tests/rm_layers.c', rm_sources, 'src/va/video/surface.c',
   include_directories: [include_directories('src/va', 'src/va/va'), headers, nv_headers],
   c_args: ['-D_GNU_SOURCE'],
   dependencies: [dependency('libdrm'), dependency('threads')],
@@ -225,7 +224,7 @@ test('va-gpu-select', executable('va-gpu-select',
 test('va-surfaces', executable('va-surfaces',
   'tests/va_surfaces.c',
   'src/va/va/surface.c',
-  'src/va/rm/surface.c',
+  'src/va/video/surface.c',
   'src/va/rm/memory.c',
   'src/va/rm/transport.c',
   'src/va/drm/layout.c',

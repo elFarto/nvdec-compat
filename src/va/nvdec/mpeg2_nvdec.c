@@ -52,7 +52,7 @@ static int mpeg2_nvdec_decode(nv_decoder *dec, const nv_picture *picture,
                               const nv_bindings *bindings)
 {
     const nv_picture_mpeg2 *pic = (const nv_picture_mpeg2 *)picture;
-    const nv_layout *layout = &bindings->layout;
+    const nv_layout *layout = bindings->target.layout;
     const nv_bitstream *stream = &pic->base.stream;
     /* All three input addresses are expressed in 256-byte units. */
     const size_t table = 0x200;

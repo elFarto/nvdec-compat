@@ -9,13 +9,20 @@ Fix the presentation allocation on first successful export or import.**
 A context knows the codec and engines. Only the surface knows what an
 external client may still be holding.
 
-## Where the current implementation breaks down
+## Implementation status
+
+The decoder interface and [surface ownership](../src/va/video/surface.c)
+are in place. Each binding now borrows its own storage layout. Direct
+presentation aliases the reconstruction, and conversion paths keep two
+allocations. A common layout planner and deferred conversion remain proposals.
+
+## Findings at the reviewed revision
 
 | Code | Finding and consequence |
 |---|---|
 | [VA configuration](../src/va/va/config.c) and [context creation](../src/va/va/context.c) | Profile enumeration intersects hardware caps with a format database. A context can be created without a VA adapter or submit function. The original 640×368 fixture bound was removed during the refactor. Backend probes only check compatibility. |
 | [VA surface creation](../src/va/va/surface.c) | Only the first modifier survives. The same file knows C1B5, private tile allocation flags, DRM page kinds and export memory selection. A list containing an unsupported first choice and a workable second one can fail. |
-| [RM surfaces](../src/va/rm/surface.c) | Creation computes and discards a layout. Reuse checks capacity, memory kind, modifier and some flags. Two images with those same properties can have different pitches, UV offsets or field arrangements. Both private layouts use the invalid DRM modifier. |
+| Former RM surfaces | Creation computes and discards a layout. Reuse checks capacity, memory kind, modifier and some flags. Two images with those same properties can have different pitches, UV offsets or field arrangements. Both private layouts use the invalid DRM modifier. |
 | [VA export](../src/va/va/export.c) | Export computes the layout again and finds the storage by region pointer. The generic fallback can export linear NV12 on same-GPU Pascal when explicitly requested, yet neither MPEG-2 submission predicate accepts that case. The fallback can allocate a destination without a producer for its pixels. |
 | [MPEG-2 adapter](../src/va/va/decode/mpeg2.c) | Everything from `lock_picture` onwards is submission work. It selects engines twice, allocates before locking the picture, validates references and updates the writer. Copying this into each adapter would duplicate the surface state machine. |
 | [NVDEC](../src/va/nvdec/mpeg2_nvdec.c), [Kepler](../src/va/nvdec/mpeg2_mspdec.c) and [copy](../src/va/nvdec/copy_c1b5.c) | One layout argument doubles as source and destination geometry. NVDEC uses the linear destination's numbers for a tiled source on Pascal. Kepler derives its field stride from the output pitch. These work because the allocations are deliberately paired. Imported pitches would invalidate that assumption. |

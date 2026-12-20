@@ -91,7 +91,12 @@ static int mpeg2_mspdec_decode(nv_decoder *dec, const nv_picture *picture,
                                const nv_bindings *bindings)
 {
     const nv_picture_mpeg2 *pic = (const nv_picture_mpeg2 *)picture;
-    const nv_layout *layout = &bindings->layout;
+    const nv_layout *layout = bindings->target.layout;
+    const nv_layout *dst = bindings->dst.layout;
+    if (!dst || layout->planes[0].pitch != dst->planes[0].pitch ||
+        dst->planes[1].pitch != dst->planes[0].pitch) {
+        return -EINVAL;
+    }
     const nv_bitstream *stream = &pic->base.stream;
     nv_image_view fwd = bindings->refs[MPEG2_FORWARD];
     nv_image_view bwd = bindings->refs[MPEG2_BACKWARD];
@@ -101,7 +106,7 @@ static int mpeg2_mspdec_decode(nv_decoder *dec, const nv_picture *picture,
     uint64_t output = bindings->dst.va;
     uint64_t addresses = dest | forward | backward | output;
     if ((addresses >> 40) || (addresses & 255) ||
-        (output + layout->allocation_size - 1) >> 40) {
+        (output + dst->allocation_size - 1) >> 40) {
         return -EOVERFLOW;
     }
     if (!stream->count || stream->size > MSPDEC_STREAM_BYTES ||
@@ -128,8 +133,8 @@ static int mpeg2_mspdec_decode(nv_decoder *dec, const nv_picture *picture,
     nvdec_mpeg2_pic_s header = pic->setup;
     uint32_t stride = layout->planes[0].pitch / 16;
     /* One field tile covers 16 bytes by 16 lines, in 256-byte address units. */
-    uint32_t y_field = stride * ((height + 1) / 2);
-    uint32_t uv_field = stride * ((height + 3) / 4);
+    uint32_t y_field = layout->planes[1].offset / (2 * 256);
+    uint32_t uv_field = (layout->image_size - layout->planes[1].offset) / (2 * 256);
     header.FrameHeight = height * 16;
     header.tileFormat = 0;
     enum { start = offsetof(nvdec_mpeg2_pic_s, FrameWidth) };
@@ -181,7 +186,7 @@ static int mpeg2_mspdec_decode(nv_decoder *dec, const nv_picture *picture,
     /* MSPPP weaves the fields directly into the exported planes. Its
      * width must cover the padded pitch, even when MSPDEC decodes fewer
      * macroblocks. See docs/msppp.md. */
-    uint32_t y = output >> 8, uv = (output + layout->planes[1].offset) >> 8;
+    uint32_t y = output >> 8, uv = (output + dst->planes[1].offset) >> 8;
     uint32_t in = dest >> 8;
     const mspdec_method present[] = {
         { NVC9B0_SET_APPLICATION_ID, MSPPP_APPLICATION },

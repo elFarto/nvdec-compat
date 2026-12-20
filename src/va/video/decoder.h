@@ -19,15 +19,14 @@ typedef struct nv_decode_requirements {
     enum nv_output_op output;
 } nv_decode_requirements;
 
-/* A zero size denotes an unbound slot. */
+/* Layout is borrowed while the picture is locked. A zero size denotes an unbound slot. */
 typedef struct nv_image_view {
     uint64_t va;
     uint64_t size;
+    const nv_layout *layout;
 } nv_image_view;
 
-/* Both eager conversion paths currently require matching plane geometry. */
 typedef struct nv_bindings {
-    nv_layout layout;
     enum nv_output_op output;
     nv_image_view target;
     nv_image_view refs[NV_MAX_REFERENCES];

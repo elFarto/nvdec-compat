@@ -52,10 +52,18 @@ static VAStatus prepare_target(nv_va_context *ctx, const nv_picture *pic,
         return VA_STATUS_ERROR_UNIMPLEMENTED;
     }
     bindings->output = req.output;
-    const rm_region *region;
-    int rc = nv_va_ensure_nv12(ctx->drv, target, &bindings->layout, &region);
+    int rc = nv_va_ensure_nv12_locked(ctx->drv, target);
     if (!rc && linear) {
-        rc = nv_va_ensure_private_nv12(target, &bindings->layout);
+        enum nv_image_kind kind = req.output == NV_OUTPUT_MSPPP ?
+                                  NV_IMAGE_MSPDEC_FIELDS : NV_IMAGE_BLOCK_LINEAR;
+        nv_surface_alloc reconstruction = surface_private_nv12(
+            &target->presentation->spec.layout, kind, pic->coded.height);
+        rc = surface_ensure_decode_locked(target, &reconstruction);
+    } else if (!rc) {
+        if (target->presentation->spec.image_kind != NV_IMAGE_BLOCK_LINEAR) {
+            return VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT;
+        }
+        rc = surface_ensure_decode_locked(target, &target->presentation->spec);
     }
     if (rc) {
         NV_LOG(NV_LOG_ERROR, "allocate surfaces: %s (%d)", rm_error_string(rc), rc);
@@ -66,7 +74,11 @@ static VAStatus prepare_target(nv_va_context *ctx, const nv_picture *pic,
 
 static nv_image_view image_view(const nv_surface_storage *storage)
 {
-    return (nv_image_view){ .va = storage->gpu.va, .size = storage->region.size };
+    return (nv_image_view){
+        .va = storage->gpu.va,
+        .size = storage->region.size,
+        .layout = &storage->spec.layout,
+    };
 }
 
 VAStatus nv_va_submit_picture(nv_va_context *ctx, const nv_picture *pic)
@@ -80,20 +92,21 @@ VAStatus nv_va_submit_picture(nv_va_context *ctx, const nv_picture *pic)
     if (dec->failed) {
         return VA_STATUS_ERROR_DECODING_ERROR;
     }
+    nv_surface *locked[NV_MAX_REFERENCES + 1];
+    unsigned count = lock_picture(pic, locked);
     nv_bindings bindings = {0};
     VAStatus status = prepare_target(ctx, pic, &bindings);
     if (status != VA_STATUS_SUCCESS) {
-        return status;
+        goto done;
     }
 
     int rc = nv_decoder_start(dec);
     if (rc) {
         NV_LOG(NV_LOG_ERROR, "open %s: %s (%d)", dec->ops->name, rm_error_string(rc), rc);
-        return VA_STATUS_ERROR_OPERATION_FAILED;
+        status = VA_STATUS_ERROR_OPERATION_FAILED;
+        goto done;
     }
 
-    nv_surface *locked[NV_MAX_REFERENCES + 1];
-    unsigned count = lock_picture(pic, locked);
     bindings.target = image_view(target->decode);
     if (bindings.output != NV_OUTPUT_DIRECT) {
         bindings.dst = image_view(target->presentation);
@@ -105,8 +118,9 @@ VAStatus nv_va_submit_picture(nv_va_context *ctx, const nv_picture *pic)
         }
         if (ref == target || !ref->decode || ref->decode_failed || ref->writer_id != ctx->id ||
             ref->coded_width != pic->coded.width || ref->coded_height != pic->coded.height ||
-            ref->width != target->width || ref->height != target->height ||
-            ref->fourcc != target->fourcc) {
+            ref->decode->spec.image_kind != target->decode->spec.image_kind ||
+            !nv_layout_same_geometry(&ref->decode->spec.layout, bindings.target.layout) ||
+            ref->decode->spec.layout.modifier != bindings.target.layout->modifier) {
             status = VA_STATUS_ERROR_INVALID_SURFACE;
             goto done;
         }

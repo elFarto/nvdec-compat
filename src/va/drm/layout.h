@@ -60,6 +60,7 @@ typedef struct nv_layout_caps {
 const nv_format *nv_format_find(uint32_t fourcc);
 const nv_format *nv_format_table(size_t *count);
 
+bool nv_layout_same_geometry(const nv_layout *a, const nv_layout *b);
 bool nv_layout_supports_fourcc(const nv_layout_caps *layout, uint32_t fourcc);
 int nv_layout_select(const nv_layout_caps *caps,
                      uint32_t width, uint32_t height, uint32_t fourcc,

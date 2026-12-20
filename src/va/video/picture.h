@@ -5,7 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "rm/surface.h"
+#include "video/surface.h"
 
 typedef struct nv_bitstream {
     uint8_t *data;

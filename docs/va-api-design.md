@@ -52,7 +52,7 @@ src/
 │       ├── h264.c  hevc.c  av1.c  vp9.c
 │       └── mpeg2.c  mpeg4.c  vc1.c  vp8.c
 ├── video/                   shared decoder lifecycle and picture types
-│   └── decoder.{c,h}  picture.h  mpeg2.h
+│   └── decoder.{c,h}  surface.{c,h}  picture.h  mpeg2.h
 ├── nvdec/                   engine-specific setup and submission
 │   ├── nvdec.{c,h}  mspdec.{c,h}  copy_c1b5.{c,h}
 │   ├── mpeg2_nvdec.{c,h}     single-engine NVDEC
@@ -312,7 +312,17 @@ constraints. The context's render target list is a hint. A different context
 can reuse a surface as a fresh target. Defer allocation until import, export
 or decode establishes the first storage requirement.
 
-Extend [the current storage types](../src/va/rm/surface.h) along these lines.
+[Video surfaces](../src/va/video/surface.h) currently support one object per
+allocation. Each storage owns its immutable allocation specification, including
+the layout, memory properties and image kind. Native NVDEC shares the same
+storage for decode and presentation. MSPDEC fields and cross-GPU NVDEC output
+have private reconstruction storage and a separate linear presentation.
+[Submission](../src/va/va/submit.c) borrows each layout under the surface lock.
+[Export](../src/va/va/export.c) uses the presentation layout and duplicates its
+cached PRIME fd. The final storage reference releases that fd, the mappings
+and the RM memory reference.
+
+The following sketch extends this to multiple objects and deferred presentation.
 
 ```c
 struct nv_surface_storage {
