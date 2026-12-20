@@ -53,9 +53,10 @@ src/
 │       └── mpeg2.c  mpeg4.c  vc1.c  vp8.c
 ├── video/                   shared decoder lifecycle and picture types
 │   ├── decoder.{c,h}  surface.{c,h}  picture.h  mpeg2.h
+│   ├── submit.{c,h}         validate plans and bind images
 │   └── presentation.{c,h}   display policy and DMA-BUF export
 ├── nvdec/                   engine-specific setup and submission
-│   ├── nvdec.{c,h}  mspdec.{c,h}  copy_c1b5.{c,h}
+│   ├── nvdec.{c,h}  mspdec.{c,h}  copy_c1b5.{c,h}  layout.{c,h}
 │   ├── mpeg2_nvdec.{c,h}     single-engine NVDEC
 │   ├── mpeg2_mspdec.{c,h}  split MSVLD/MSPDEC
 │   └── <codec>_<identifier>.{c,h}
@@ -576,12 +577,28 @@ hardware-independent VA adapter `va/decode/mpeg2.c`.
 
 The synchronous implementation uses [nv_decoder_ops](../src/va/video/decoder.h).
 [Profile resolution](../src/va/va/config.c) pairs each implemented adapter
-with a backend and retains the hardware capabilities unchanged. [Submission](../src/va/va/submit.c)
-locks pinned surfaces and passes ordered GPU address and size bindings to
-the backend. The standalone presentation callback below is future work.
+with a backend and retains the hardware capabilities unchanged. [VA
+submission](../src/va/va/submit.c) locks the pinned surfaces, checks the
+writer and coded extent, and calls [video submission](../src/va/video/submit.c).
+It passes the existing presentation spec or a proposed default to the
+backend's allocation-free `plan` callback. The result contains the exact
+reconstruction allocation spec and one output operation.
 
-There are two related types: a static `nv_decoder_ops` implementation table
-and a dynamic `nv_decoder` created per context.
+| Backend | Destination | Reconstruction and output |
+|---|---|---|
+| NVDEC | Two-GOB block-linear local NV12 | Reuse that allocation directly |
+| NVDEC with C1B5 | Linear NV12 in RM system memory or shared pages | Private block-linear NV12 with matching plane geometry, followed by a detiling copy |
+| MSPDEC with MSPPP | Linear NV12 | Private 16×16 split fields sized by coded height, followed by a weave into the destination |
+
+The backend checks prediction layouts via `reference_compatible` before
+any allocation or channel startup. Video submission then acquires storage
+and binds the reconstruction and ordered reference slots. Only conversion
+plans bind a separate destination. All bindings borrow their layouts until
+the synchronous submission completes.
+
+The following longer-term sketch includes a standalone presentation
+callback and a reusable job. The current implementation always plans with
+a destination, including when decode precedes the first export.
 
 ```c
 typedef struct nv_decoder_config {
@@ -602,6 +619,9 @@ typedef struct nv_decoder_ops {
     /* Select this implementation from the card profile. */
     bool (*matches)(const nv_decoder_config *cfg);
 
+    int (*plan)(const nv_decoder *dec, const nv_picture *pic,
+                const nv_surface_alloc *presentation, nv_decode_plan *out);
+    bool (*reference_compatible)(const nv_surface_alloc *target, const nv_surface_alloc *ref);
     int (*create)(nv_decoder *dec);
     void (*destroy)(nv_decoder *dec);
     int (*decode)(nv_decoder *dec, nv_job *job, const nv_picture *pic);

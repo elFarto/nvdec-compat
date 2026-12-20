@@ -4,7 +4,6 @@
 #include <fcntl.h>
 #include <unistd.h>
 
-#include <classes/dma-copy/clc1b5.h>
 #include <drm_fourcc.h>
 
 #include "drm/dmabuf.h"
@@ -16,32 +15,30 @@ void nv_presentation_init(nv_presentation_policy *policy, const rm_device *dev,
     *policy = (nv_presentation_policy){
         .mode = mode,
         .layout = profile->layout,
-        .nv12_path = NV_PRESENT_EXPORT,
+        .nv12_path = NV_PRESENT_GENERIC,
         .nv12_modifier = DRM_FORMAT_MOD_LINEAR,
     };
-    if (profile->kind == RM_PROFILE_KEPLER ||
-        (mode != NV_PRESENTATION_SAME_GPU && profile->copy_class == PASCAL_DMA_COPY_B)) {
-        policy->nv12_path = NV_PRESENT_DETACHED;
-    } else if (mode == NV_PRESENTATION_SAME_GPU && consumer &&
-               consumer->gpu_id == dev->card.gpu_id && profile->decoder &&
+    if (profile->kind == RM_PROFILE_KEPLER || mode != NV_PRESENTATION_SAME_GPU) {
+        policy->nv12_path = NV_PRESENT_LINEAR_NV12;
+    } else if (consumer && consumer->gpu_id == dev->card.gpu_id && profile->decoder &&
                !profile->reconstruction_class) {
-        policy->nv12_path = NV_PRESENT_DIRECT;
+        policy->nv12_path = NV_PRESENT_TILED_NV12;
         policy->nv12_modifier = DRM_FORMAT_MOD_NVIDIA_BLOCK_LINEAR_2D(
             0, consumer->sector_layout, consumer->page_kind_generation,
             consumer->generic_page_kind, 1);
     }
 }
 
-static enum nv_presentation_use presentation_path(const nv_presentation_policy *policy,
-                                                  const nv_surface *surface)
+static enum nv_presentation_layout presentation_path(const nv_presentation_policy *policy,
+                                                      const nv_surface *surface)
 {
     if (surface->fourcc != DRM_FORMAT_NV12) {
-        return NV_PRESENT_EXPORT;
+        return NV_PRESENT_GENERIC;
     }
     /* A linear export alone does not establish a working copy path. */
-    if (policy->nv12_path == NV_PRESENT_DIRECT && surface->modifier_requested &&
+    if (policy->nv12_path == NV_PRESENT_TILED_NV12 && surface->modifier_requested &&
         surface->modifier == DRM_FORMAT_MOD_LINEAR) {
-        return NV_PRESENT_EXPORT;
+        return NV_PRESENT_GENERIC;
     }
     return policy->nv12_path;
 }
@@ -49,15 +46,15 @@ static enum nv_presentation_use presentation_path(const nv_presentation_policy *
 int nv_presentation_default(const nv_presentation_policy *policy, const nv_surface *surface,
                             nv_surface_alloc *out)
 {
-    enum nv_presentation_use path = presentation_path(policy, surface);
-    uint64_t modifier = path == NV_PRESENT_DIRECT ? policy->nv12_modifier : DRM_FORMAT_MOD_LINEAR;
+    enum nv_presentation_layout path = presentation_path(policy, surface);
+    uint64_t modifier = path == NV_PRESENT_TILED_NV12 ? policy->nv12_modifier : DRM_FORMAT_MOD_LINEAR;
     if (surface->modifier_requested && surface->modifier != modifier) {
         return -ENOTSUP;
     }
 
     nv_layout_caps caps = policy->layout;
     uint32_t rows = surface->height;
-    if (path != NV_PRESENT_EXPORT) {
+    if (path != NV_PRESENT_GENERIC) {
         /* Pad both fields independently, preserving the advertised extent. */
         caps.pitch_alignment = 64;
         caps.row_alignment = 32;
@@ -84,10 +81,10 @@ int nv_presentation_default(const nv_presentation_policy *policy, const nv_surfa
         return -EOVERFLOW;
     }
     req.layout.allocation_size = (req.layout.allocation_size + 0xffffu) & ~0xffffull;
-    if (path == NV_PRESENT_DIRECT) {
+    if (path == NV_PRESENT_TILED_NV12) {
         req.image_kind = NV_IMAGE_BLOCK_LINEAR;
         req.memory_flags |= RM_MEMORY_BLOCK_LINEAR;
-    } else if (path == NV_PRESENT_DETACHED) {
+    } else if (path == NV_PRESENT_LINEAR_NV12) {
         /* R470 NVIDIA EGL imports RM system memory through NVKMS. i915
          * needs the scatterlist provided by a userspace GEM object. */
         if (policy->mode == NV_PRESENTATION_OTHER_NVIDIA) {
@@ -103,12 +100,11 @@ int nv_presentation_default(const nv_presentation_policy *policy, const nv_surfa
 }
 
 int nv_presentation_ensure_locked(const nv_presentation_policy *policy,
-                                  nv_surface *surface, enum nv_presentation_use use)
+                                  nv_surface *surface, bool write)
 {
-    enum nv_presentation_use path = presentation_path(policy, surface);
+    enum nv_presentation_layout path = presentation_path(policy, surface);
     /* Detached presentation has no write-back to the reconstruction. */
-    if ((use == NV_PRESENT_EXPORT_WRITE && path == NV_PRESENT_DETACHED) ||
-        ((use == NV_PRESENT_DIRECT || use == NV_PRESENT_DETACHED) && use != path)) {
+    if (write && path == NV_PRESENT_LINEAR_NV12) {
         return -ENOTSUP;
     }
     if (surface->presentation) {
@@ -125,7 +121,7 @@ uint32_t nv_presentation_nv12_chroma(const nv_presentation_policy *policy,
     /* NVIDIA EGL needs RG88 for tiled NV12 and R470 linear output.
      * Mesa imports the same linear chroma plane as GR88. */
     if (fourcc_mod_is_vendor(layout->modifier, NVIDIA) ||
-        (policy->nv12_path == NV_PRESENT_DETACHED && policy->mode != NV_PRESENTATION_FOREIGN)) {
+        (policy->nv12_path == NV_PRESENT_LINEAR_NV12 && policy->mode != NV_PRESENTATION_FOREIGN)) {
         return DRM_FORMAT_RG88;
     }
     return DRM_FORMAT_GR88;

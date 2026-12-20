@@ -6,8 +6,6 @@
 #include <drm_fourcc.h>
 #include <va/va_drmcommon.h>
 
-#include <classes/dma-copy/clc1b5.h>
-
 #include "video/presentation.h"
 #include "surface.h"
 
@@ -264,7 +262,6 @@ static void test_nv12_presentation(rm_device *dev)
     nv_drm_device_info info = { .gpu_id = 1, .generic_page_kind = 6, .sector_layout = 1 };
     dev->card.gpu_id = info.gpu_id;
     dev->profile.decoder = 0xc2b0;
-    dev->profile.copy_class = PASCAL_DMA_COPY_B;
     nv_surface surface = { .dev = dev, .fourcc = DRM_FORMAT_NV12, .width = 284, .height = 160 };
     pthread_mutex_init(&surface.lock, NULL);
     pthread_mutex_lock(&surface.lock);
@@ -296,30 +293,29 @@ static void test_nv12_presentation(rm_device *dev)
         CHECK(nv_presentation_nv12_chroma(&policy, &spec.layout) ==
               (mode == NV_PRESENTATION_FOREIGN ? DRM_FORMAT_GR88 : DRM_FORMAT_RG88));
         if (cases[i].direct) {
-            CHECK(policy.nv12_path == NV_PRESENT_DIRECT);
+            CHECK(policy.nv12_path == NV_PRESENT_TILED_NV12);
             CHECK(spec.image_kind == NV_IMAGE_BLOCK_LINEAR);
             CHECK(spec.memory_flags & RM_MEMORY_BLOCK_LINEAR);
             CHECK(spec.layout.modifier == DRM_FORMAT_MOD_NVIDIA_BLOCK_LINEAR_2D(0, 1, 0, 6, 1));
         } else {
-            CHECK(policy.nv12_path == NV_PRESENT_DETACHED);
+            CHECK(policy.nv12_path == NV_PRESENT_LINEAR_NV12);
             CHECK(spec.image_kind == NV_IMAGE_LINEAR);
             CHECK(spec.layout.modifier == DRM_FORMAT_MOD_LINEAR);
-            CHECK(nv_presentation_ensure_locked(&policy, &surface, NV_PRESENT_EXPORT_WRITE) == -ENOTSUP);
+            CHECK(nv_presentation_ensure_locked(&policy, &surface, true) == -ENOTSUP);
         }
     }
 
     dev->profile.copy_class = 0;
     nv_presentation_init(&policy, dev, NV_PRESENTATION_FOREIGN, NULL);
-    CHECK(nv_presentation_ensure_locked(&policy, &surface, NV_PRESENT_DETACHED) == -ENOTSUP);
+    CHECK(policy.nv12_path == NV_PRESENT_LINEAR_NV12);
     nv_presentation_init(&policy, dev, NV_PRESENTATION_SAME_GPU, &info);
-    CHECK(policy.nv12_path == NV_PRESENT_EXPORT);
+    CHECK(policy.nv12_path == NV_PRESENT_GENERIC);
     info.gpu_id = 1;
     nv_presentation_init(&policy, dev, NV_PRESENTATION_SAME_GPU, &info);
     surface.modifier_requested = true;
     surface.modifier = DRM_FORMAT_MOD_LINEAR;
     CHECK(nv_presentation_default(&policy, &surface, &spec) == 0);
     CHECK(spec.image_kind == NV_IMAGE_LINEAR);
-    CHECK(nv_presentation_ensure_locked(&policy, &surface, NV_PRESENT_DIRECT) == -ENOTSUP);
     surface.modifier = 0x1234;
     CHECK(nv_presentation_default(&policy, &surface, &spec) == -ENOTSUP);
     surface.modifier_requested = false;

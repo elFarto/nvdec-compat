@@ -1,8 +1,42 @@
 #include "nvdec.h"
 #include "copy_c1b5.h"
+#include "layout.h"
+
+#include <drm_fourcc.h>
+#include <errno.h>
 
 #include <class/cl2080.h>
 #include <classes/video/clc9b0.h>
+
+int nvdec_plan_nv12(const nv_decoder *dec, const nv_picture *pic,
+                    const nv_surface_alloc *dst, nv_decode_plan *out)
+{
+    const nv_layout *layout = &dst->layout;
+    if (!nv_decode_nv12_layout(pic, dst) || (layout->planes[0].padded_rows & 31) ||
+        (layout->planes[1].padded_rows & 31)) {
+        return -ENOTSUP;
+    }
+    if (dst->image_kind == NV_IMAGE_BLOCK_LINEAR) {
+        /* The DRM device supplies sector and page kind. The picture setup
+         * requires uncompressed two-GOB blocks for both planes. */
+        const uint64_t fixed = DRM_FORMAT_MOD_NVIDIA_BLOCK_LINEAR_2D(0, 0, 0, 0, 1);
+        const uint64_t variable = DRM_FORMAT_MOD_NVIDIA_BLOCK_LINEAR_2D(0, 7, 3, 255, 1) ^ fixed;
+        if (dst->kind != RM_MEMORY_KIND_LOCAL || !(dst->memory_flags & RM_MEMORY_BLOCK_LINEAR) ||
+            (layout->modifier & ~variable) != fixed) {
+            return -ENOTSUP;
+        }
+        *out = (nv_decode_plan){ .reconstruction = *dst, .output = NV_OUTPUT_DIRECT };
+        return 0;
+    }
+    if (!c1b5_supports_nv12(&dec->dev->profile, dst)) {
+        return -ENOTSUP;
+    }
+    *out = (nv_decode_plan){
+        .reconstruction = nv_decode_private_image(layout, NV_IMAGE_BLOCK_LINEAR),
+        .output = NV_OUTPUT_COPY,
+    };
+    return 0;
+}
 
 int nvdec_method(nv_cmd_writer *writer, uint32_t method, uint32_t value)
 {

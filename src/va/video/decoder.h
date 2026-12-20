@@ -14,10 +14,10 @@ enum nv_output_op {
     NV_OUTPUT_COPY,
 };
 
-typedef struct nv_decode_requirements {
-    uint32_t fourcc;
+typedef struct nv_decode_plan {
+    nv_surface_alloc reconstruction;
     enum nv_output_op output;
-} nv_decode_requirements;
+} nv_decode_plan;
 
 /* Layout is borrowed while the picture is locked. A zero size denotes an unbound slot. */
 typedef struct nv_image_view {
@@ -38,8 +38,10 @@ typedef struct nv_decoder_ops {
     enum nv_decode_codec codec;
     bool (*probe)(const rm_profile *profile, bool cross_gpu);
     int (*open)(nv_decoder *dec);
-    int (*requirements)(const nv_decoder *dec, const nv_picture *pic,
-                        nv_decode_requirements *out);
+    /* Pure checks on the proposed or already published destination. */
+    int (*plan)(const nv_decoder *dec, const nv_picture *pic,
+                const nv_surface_alloc *presentation, nv_decode_plan *out);
+    bool (*reference_compatible)(const nv_surface_alloc *target, const nv_surface_alloc *ref);
     int (*decode)(nv_decoder *dec, const nv_picture *pic,
                   const nv_bindings *bindings);
     void (*close)(nv_decoder *dec);
@@ -47,7 +49,6 @@ typedef struct nv_decoder_ops {
 
 struct nv_decoder {
     const nv_decoder_ops *ops;
-    bool cross_gpu;
     bool opened;
     rm_device *dev;
     nv_dimensions coded;  /* last successful picture */

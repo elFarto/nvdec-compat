@@ -6,6 +6,8 @@
 enum { NVDEC_SUBCHANNEL = 2 };
 enum { NVDEC_DECODED, NVDEC_COPIED };
 
+int nvdec_plan_nv12(const nv_decoder *dec, const nv_picture *pic,
+                    const nv_surface_alloc *dst, nv_decode_plan *out);
 int nvdec_open(nv_decoder *dec, uint32_t application);
 int nvdec_submit(nv_decoder *dec, const nv_cmd_writer *writer,
                  const nv_bindings *bindings);

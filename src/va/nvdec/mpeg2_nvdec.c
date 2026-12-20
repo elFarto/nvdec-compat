@@ -1,6 +1,7 @@
 #include "mpeg2_nvdec.h"
 #include "nvdec.h"
 
+#include "layout.h"
 #include "video/mpeg2.h"
 #include "rm/video_classes.h"
 #include <classes/dma-copy/clc1b5.h>
@@ -30,17 +31,6 @@ static bool mpeg2_nvdec_probe(const rm_profile *profile, bool cross_gpu)
     default:
         return false;
     }
-}
-
-static int mpeg2_nvdec_requirements(const nv_decoder *dec, const nv_picture *pic,
-                                    nv_decode_requirements *out)
-{
-    (void)pic;
-    *out = (nv_decode_requirements){
-        .fourcc = DRM_FORMAT_NV12,
-        .output = dec->cross_gpu ? NV_OUTPUT_COPY : NV_OUTPUT_DIRECT,
-    };
-    return 0;
 }
 
 static int mpeg2_nvdec_open(nv_decoder *dec)
@@ -127,7 +117,8 @@ const nv_decoder_ops nv_mpeg2_nvdec_ops = {
     .codec = NV_DECODE_CODEC_MPEG2,
     .probe = mpeg2_nvdec_probe,
     .open = mpeg2_nvdec_open,
-    .requirements = mpeg2_nvdec_requirements,
+    .plan = nvdec_plan_nv12,
+    .reference_compatible = nv_decode_matching_reference,
     .decode = mpeg2_nvdec_decode,
     .close = nv_decoder_release,
 };

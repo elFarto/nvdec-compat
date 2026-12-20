@@ -68,10 +68,6 @@ int surface_create(rm_device *dev, const nv_surface_desc *desc,
 void surface_storage_ref(nv_surface_storage *storage);
 void surface_storage_unref(nv_surface_storage *storage);
 
-/* Paired reconstruction uses the presentation pitch and allocation capacity. */
-nv_surface_alloc surface_private_nv12(const nv_layout *presentation,
-                                      enum nv_image_kind kind, uint32_t coded_height);
-
 /* Caller holds surface->lock. Compatible roles share a single mapping. */
 int surface_ensure_decode_locked(nv_surface *surface, const nv_surface_alloc *req);
 int surface_ensure_presentation_locked(nv_surface *surface, const nv_surface_alloc *req);

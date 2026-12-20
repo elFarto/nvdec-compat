@@ -1,6 +1,7 @@
 #include "mpeg2_mspdec.h"
 #include "mspdec.h"
 
+#include "layout.h"
 #include "video/mpeg2.h"
 #include "../../common/msvld_stream.h"
 #include <drm_fourcc.h>
@@ -47,18 +48,6 @@ static bool mpeg2_mspdec_probe(const rm_profile *profile, bool cross_gpu)
            profile->decoder == GK104_MSVLD &&
            profile->reconstruction_class == GK104_MSPDEC &&
            profile->presentation_class == GF100_MSPPP;
-}
-
-static int mpeg2_mspdec_requirements(const nv_decoder *dec, const nv_picture *pic,
-                                     nv_decode_requirements *out)
-{
-    (void)pic;
-    (void)dec;
-    *out = (nv_decode_requirements){
-        .fourcc = DRM_FORMAT_NV12,
-        .output = NV_OUTPUT_MSPPP,
-    };
-    return 0;
 }
 
 /* MSVLD completes before MSPDEC starts draining the intermediate ring.
@@ -209,7 +198,8 @@ const nv_decoder_ops nv_mpeg2_mspdec_ops = {
     .codec = NV_DECODE_CODEC_MPEG2,
     .probe = mpeg2_mspdec_probe,
     .open = mspdec_open,
-    .requirements = mpeg2_mspdec_requirements,
+    .plan = mspdec_plan_nv12,
+    .reference_compatible = nv_decode_matching_reference,
     .decode = mpeg2_mspdec_decode,
     .close = nv_decoder_release,
 };

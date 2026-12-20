@@ -161,13 +161,17 @@ presentation_sources = files(
   'src/va/drm/layout.c',
 )
 
-va_sources = files(
+decoder_sources = files(
   'src/va/video/decoder.c',
+  'src/va/video/submit.c',
+  'src/va/nvdec/layout.c',
   'src/va/nvdec/nvdec.c',
   'src/va/nvdec/mspdec.c',
   'src/va/nvdec/copy_c1b5.c',
   'src/va/nvdec/mpeg2_nvdec.c',
   'src/va/nvdec/mpeg2_mspdec.c',
+)
+va_sources = files(
   'src/va/va/decode/bitstream.c',
   'src/va/va/decode/mpeg2.c',
   'src/va/va/buffer.c',
@@ -189,7 +193,7 @@ va_sources = files(
   'src/va/rm/device.c',
   'src/va/rm/profile.c',
   'src/va/rm/semaphore.c',
-) + presentation_sources
+) + presentation_sources + decoder_sources
 va_driver = shared_module('nvidia_drv_video', va_sources,
   include_directories: [include_directories('src/va', 'src/va/va'), nv_headers],
   c_args: ['-D_GNU_SOURCE'],
@@ -203,7 +207,9 @@ va_driver = shared_module('nvidia_drv_video', va_sources,
 alias_target('va', va_driver)
 test('check-rm-profile', profile_check)
 test('rm-abi', abi)
-test('rm-layers', executable('rm-layers', 'tests/rm_layers.c', rm_sources, 'src/va/video/surface.c',
+test('rm-layers', executable('rm-layers',
+  'tests/rm_layers.c', rm_sources, decoder_sources,
+  'src/va/video/surface.c', 'src/va/video/presentation.c', 'src/va/drm/dmabuf.c',
   include_directories: [include_directories('src/va', 'src/va/va'), headers, nv_headers],
   c_args: ['-D_GNU_SOURCE'],
   dependencies: [dependency('libdrm'), dependency('threads')],

@@ -33,14 +33,13 @@ static VAStatus build_export(nv_driver *drv, nv_surface *surface,
         return VA_STATUS_ERROR_INVALID_DISPLAY;
     }
 
-    enum nv_presentation_use use = flags & VA_EXPORT_SURFACE_WRITE_ONLY ?
-                                   NV_PRESENT_EXPORT_WRITE : NV_PRESENT_EXPORT;
+    bool write = (flags & VA_EXPORT_SURFACE_WRITE_ONLY) != 0;
     pthread_mutex_lock(&surface->lock);
     if (surface->decode_failed) {
         pthread_mutex_unlock(&surface->lock);
         return VA_STATUS_ERROR_DECODING_ERROR;
     }
-    int rc = nv_presentation_ensure_locked(&drv->presentation, surface, use);
+    int rc = nv_presentation_ensure_locked(&drv->presentation, surface, write);
     if (rc) {
         pthread_mutex_unlock(&surface->lock);
         return rc == -ENOTSUP ? VA_STATUS_ERROR_UNIMPLEMENTED :

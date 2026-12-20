@@ -1,4 +1,9 @@
 #include "mspdec.h"
+#include "layout.h"
+#include "rm/video_classes.h"
+
+#include <drm_fourcc.h>
+#include <errno.h>
 
 #include <class/cl2080.h>
 
@@ -9,6 +14,33 @@ enum mspdec_stage {
     MSPDEC_RECONSTRUCTED,
     MSPDEC_PRESENTED,
 };
+
+int mspdec_plan_nv12(const nv_decoder *dec, const nv_picture *pic,
+                     const nv_surface_alloc *dst, nv_decode_plan *out)
+{
+    const nv_layout *layout = &dst->layout;
+    if (dec->dev->profile.presentation_class != GF100_MSPPP ||
+        !nv_decode_nv12_layout(pic, dst) || dst->image_kind != NV_IMAGE_LINEAR ||
+        (dst->memory_flags & RM_MEMORY_BLOCK_LINEAR) || layout->modifier != DRM_FORMAT_MOD_LINEAR ||
+        layout->planes[0].pitch / 16 > 255 || (layout->planes[1].offset & 255)) {
+        return -ENOTSUP;
+    }
+
+    /* Each plane contains two independently aligned fields of 16x16 tiles.
+     * MSPPP uses the same pitch, but its UV plane can start further down. */
+    nv_surface_alloc fields = nv_decode_private_image(layout, NV_IMAGE_MSPDEC_FIELDS);
+    nv_plane *y = &fields.layout.planes[0], *uv = &fields.layout.planes[1];
+    y->padded_rows = (pic->coded.height + 31u) & ~31u;
+    uv->padded_rows = ((pic->coded.height + 63u) / 64u) * 32u;
+    if (y->padded_rows > layout->planes[0].padded_rows ||
+        uv->padded_rows > layout->planes[1].padded_rows) {
+        return -ENOTSUP;
+    }
+    uv->offset = (uint64_t)y->pitch * y->padded_rows;
+    fields.layout.image_size = uv->offset + (uint64_t)uv->pitch * uv->padded_rows;
+    *out = (nv_decode_plan){ .reconstruction = fields, .output = NV_OUTPUT_MSPPP };
+    return 0;
+}
 
 static int mspdec_open_engine(nv_channel **channel, rm_device *dev, uint32_t type,
                               uint32_t cls)

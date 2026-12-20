@@ -3,6 +3,7 @@
 
 #include "video/decoder.h"
 
+bool c1b5_supports_nv12(const rm_profile *profile, const nv_surface_alloc *dst);
 int c1b5_prepare_copy(nv_decoder *dec, nv_cmd_writer *writer,
                       const nv_bindings *bindings,
                       uint32_t value);

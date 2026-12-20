@@ -15,8 +15,10 @@ The decoder interface and [surface ownership](../src/va/video/surface.c)
 are in place. Each binding now borrows its own storage layout. Direct
 presentation aliases the reconstruction, and conversion paths keep two
 allocations. [Presentation policy](../src/va/video/presentation.c) now
-selects the default allocation for both submission and export. A common
-layout planner and deferred conversion remain proposals.
+selects the default allocation for both submission and export.
+[Video submission](../src/va/video/submit.c) asks the backend to plan
+against that candidate or the existing destination. Searching multiple
+candidates and deferred conversion remain proposals.
 
 ## Findings at the reviewed revision
 
@@ -171,36 +173,21 @@ hardware-dependent fields in its staging copy. Put references in an ordered
 array in the common picture, with named MPEG-2 forward/backward indices.
 Preserve absent slots and duplicates. Deduplicate only for locking.
 
-Suggested internal interface, with return values translated to VA errors
-once in the context layer.
+The [backend interface](../src/va/video/decoder.h) supplies two pure
+callbacks for planning.
 
 ```c
-struct nv_decoder_ops {
-    const char *name;
-    enum nv_decode_codec codec;
-    bool (*probe)(const rm_profile *profile, bool cross_gpu);
-    int (*open)(nv_decoder *dec);
-    int (*requirements)(const nv_decoder *dec, const nv_picture *pic,
-                        nv_decode_requirements *out);
-    int (*decode)(nv_decoder *dec, const nv_picture *pic,
-                  const nv_bindings *bindings);
-    void (*close)(nv_decoder *dec);
-};
-
-struct nv_bindings {
-    nv_image_view target;          /* reconstruction */
-    const nv_image_view *refs;     /* indexed like the picture */
-    size_t ref_count;
-    enum nv_output_op output;      /* direct, deferred, MSPPP, C1B5 */
-    const nv_image_view *dst;      /* only for a separate output write */
-};
+int (*plan)(const nv_decoder *dec, const nv_picture *pic,
+            const nv_surface_alloc *presentation, nv_decode_plan *out);
+bool (*reference_compatible)(const nv_surface_alloc *target, const nv_surface_alloc *ref);
 ```
 
-An image view contains the immutable spec, mapped address and accessible
-length. The backend reads addresses solely from bindings. `requirements`
-describes valid reconstruction layouts, reference constraints and permissible
-output operations without touching the surface pool. Keep pair validation
-and command encoding together in the corresponding MSPPP or copy module.
+The returned plan selects the reconstruction allocation and output operation.
+The backend reads addresses solely from bindings. Each view carries a borrowed
+layout, mapped address and accessible length. Both MPEG-2 backends require
+matching reference geometry because their packets program a single set of
+pitches and field offsets. A future backend can supply its own comparison.
+
 For deferred output, store a static converter callback and its parameters
 in the recipe. This specialises the original design's `present` callback
 by conversion engine, allowing several codecs to share it. Invoke it only

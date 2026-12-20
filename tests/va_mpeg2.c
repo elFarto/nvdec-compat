@@ -298,12 +298,7 @@ int main(int argc, char **argv)
         storage->gpu.va = (i + 1) * 0x100000;
         storage->region = (rm_region){ .memory = &memory, .size = 1024 * 1024 };
         atomic_init(&storage->refs, 2);
-        storage->spec.exportable = true;
-        storage->spec.image_kind = NV_IMAGE_BLOCK_LINEAR;
-        storage->spec.kind = RM_MEMORY_KIND_LOCAL;
-        CHECK(!nv_layout_select(&dev.profile.layout, 640, 368, DRM_FORMAT_NV12,
-                                NV_SURFACE_USAGE_DECODE, &storage->spec.layout));
-        storage->spec.layout.modifier = DRM_FORMAT_MOD_NVIDIA_BLOCK_LINEAR_2D(0, 0, 0, 0, 1);
+        CHECK(!nv_presentation_default(&drv.presentation, surfaces[i], &storage->spec));
         surfaces[i]->decode = storage;
         surfaces[i]->presentation = storage;
         surfaces[i]->writer_id = context;

@@ -4,6 +4,7 @@
 
 #include "driver.h"
 #include "log.h"
+#include "video/submit.h"
 
 /* Preserve reference slots for the backend, but lock each surface once. */
 static unsigned lock_picture(const nv_picture *pic, nv_surface **locked)
@@ -32,50 +33,6 @@ static unsigned lock_picture(const nv_picture *pic, nv_surface **locked)
     return count;
 }
 
-static VAStatus prepare_target(nv_va_context *ctx, const nv_picture *pic,
-                               nv_bindings *bindings)
-{
-    nv_decoder *dec = &ctx->decoder;
-    nv_surface *target = pic->target;
-    nv_decode_requirements req;
-    if (dec->ops->requirements(dec, pic, &req) || target->fourcc != req.fourcc) {
-        return VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT;
-    }
-    bindings->output = req.output;
-    bool direct = req.output == NV_OUTPUT_DIRECT;
-    int rc = nv_presentation_ensure_locked(&ctx->drv->presentation, target,
-                                           direct ? NV_PRESENT_DIRECT : NV_PRESENT_DETACHED);
-    if (rc == -ENOTSUP) {
-        return VA_STATUS_ERROR_UNIMPLEMENTED;
-    }
-    if (!rc && !direct) {
-        enum nv_image_kind kind = req.output == NV_OUTPUT_MSPPP ?
-                                  NV_IMAGE_MSPDEC_FIELDS : NV_IMAGE_BLOCK_LINEAR;
-        nv_surface_alloc reconstruction = surface_private_nv12(
-            &target->presentation->spec.layout, kind, pic->coded.height);
-        rc = surface_ensure_decode_locked(target, &reconstruction);
-    } else if (!rc) {
-        if (target->presentation->spec.image_kind != NV_IMAGE_BLOCK_LINEAR) {
-            return VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT;
-        }
-        rc = surface_ensure_decode_locked(target, &target->presentation->spec);
-    }
-    if (rc) {
-        NV_LOG(NV_LOG_ERROR, "allocate surfaces: %s (%d)", rm_error_string(rc), rc);
-        return VA_STATUS_ERROR_ALLOCATION_FAILED;
-    }
-    return VA_STATUS_SUCCESS;
-}
-
-static nv_image_view image_view(const nv_surface_storage *storage)
-{
-    return (nv_image_view){
-        .va = storage->gpu.va,
-        .size = storage->region.size,
-        .layout = &storage->spec.layout,
-    };
-}
-
 VAStatus nv_va_submit_picture(nv_va_context *ctx, const nv_picture *pic)
 {
     nv_decoder *dec = &ctx->decoder;
@@ -89,38 +46,32 @@ VAStatus nv_va_submit_picture(nv_va_context *ctx, const nv_picture *pic)
     }
     nv_surface *locked[NV_MAX_REFERENCES + 1];
     unsigned count = lock_picture(pic, locked);
-    nv_bindings bindings = {0};
-    VAStatus status = prepare_target(ctx, pic, &bindings);
-    if (status != VA_STATUS_SUCCESS) {
-        goto done;
+    VAStatus status = VA_STATUS_SUCCESS;
+    for (unsigned i = 0; i < NV_MAX_REFERENCES; ++i) {
+        const nv_surface *ref = pic->refs[i];
+        if (ref && (ref == target || ref->decode_failed || ref->writer_id != ctx->id ||
+                    ref->coded_width != pic->coded.width || ref->coded_height != pic->coded.height)) {
+            status = VA_STATUS_ERROR_INVALID_SURFACE;
+            goto done;
+        }
     }
 
-    int rc = nv_decoder_start(dec);
+    nv_bindings bindings;
+    int rc = nv_prepare_picture_locked(&ctx->drv->presentation, dec, pic, &bindings);
+    if (rc) {
+        NV_LOG(NV_LOG_ERROR, "prepare %s: %s (%d)", dec->ops->name, rm_error_string(rc), rc);
+        status = rc == -ENOTSUP ? VA_STATUS_ERROR_UNIMPLEMENTED :
+                 rc == -EINVAL ? VA_STATUS_ERROR_INVALID_SURFACE :
+                                 VA_STATUS_ERROR_ALLOCATION_FAILED;
+        goto done;
+    }
+    rc = nv_decoder_start(dec);
     if (rc) {
         NV_LOG(NV_LOG_ERROR, "open %s: %s (%d)", dec->ops->name, rm_error_string(rc), rc);
         status = VA_STATUS_ERROR_OPERATION_FAILED;
         goto done;
     }
 
-    bindings.target = image_view(target->decode);
-    if (bindings.output != NV_OUTPUT_DIRECT) {
-        bindings.dst = image_view(target->presentation);
-    }
-    for (unsigned i = 0; i < NV_MAX_REFERENCES; ++i) {
-        const nv_surface *ref = pic->refs[i];
-        if (!ref) {
-            continue;
-        }
-        if (ref == target || !ref->decode || ref->decode_failed || ref->writer_id != ctx->id ||
-            ref->coded_width != pic->coded.width || ref->coded_height != pic->coded.height ||
-            ref->decode->spec.image_kind != target->decode->spec.image_kind ||
-            !nv_layout_same_geometry(&ref->decode->spec.layout, bindings.target.layout) ||
-            ref->decode->spec.layout.modifier != bindings.target.layout->modifier) {
-            status = VA_STATUS_ERROR_INVALID_SURFACE;
-            goto done;
-        }
-        bindings.refs[i] = image_view(ref->decode);
-    }
     rc = dec->ops->decode(dec, pic, &bindings);
     if (rc) {
         NV_LOG(NV_LOG_ERROR, "decode %s: %s (%d)", dec->ops->name, rm_error_string(rc), rc);

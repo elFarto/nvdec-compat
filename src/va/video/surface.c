@@ -1,6 +1,5 @@
 #include "surface.h"
 
-#include <drm_fourcc.h>
 #include <errno.h>
 #include <stdlib.h>
 #include <unistd.h>
@@ -76,35 +75,6 @@ static int alloc_storage(rm_device *dev, const nv_surface_alloc *req,
 err:
     surface_storage_unref(storage);
     return rc;
-}
-
-nv_surface_alloc surface_private_nv12(const nv_layout *presentation,
-                                      enum nv_image_kind kind, uint32_t coded_height)
-{
-    /* Both reconstructions fit the padded NV12 allocation. Kepler stores
-     * split fields in 16x16 tiles. Pascal needs a block-linear allocation
-     * for the copy engine to read the NVDEC surface. Neither is exported. */
-    nv_surface_alloc req = {
-        .kind = RM_MEMORY_KIND_LOCAL,
-        .image_kind = kind,
-        .layout = *presentation,
-        .alignment = 65536,
-        .memory_flags = RM_MEMORY_IMAGE | RM_MEMORY_PERSISTENT |
-                        RM_MEMORY_CONTIGUOUS | RM_MEMORY_IGNORE_BANK,
-    };
-    req.layout.modifier = DRM_FORMAT_MOD_INVALID;
-    if (kind == NV_IMAGE_MSPDEC_FIELDS) {
-        /* Each plane contains two independently tile-aligned fields.
-         * The UV offset follows the coded fields even on oversized targets. */
-        nv_plane *y = &req.layout.planes[0], *uv = &req.layout.planes[1];
-        y->padded_rows = (coded_height + 31u) & ~31u;
-        uv->padded_rows = ((coded_height + 63u) / 64u) * 32u;
-        uv->offset = (uint64_t)y->pitch * y->padded_rows;
-        req.layout.image_size = uv->offset + (uint64_t)uv->pitch * uv->padded_rows;
-    } else {
-        req.memory_flags |= RM_MEMORY_BLOCK_LINEAR;
-    }
-    return req;
 }
 
 static bool compatible(const nv_surface_storage *storage, const nv_surface_alloc *req)

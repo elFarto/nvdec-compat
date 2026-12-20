@@ -9,6 +9,15 @@
 
 enum { COPY_SUBCHANNEL = 4 };
 
+/* Only the system-memory destinations have been verified for detiling. */
+bool c1b5_supports_nv12(const rm_profile *profile, const nv_surface_alloc *dst)
+{
+    return profile->copy_class == PASCAL_DMA_COPY_B &&
+           (dst->kind == RM_MEMORY_KIND_SYSTEM || dst->kind == RM_MEMORY_KIND_SHARED) &&
+           dst->image_kind == NV_IMAGE_LINEAR && !(dst->memory_flags & RM_MEMORY_BLOCK_LINEAR) &&
+           dst->layout.modifier == DRM_FORMAT_MOD_LINEAR && dst->layout.fourcc == DRM_FORMAT_NV12;
+}
+
 static int c1b5_open_copy(nv_decoder *dec)
 {
     if (dec->dev->profile.copy_class != PASCAL_DMA_COPY_B) {

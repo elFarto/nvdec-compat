@@ -71,7 +71,7 @@ void nv_decoder_release(nv_decoder *dec)
     }
     release_input(dec);
     *dec = (nv_decoder){
-        .ops = dec->ops, .dev = dec->dev, .cross_gpu = dec->cross_gpu,
+        .ops = dec->ops, .dev = dec->dev,
         .coded = dec->coded,
     };
 }

@@ -10,18 +10,17 @@ typedef enum nv_presentation_mode {
     NV_PRESENTATION_FOREIGN,
 } nv_presentation_mode;
 
-enum nv_presentation_use {
-    NV_PRESENT_EXPORT,
-    NV_PRESENT_EXPORT_WRITE,
-    NV_PRESENT_DIRECT,
-    NV_PRESENT_DETACHED,
+enum nv_presentation_layout {
+    NV_PRESENT_GENERIC,
+    NV_PRESENT_TILED_NV12,
+    NV_PRESENT_LINEAR_NV12,
 };
 
 /* Fixed at display creation. The consumer can differ from the RM device. */
 typedef struct nv_presentation_policy {
     nv_presentation_mode mode;
     nv_layout_caps layout;
-    enum nv_presentation_use nv12_path;
+    enum nv_presentation_layout nv12_path;
     uint64_t nv12_modifier;
 } nv_presentation_policy;
 
@@ -34,7 +33,7 @@ uint32_t nv_presentation_nv12_chroma(const nv_presentation_policy *policy,
 
 /* Caller holds surface->lock. Export returns a new fd owned by the caller. */
 int nv_presentation_ensure_locked(const nv_presentation_policy *policy,
-                                  nv_surface *surface, enum nv_presentation_use use);
+                                  nv_surface *surface, bool write);
 int nv_presentation_export_locked(nv_surface *surface, int drm_fd, int *fd);
 
 #endif
