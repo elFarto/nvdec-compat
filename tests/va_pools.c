@@ -85,7 +85,8 @@ int main(void)
     nv_va_init_vtable(&ctx, &drv);
     CHECK(pthread_mutex_init(&drv.lock, NULL) == 0);
     dev.profile.decoder = NVCFB0_VIDEO_DECODER;
-    drv.has_drm_info = true;
+    nv_drm_device_info info = {0};
+    nv_presentation_init(&drv.presentation, &dev, NV_PRESENTATION_SAME_GPU, &info);
     nv_decode_caps caps = {0};
     caps.codecs[NV_DECODE_CODEC_MPEG2] = (nv_decode_codec_caps){
         .supported = true, .max_width = 4096, .max_height = 4096,

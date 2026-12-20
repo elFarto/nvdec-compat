@@ -95,7 +95,7 @@ VAStatus nv_va_context_pool_create(nv_driver *drv, VAConfigID config_id,
     obj->decoder = (nv_decoder){
         .ops = drv->profiles.backend[config.desc.codec],
         .dev = drv->rm,
-        .cross_gpu = drv->presentation != NV_PRESENTATION_SAME_GPU,
+        .cross_gpu = drv->presentation.mode != NV_PRESENTATION_SAME_GPU,
     };
     if (!obj->codec || !obj->decoder.ops) {
         nv_va_context_free(obj);

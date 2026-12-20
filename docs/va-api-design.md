@@ -52,7 +52,8 @@ src/
 │       ├── h264.c  hevc.c  av1.c  vp9.c
 │       └── mpeg2.c  mpeg4.c  vc1.c  vp8.c
 ├── video/                   shared decoder lifecycle and picture types
-│   └── decoder.{c,h}  surface.{c,h}  picture.h  mpeg2.h
+│   ├── decoder.{c,h}  surface.{c,h}  picture.h  mpeg2.h
+│   └── presentation.{c,h}   display policy and DMA-BUF export
 ├── nvdec/                   engine-specific setup and submission
 │   ├── nvdec.{c,h}  mspdec.{c,h}  copy_c1b5.{c,h}
 │   ├── mpeg2_nvdec.{c,h}     single-engine NVDEC
@@ -293,8 +294,9 @@ struct nv_va_format {
 ```
 
 Use immutable tables with library lifetime. The VA table maps public
-formats to shared DRM records. The NV12 plane views are R8 and GR88 for
-linear storage. For NVIDIA block-linear NV12 use R8 and RG88. EGL on
+formats to shared DRM records. For NV12, Mesa on Intel uses R8 and GR88
+for linear storage. NVIDIA EGL uses R8 and RG88 for block-linear storage
+and for the tested R470 linear presentation paths. EGL on
 GB205 rejected GR88 with EGL_BAD_MATCH and returned the expected UV bytes
 with RG88. Round UV dimensions up after division by two on both axes. P010
 and P012 use R16 and GR1616 with different valid bit counts. NV16 and
@@ -311,6 +313,13 @@ A surface ID identifies an image with fixed dimensions, format and usage
 constraints. The context's render target list is a hint. A different context
 can reuse a surface as a fresh target. Defer allocation until import, export
 or decode establishes the first storage requirement.
+
+The driver initialises a [presentation policy](../src/va/video/presentation.c)
+once per display from the RM profile and the selected consumer. Export and
+decode share the same selection of memory, plane padding and modifier. An
+explicit linear request on a same-GPU NVDEC path can still create an export
+without enabling decode into that allocation. Decoder-specific reconstruction
+and conversion requirements remain separate from the presentation policy.
 
 [Video surfaces](../src/va/video/surface.h) currently support one object per
 allocation. Each storage owns its immutable allocation specification, including

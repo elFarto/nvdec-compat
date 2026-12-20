@@ -164,13 +164,9 @@ int nv_driver_open(VADriverContextP ctx, nv_driver **out)
         return -ENOMEM;
     }
     drv->drm_fd = drm->fd;
-    if (nvidia_fd) {
-        drv->drm_info = info;
-        drv->has_drm_info = true;
-    }
-    drv->decode_gpu_id = selection.card->gpu_id;
+    nv_presentation_init(&drv->presentation, rm, selection.presentation,
+                         nvidia_fd ? &info : NULL);
     drv->decode_minor_number = selection.card->minor_number;
-    drv->presentation = selection.presentation;
     drv->gpu_source = selection.source;
     drv->rm = rm;
     drv->profiles = profiles;
@@ -197,6 +193,25 @@ int nv_driver_open(VADriverContextP ctx, nv_driver **out)
     NV_LOG(NV_LOG_DEBUG, "resolved %u VA profile(s)", profiles.count);
     *out = drv;
     return 0;
+}
+
+int nv_driver_export_drm_fd(nv_driver *drv)
+{
+    pthread_mutex_lock(&drv->export_lock);
+    int fd = drv->export_drm_fd;
+    if (fd < 0) {
+        int rc = nv_drm_open_render_node(&drv->rm->card.pci,
+                                         drv->rm->card.gpu_id,
+                                         drv->rm->driver.major,
+                                         drv->rm->driver.minor, &fd);
+        if (rc) {
+            fd = rc;
+        } else {
+            drv->export_drm_fd = fd;
+        }
+    }
+    pthread_mutex_unlock(&drv->export_lock);
+    return fd;
 }
 
 void nv_driver_close(nv_driver *drv)

@@ -44,9 +44,4 @@ uint32_t nv_va_fourcc_from_drm(uint32_t drm_fourcc);
 VAStatus nv_va_surface_wait(nv_va_surface_pool *pool, VASurfaceID id,
                             uint64_t timeout_ns, VASurfaceStatus *status);
 
-struct nv_driver;
-bool nv_va_linear_nv12(const struct nv_driver *drv, const nv_surface *surface);
-bool nv_va_native_nv12(const struct nv_driver *drv, const nv_surface *surface);
-int nv_va_ensure_nv12_locked(struct nv_driver *drv, nv_surface *surface);
-
 #endif

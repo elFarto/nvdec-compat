@@ -16,11 +16,8 @@
 
 typedef struct nv_driver {
     int drm_fd;
-    nv_drm_device_info drm_info;
-    bool has_drm_info;
-    uint32_t decode_gpu_id;
     uint32_t decode_minor_number;
-    nv_presentation_mode presentation;
+    nv_presentation_policy presentation;
     const char *gpu_source;
 
     rm_device *rm;
@@ -33,6 +30,7 @@ typedef struct nv_driver {
 } nv_driver;
 
 int nv_driver_open(VADriverContextP ctx, nv_driver **out);
+int nv_driver_export_drm_fd(nv_driver *drv);
 void nv_driver_close(nv_driver *drv);
 void nv_va_init_vtable(VADriverContextP ctx, nv_driver *drv);
 

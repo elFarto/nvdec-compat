@@ -1,6 +1,6 @@
 #include "submit.h"
 
-#include <drm_fourcc.h>
+#include <errno.h>
 
 #include "driver.h"
 #include "log.h"
@@ -38,22 +38,17 @@ static VAStatus prepare_target(nv_va_context *ctx, const nv_picture *pic,
     nv_decoder *dec = &ctx->decoder;
     nv_surface *target = pic->target;
     nv_decode_requirements req;
-    if (dec->ops->requirements(dec, pic, &req) || req.fourcc != DRM_FORMAT_NV12 ||
-        target->fourcc != req.fourcc) {
+    if (dec->ops->requirements(dec, pic, &req) || target->fourcc != req.fourcc) {
         return VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT;
     }
-    bool linear = req.output != NV_OUTPUT_DIRECT;
-    if (linear) {
-        if (!nv_va_linear_nv12(ctx->drv, target) ||
-            (target->modifier_requested && target->modifier != DRM_FORMAT_MOD_LINEAR)) {
-            return VA_STATUS_ERROR_UNIMPLEMENTED;
-        }
-    } else if (!nv_va_native_nv12(ctx->drv, target)) {
+    bindings->output = req.output;
+    bool direct = req.output == NV_OUTPUT_DIRECT;
+    int rc = nv_presentation_ensure_locked(&ctx->drv->presentation, target,
+                                           direct ? NV_PRESENT_DIRECT : NV_PRESENT_DETACHED);
+    if (rc == -ENOTSUP) {
         return VA_STATUS_ERROR_UNIMPLEMENTED;
     }
-    bindings->output = req.output;
-    int rc = nv_va_ensure_nv12_locked(ctx->drv, target);
-    if (!rc && linear) {
+    if (!rc && !direct) {
         enum nv_image_kind kind = req.output == NV_OUTPUT_MSPPP ?
                                   NV_IMAGE_MSPDEC_FIELDS : NV_IMAGE_BLOCK_LINEAR;
         nv_surface_alloc reconstruction = surface_private_nv12(

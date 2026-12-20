@@ -8,7 +8,7 @@
 
 #include <classes/dma-copy/clc1b5.h>
 
-#include "driver.h"
+#include "video/presentation.h"
 #include "surface.h"
 
 static int failures;
@@ -259,31 +259,76 @@ static void test_pool(rm_device *dev)
     nv_va_surface_pool_fini(&pool);
 }
 
-static void test_nv12_presentation(void)
+static void test_nv12_presentation(rm_device *dev)
 {
-    rm_device dev = { .profile = { .kind = RM_PROFILE_PASCAL, .decoder = 0xc2b0 } };
-    nv_driver drv = { .rm = &dev, .presentation = NV_PRESENTATION_FOREIGN };
-    nv_surface surface = { .dev = &dev, .fourcc = DRM_FORMAT_NV12 };
-    CHECK(!nv_va_native_nv12(&drv, &surface));
-    CHECK(!nv_va_linear_nv12(&drv, &surface));
+    nv_drm_device_info info = { .gpu_id = 1, .generic_page_kind = 6, .sector_layout = 1 };
+    dev->card.gpu_id = info.gpu_id;
+    dev->profile.decoder = 0xc2b0;
+    dev->profile.copy_class = PASCAL_DMA_COPY_B;
+    nv_surface surface = { .dev = dev, .fourcc = DRM_FORMAT_NV12, .width = 284, .height = 160 };
+    pthread_mutex_init(&surface.lock, NULL);
+    pthread_mutex_lock(&surface.lock);
+    nv_presentation_policy policy;
+    nv_surface_alloc spec;
+    const struct {
+        enum rm_profile_kind profile;
+        nv_presentation_mode mode;
+        enum rm_memory_kind memory;
+        bool direct;
+    } cases[] = {
+        { RM_PROFILE_KEPLER, NV_PRESENTATION_SAME_GPU, RM_MEMORY_KIND_LOCAL, false },
+        { RM_PROFILE_KEPLER, NV_PRESENTATION_OTHER_NVIDIA, RM_MEMORY_KIND_SYSTEM, false },
+        { RM_PROFILE_KEPLER, NV_PRESENTATION_FOREIGN, RM_MEMORY_KIND_SHARED, false },
+        { RM_PROFILE_PASCAL, NV_PRESENTATION_SAME_GPU, RM_MEMORY_KIND_LOCAL, true },
+        { RM_PROFILE_PASCAL, NV_PRESENTATION_OTHER_NVIDIA, RM_MEMORY_KIND_SYSTEM, false },
+        { RM_PROFILE_PASCAL, NV_PRESENTATION_FOREIGN, RM_MEMORY_KIND_SHARED, false },
+    };
+    for (unsigned i = 0; i < sizeof cases / sizeof *cases; ++i) {
+        dev->profile.kind = cases[i].profile;
+        nv_presentation_mode mode = cases[i].mode;
+        info.gpu_id = mode == NV_PRESENTATION_SAME_GPU ? 1 : 2;
+        nv_presentation_init(&policy, dev, mode, mode == NV_PRESENTATION_FOREIGN ? NULL : &info);
+        CHECK(nv_presentation_default(&policy, &surface, &spec) == 0);
+        CHECK(spec.kind == cases[i].memory && spec.exportable);
+        CHECK(spec.layout.width == 284 && spec.layout.height == 160);
+        CHECK(spec.layout.planes[0].pitch == 320 && spec.layout.planes[1].offset == 320 * 192);
+        CHECK(spec.layout.allocation_size == 131072);
+        CHECK(nv_presentation_nv12_chroma(&policy, &spec.layout) ==
+              (mode == NV_PRESENTATION_FOREIGN ? DRM_FORMAT_GR88 : DRM_FORMAT_RG88));
+        if (cases[i].direct) {
+            CHECK(policy.nv12_path == NV_PRESENT_DIRECT);
+            CHECK(spec.image_kind == NV_IMAGE_BLOCK_LINEAR);
+            CHECK(spec.memory_flags & RM_MEMORY_BLOCK_LINEAR);
+            CHECK(spec.layout.modifier == DRM_FORMAT_MOD_NVIDIA_BLOCK_LINEAR_2D(0, 1, 0, 6, 1));
+        } else {
+            CHECK(policy.nv12_path == NV_PRESENT_DETACHED);
+            CHECK(spec.image_kind == NV_IMAGE_LINEAR);
+            CHECK(spec.layout.modifier == DRM_FORMAT_MOD_LINEAR);
+            CHECK(nv_presentation_ensure_locked(&policy, &surface, NV_PRESENT_EXPORT_WRITE) == -ENOTSUP);
+        }
+    }
 
-    dev.profile.copy_class = PASCAL_DMA_COPY_B;
-    CHECK(nv_va_linear_nv12(&drv, &surface));
-    CHECK(!nv_va_native_nv12(&drv, &surface));
+    dev->profile.copy_class = 0;
+    nv_presentation_init(&policy, dev, NV_PRESENTATION_FOREIGN, NULL);
+    CHECK(nv_presentation_ensure_locked(&policy, &surface, NV_PRESENT_DETACHED) == -ENOTSUP);
+    nv_presentation_init(&policy, dev, NV_PRESENTATION_SAME_GPU, &info);
+    CHECK(policy.nv12_path == NV_PRESENT_EXPORT);
+    info.gpu_id = 1;
+    nv_presentation_init(&policy, dev, NV_PRESENTATION_SAME_GPU, &info);
+    surface.modifier_requested = true;
+    surface.modifier = DRM_FORMAT_MOD_LINEAR;
+    CHECK(nv_presentation_default(&policy, &surface, &spec) == 0);
+    CHECK(spec.image_kind == NV_IMAGE_LINEAR);
+    CHECK(nv_presentation_ensure_locked(&policy, &surface, NV_PRESENT_DIRECT) == -ENOTSUP);
+    surface.modifier = 0x1234;
+    CHECK(nv_presentation_default(&policy, &surface, &spec) == -ENOTSUP);
+    surface.modifier_requested = false;
     surface.fourcc = DRM_FORMAT_P010;
-    CHECK(!nv_va_linear_nv12(&drv, &surface));
-
-    surface.fourcc = DRM_FORMAT_NV12;
-    drv.has_drm_info = true;
-    drv.presentation = NV_PRESENTATION_OTHER_NVIDIA;
-    CHECK(nv_va_linear_nv12(&drv, &surface));
-    CHECK(!nv_va_native_nv12(&drv, &surface));
-    dev.profile.copy_class = 0;
-    CHECK(!nv_va_linear_nv12(&drv, &surface));
-    dev.profile.copy_class = PASCAL_DMA_COPY_B;
-    drv.presentation = NV_PRESENTATION_SAME_GPU;
-    CHECK(nv_va_native_nv12(&drv, &surface));
-    CHECK(!nv_va_linear_nv12(&drv, &surface));
+    CHECK(nv_presentation_default(&policy, &surface, &spec) == 0);
+    CHECK(spec.layout.fourcc == DRM_FORMAT_P010 && spec.image_kind == NV_IMAGE_LINEAR);
+    CHECK(!surface.presentation);
+    pthread_mutex_unlock(&surface.lock);
+    pthread_mutex_destroy(&surface.lock);
 }
 
 int main(void)
@@ -292,7 +337,7 @@ int main(void)
     init_device(&dev);
     test_desc_parse(&dev);
     test_pool(&dev);
-    test_nv12_presentation();
+    test_nv12_presentation(&dev);
     pthread_mutex_destroy(&dev.rm_lock);
 
     if (failures) {

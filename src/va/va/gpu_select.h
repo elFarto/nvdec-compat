@@ -1,14 +1,7 @@
 #ifndef NV_VA_GPU_SELECT_H
 #define NV_VA_GPU_SELECT_H
 
-#include "drm/device.h"
-#include "rm/device.h"
-
-typedef enum nv_presentation_mode {
-    NV_PRESENTATION_SAME_GPU,
-    NV_PRESENTATION_OTHER_NVIDIA,
-    NV_PRESENTATION_FOREIGN,
-} nv_presentation_mode;
+#include "video/presentation.h"
 
 typedef struct nv_gpu_selection {
     const rm_card_info *card;

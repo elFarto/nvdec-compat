@@ -14,7 +14,9 @@ external client may still be holding.
 The decoder interface and [surface ownership](../src/va/video/surface.c)
 are in place. Each binding now borrows its own storage layout. Direct
 presentation aliases the reconstruction, and conversion paths keep two
-allocations. A common layout planner and deferred conversion remain proposals.
+allocations. [Presentation policy](../src/va/video/presentation.c) now
+selects the default allocation for both submission and export. A common
+layout planner and deferred conversion remain proposals.
 
 ## Findings at the reviewed revision
 

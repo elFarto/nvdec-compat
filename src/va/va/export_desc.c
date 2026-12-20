@@ -50,6 +50,7 @@ static int fill_composed_layer(const nv_layout *layout,
 }
 
 static int fill_separate_layers(const nv_layout *layout,
+                                const nv_presentation_policy *policy,
                                 VADRMPRIME3SurfaceDescriptor *out)
 {
     const nv_export_planes *formats = find_export_planes(layout->fourcc);
@@ -64,20 +65,18 @@ static int fill_separate_layers(const nv_layout *layout,
         out->layers[i].offset[0] = (uint32_t)layout->planes[i].offset;
         out->layers[i].pitch[0] = layout->planes[i].pitch;
     }
-    /* NVIDIA EGL exposes the tiled NV12 chroma view as RG88. Importing
-     * GR88 fails with EGL_BAD_MATCH on GB205. */
-    if (layout->fourcc == DRM_FORMAT_NV12 &&
-        fourcc_mod_is_vendor(layout->modifier, NVIDIA)) {
-        out->layers[1].drm_format = DRM_FORMAT_RG88;
+    if (layout->fourcc == DRM_FORMAT_NV12) {
+        out->layers[1].drm_format = nv_presentation_nv12_chroma(policy, layout);
     }
     return 0;
 }
 
 int nv_va_export_fill_descriptor(const nv_layout *layout, uint32_t va_fourcc,
                                  uint32_t flags, int fd, uint32_t object_size,
+                                 const nv_presentation_policy *policy,
                                  VADRMPRIME3SurfaceDescriptor *out)
 {
-    if (!layout || !layout->plane_count || layout->plane_count > 4 ||
+    if (!policy || !layout || !layout->plane_count || layout->plane_count > 4 ||
         !va_fourcc || fd < 0 || !object_size || !out) {
         return -EINVAL;
     }
@@ -104,6 +103,6 @@ int nv_va_export_fill_descriptor(const nv_layout *layout, uint32_t va_fourcc,
     out->objects[0].fd = fd;
     out->objects[0].size = object_size;
     out->objects[0].drm_format_modifier = layout->modifier;
-    return separate ? fill_separate_layers(layout, out) :
+    return separate ? fill_separate_layers(layout, policy, out) :
                       fill_composed_layer(layout, out);
 }
