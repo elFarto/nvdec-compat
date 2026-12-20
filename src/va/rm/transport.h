@@ -22,9 +22,10 @@ typedef struct rm_abi_ops {
     int (*map_cpu)(rm_device *dev, enum rm_memory_kind kind,
                    NvHandle memory, uint64_t length,
                    rm_cpu_mapping *out);
+    /* dma_offset is relative to the virtual allocation on input, absolute on return. */
     int (*map_dma)(rm_device *dev, NvHandle device, NvHandle dma,
                    NvHandle memory, uint64_t offset, uint64_t length,
-                   uint32_t flags, uint64_t *va_out);
+                   uint32_t flags, uint64_t *dma_offset);
     int (*unmap_dma)(rm_device *dev, NvHandle device, NvHandle dma,
                      NvHandle memory, uint32_t flags, uint64_t dma_offset,
                      uint64_t length);

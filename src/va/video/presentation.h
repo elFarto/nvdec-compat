@@ -22,10 +22,12 @@ typedef struct nv_presentation_policy {
     nv_layout_caps layout;
     enum nv_presentation_layout nv12_path;
     uint64_t nv12_modifier;
+    bool split_planes;
 } nv_presentation_policy;
 
 void nv_presentation_init(nv_presentation_policy *policy, const rm_device *dev,
-                          nv_presentation_mode mode, const nv_drm_device_info *consumer);
+                          nv_presentation_mode mode, const nv_drm_device_info *consumer,
+                          bool split_planes);
 int nv_presentation_default(const nv_presentation_policy *policy, const nv_surface *surface,
                             nv_surface_alloc *out);
 uint32_t nv_presentation_nv12_chroma(const nv_presentation_policy *policy,
@@ -33,7 +35,14 @@ uint32_t nv_presentation_nv12_chroma(const nv_presentation_policy *policy,
 
 bool nv_presentation_writable(const nv_presentation_policy *policy, const nv_surface *surface);
 
-/* Caller holds surface->lock. Export returns a new fd owned by the caller. */
-int nv_presentation_export_locked(nv_surface_storage *storage, int drm_fd, int *fd);
+typedef struct nv_export_object {
+    int fd;
+    uint32_t size;
+} nv_export_object;
+
+/* Caller holds surface->lock. On success the caller owns one fd per object.
+ * Translate the planned layout to object-relative offsets in the caller's copy. */
+int nv_presentation_export_locked(nv_surface_storage *storage, int drm_fd,
+                                   nv_layout *layout, nv_export_object *objects);
 
 #endif

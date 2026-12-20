@@ -72,15 +72,15 @@ static int fill_separate_layers(const nv_layout *layout,
 }
 
 int nv_va_export_fill_descriptor(const nv_layout *layout, uint32_t va_fourcc,
-                                 uint32_t flags, int fd, uint32_t object_size,
+                                 uint32_t flags, const nv_export_object *objects,
                                  const nv_presentation_policy *policy,
                                  VADRMPRIME3SurfaceDescriptor *out)
 {
     if (!policy || !layout || !layout->plane_count || layout->plane_count > 4 ||
-        !va_fourcc || fd < 0 || !object_size || !out) {
+        !va_fourcc || !objects || !out) {
         return -EINVAL;
     }
-    if (layout->object_count != 1) {
+    if (!layout->object_count || layout->object_count > NV_SURFACE_MAX_OBJECTS) {
         return -ENOTSUP;
     }
     bool separate = (flags & VA_EXPORT_SURFACE_SEPARATE_LAYERS) != 0;
@@ -89,7 +89,7 @@ int nv_va_export_fill_descriptor(const nv_layout *layout, uint32_t va_fourcc,
         return -EINVAL;
     }
     for (uint32_t i = 0; i < layout->plane_count; ++i) {
-        if (layout->planes[i].object_index != 0 ||
+        if (layout->planes[i].object_index >= layout->object_count ||
             layout->planes[i].offset > UINT32_MAX) {
             return -ENOTSUP;
         }
@@ -99,10 +99,15 @@ int nv_va_export_fill_descriptor(const nv_layout *layout, uint32_t va_fourcc,
     out->fourcc = va_fourcc;
     out->width = layout->width;
     out->height = layout->height;
-    out->num_objects = 1;
-    out->objects[0].fd = fd;
-    out->objects[0].size = object_size;
-    out->objects[0].drm_format_modifier = layout->modifier;
+    out->num_objects = layout->object_count;
+    for (uint32_t i = 0; i < layout->object_count; ++i) {
+        if (objects[i].fd < 0 || !objects[i].size) {
+            return -EINVAL;
+        }
+        out->objects[i].fd = objects[i].fd;
+        out->objects[i].size = objects[i].size;
+        out->objects[i].drm_format_modifier = layout->modifier;
+    }
     return separate ? fill_separate_layers(layout, policy, out) :
                       fill_composed_layer(layout, out);
 }

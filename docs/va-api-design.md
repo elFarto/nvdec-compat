@@ -341,17 +341,27 @@ the changes. Failure releases provisional references and retains the old
 slots. A GPU error that may have damaged existing content still marks the
 surface failed.
 
-[Video surfaces](../src/va/video/surface.h) currently support one object per
-allocation. Each storage owns its immutable allocation specification, including
+[Video surfaces](../src/va/video/surface.h) use one object by default.
+Each storage owns its immutable allocation specification, including
 the layout, memory properties and image kind. Native NVDEC shares the same
 storage for decode and presentation. MSPDEC fields and cross-GPU NVDEC output
 have private reconstruction storage and a separate linear presentation.
 [Submission](../src/va/va/submit.c) borrows each layout under the surface lock.
 [Export](../src/va/va/export.c) uses the presentation layout and duplicates its
-cached PRIME fd. The final storage reference releases that fd, the mappings
-and the RM memory reference.
+cached PRIME fds. The final storage reference releases those fds, mappings,
+any virtual reservation and the RM memory references.
 
-The following sketch extends this to multiple objects and deferred presentation.
+Set `NVD_SPLIT_PLANES=1` before opening the VA display if a Vulkan client
+shows corrupted colours with a single DMA-BUF. On same-GPU tiled NV12 paths
+with virtual range support, the driver maps two VRAM allocations into one
+contiguous decoder address range. Both composed and separate-layer exports
+then use two DMA-BUF objects with zero plane offsets. Decode and references
+still share the same storage with presentation. There is no extra copy.
+The trade-off is a second object and up to 64 KiB of extra alignment padding
+per surface. Clients that require a single object should leave this unset.
+Linear exports are unchanged. See the [Vulkan investigation](va-vulkan-import.md).
+
+The following sketch extends this to more objects and deferred presentation.
 
 ```c
 struct nv_surface_storage {
@@ -1072,6 +1082,7 @@ a working VDPAU display. The actual EGL check runs headlessly.
 
 ```sh
 tests/check-va-mpeg2.sh build /dev/dri/renderD128
+NVD_SPLIT_PLANES=1 tests/check-va-mpeg2.sh build /dev/dri/renderD128
 ```
 
 The test loads the local driver, uses FFmpeg's `hwmap` filter to export
@@ -1084,7 +1095,7 @@ only the 640×360 visible rectangle. Only the test reads textures back.
 In padded runs the test allocates and exports a pool of 16 composed NV12
 images before `vaCreateContext` and supplies FFmpeg's later targets from
 that pool. The separate-layer export must preserve the DMA-BUF identity,
-modifier, pitches and offsets. EGL samples the original retained fd. On R470, linear luma could not bind as `GL_TEXTURE_2D`.
+modifier, pitches and offsets. EGL samples the original retained fds. On R470, linear luma could not bind as `GL_TEXTURE_2D`.
 The linear test samples both planes with GLES external textures and
 compares the visible bytes against the VDPAU output.
 

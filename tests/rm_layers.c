@@ -74,6 +74,7 @@ typedef struct fake_abi_state {
     bool have_local_params;
     NV_MEMORY_ALLOCATION_PARAMS last_system_params;
     bool have_system_params;
+    uint64_t last_range_offset;
     uint32_t last_map_dma_flags;
     NvHandle last_dma_handle;
     NvHandle last_mem_handle;
@@ -197,6 +198,7 @@ static int fake_map_dma(rm_device *dev, NvHandle device, NvHandle dma,
     }
     uint64_t va = (fake.next_va + 0xfffULL) & ~0xfffULL;
     fake.next_va = (uint32_t)(va + ((length + 0xfffULL) & ~0xfffULL));
+    fake.last_range_offset = *va_out;
     fake.last_map_dma_flags = flags;
     fake.last_dma_handle = dma;
     fake.last_mem_handle = memory;
@@ -810,8 +812,8 @@ static int test_surface(void)
     pthread_mutex_lock(&surface->lock);
     CHECK_RC(surface_storage_alloc(&dev, &req, &surface->decode));
     nv_surface_storage *decode = surface->decode;
-    CHECK(decode && decode->region.memory && decode->region.size == layout.allocation_size);
-    CHECK(decode->gpu.va && decode->cpu.ptr);
+    CHECK(decode && decode->objects[0].memory && decode->objects[0].gpu.region.size == layout.allocation_size);
+    CHECK(decode->objects[0].gpu.va && decode->cpu.ptr);
     CHECK(decode->spec.layout.modifier == layout.modifier && decode->spec.exportable);
     CHECK(surface->presentation == NULL);
     CHECK(fake.alloc_count == allocations + 1);
@@ -842,7 +844,7 @@ static int test_surface(void)
     other.cpu_map = false;
     CHECK_RC(surface_storage_alloc(&dev, &other, &surface->presentation));
     CHECK(surface->presentation != decode && surface->decode == decode);
-    CHECK(surface->presentation->gpu.va && surface->presentation->gpu.va != decode->gpu.va);
+    CHECK(surface->presentation->objects[0].gpu.va && surface->presentation->objects[0].gpu.va != decode->objects[0].gpu.va);
     CHECK(!surface->presentation->cpu.ptr);
     CHECK((fake.last_local_params.flags &
           NVOS32_ALLOC_FLAGS_MAP_NOT_REQUIRED) != 0);
@@ -863,7 +865,7 @@ static int test_surface(void)
     CHECK_RC(rm_profile_select(&caps, &dev.profile));
     nv_presentation_policy policy;
     nv_drm_device_info info = { .gpu_id = dev.card.gpu_id };
-    nv_presentation_init(&policy, &dev, NV_PRESENTATION_SAME_GPU, &info);
+    nv_presentation_init(&policy, &dev, NV_PRESENTATION_SAME_GPU, &info, false);
     nv_decoder dec = {
         .dev = &dev,
         .ops = nv_decoder_select(NV_DECODE_CODEC_MPEG2, &dev.profile, false),
@@ -898,7 +900,7 @@ static int test_surface(void)
               NVOS32_ATTR_FORMAT_BLOCK_LINEAR);
         nv_surface_storage *held = surface->decode;
         surface_storage_ref(held);
-        int fd = held->prime_fd = open("/dev/null", O_RDONLY | O_CLOEXEC);
+        int fd = held->objects[0].prime_fd = open("/dev/null", O_RDONLY | O_CLOEXEC);
         CHECK(fd >= 0);
         pthread_mutex_unlock(&surface->lock);
         surface_unref(surface);
@@ -938,7 +940,7 @@ static int test_decode_plans(void)
     nv_picture pic = { .coded = { 640, 360 } };
     nv_presentation_policy policy;
     nv_drm_device_info info = { .gpu_id = dev.card.gpu_id };
-    nv_presentation_init(&policy, &dev, NV_PRESENTATION_SAME_GPU, &info);
+    nv_presentation_init(&policy, &dev, NV_PRESENTATION_SAME_GPU, &info, false);
     nv_bindings bindings;
     nv_decode_plan plan;
     nv_surface_alloc tiled;
@@ -1008,9 +1010,40 @@ static int test_decode_plans(void)
     pthread_mutex_unlock(&pic.target->lock);
     surface_unref(pic.target);
 
+    /* Two export objects still form one contiguous decoder address range. */
+    nv_presentation_init(&policy, &dev, NV_PRESENTATION_SAME_GPU, &info, true);
+    CHECK_RC(surface_create(&dev, &desc, &pic.target));
+    pthread_mutex_lock(&pic.target->lock);
+    nv_surface_alloc split;
+    CHECK_RC(nv_presentation_default(&policy, pic.target, &split));
+    CHECK(split.split_planes && !surface_spec_matches(&tiled, &split));
+    uint32_t split_frees = fake.free_count;
+    uint32_t split_unmaps = fake.unmap_dma_count;
+    fake.fail_allocation = fake.alloc_count + 3; /* UV after reservation and luma */
+    CHECK(prepare_export(&policy, pic.target) == -ENOMEM);
+    CHECK(!pic.target->presentation && fake.free_count == split_frees + 2);
+    CHECK(fake.unmap_dma_count == split_unmaps + 1);
+    fake.fail_allocation = 0;
+    CHECK_RC(prepare_export(&policy, pic.target));
+    nv_surface_storage *pair = pic.target->presentation;
+    uint64_t uv = tiled.layout.planes[1].offset;
+    CHECK(pair->range.owns_object && fake.last_range_offset == uv);
+    CHECK(pair->objects[0].gpu.region.size == uv);
+    CHECK(pair->objects[1].gpu.va == pair->objects[0].gpu.va + uv);
+    CHECK(!(pair->objects[0].memory->size & 0xffff));
+    CHECK(!(pair->objects[1].memory->size & 0xffff));
+    CHECK_RC(prepare_and_commit(&policy, &dec, &pic, &bindings));
+    CHECK(pic.target->decode == pair && bindings.output == NV_OUTPUT_DIRECT);
+    CHECK(bindings.target.layout->planes[1].offset == uv);
+    CHECK(bindings.target.size == tiled.layout.allocation_size);
+    pthread_mutex_unlock(&pic.target->lock);
+    surface_unref(pic.target);
+    CHECK(fake.free_count == split_frees + 5 && fake.unmap_dma_count == split_unmaps + 3);
+
     /* Same decoder, different destination. Reject an unavailable conversion
      * before touching the target, then bind a private block-linear image. */
-    nv_presentation_init(&policy, &dev, NV_PRESENTATION_OTHER_NVIDIA, NULL);
+    nv_presentation_init(&policy, &dev, NV_PRESENTATION_OTHER_NVIDIA, NULL, true);
+    CHECK(!policy.split_planes);
     CHECK_RC(surface_create(&dev, &desc, &pic.target));
     pthread_mutex_lock(&pic.target->lock);
     dev.profile.copy_class = 0;
@@ -1034,14 +1067,14 @@ static int test_decode_plans(void)
     pthread_mutex_unlock(&pic.target->lock);
     surface_unref(pic.target);
 
-    nv_presentation_init(&policy, &dev, NV_PRESENTATION_FOREIGN, NULL);
+    nv_presentation_init(&policy, &dev, NV_PRESENTATION_FOREIGN, NULL, false);
     CHECK_RC(surface_create(&dev, &desc, &pic.target));
     pthread_mutex_lock(&pic.target->lock);
     CHECK_RC(prepare_export(&policy, pic.target));
     nv_surface_storage *published = pic.target->presentation;
     CHECK_RC(prepare_and_commit(&policy, &dec, &pic, &bindings));
     CHECK(bindings.output == NV_OUTPUT_COPY && pic.target->presentation == published);
-    CHECK(published->region.memory->shared && bindings.dst.va == published->gpu.va);
+    CHECK(published->objects[0].memory->shared && bindings.dst.va == published->objects[0].gpu.va);
     pthread_mutex_unlock(&pic.target->lock);
     surface_unref(pic.target);
 
@@ -1054,7 +1087,7 @@ static int test_decode_plans(void)
     CHECK(dec.ops);
     const nv_presentation_mode consumers[] = { NV_PRESENTATION_FOREIGN, NV_PRESENTATION_OTHER_NVIDIA };
     for (unsigned i = 0; i < sizeof consumers / sizeof *consumers; ++i) {
-        nv_presentation_init(&policy, &dev, consumers[i], NULL);
+        nv_presentation_init(&policy, &dev, consumers[i], NULL, false);
         CHECK_RC(surface_create(&dev, &desc, &pic.target));
         pthread_mutex_lock(&pic.target->lock);
         CHECK_RC(prepare_and_commit(&policy, &dec, &pic, &bindings));
@@ -1064,7 +1097,7 @@ static int test_decode_plans(void)
         pthread_mutex_unlock(&pic.target->lock);
         surface_unref(pic.target);
     }
-    nv_presentation_init(&policy, &dev, NV_PRESENTATION_SAME_GPU, &info);
+    nv_presentation_init(&policy, &dev, NV_PRESENTATION_SAME_GPU, &info, false);
     CHECK_RC(surface_create(&dev, &desc, &pic.target));
     pthread_mutex_lock(&pic.target->lock);
     CHECK(dec.ops->plan(&dec, &pic, &tiled, &plan) == -ENOTSUP);

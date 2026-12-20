@@ -383,7 +383,7 @@ int channel_create(nv_channel **out, rm_device *dev,
     ch->pb_range_active = true;
 
     ch->step = "map pushbuffer GPU";
-    rc = rm_memory_gpu_map_range(dev, &ch->pb_range,
+    rc = rm_memory_gpu_map_range(dev, &ch->pb_range, 0,
                                  (rm_region){
                                      .memory = ch->pb_memory,
                                      .offset = 0,

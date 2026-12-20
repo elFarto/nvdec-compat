@@ -49,8 +49,9 @@ static VAStatus build_export(nv_driver *drv, nv_surface *surface,
         pthread_mutex_unlock(&surface->lock);
         return VA_STATUS_ERROR_ALLOCATION_FAILED;
     }
-    int prime_fd;
-    rc = nv_presentation_export_locked(update.presentation, drm_fd, &prime_fd);
+    nv_export_object objects[NV_SURFACE_MAX_OBJECTS];
+    nv_layout *layout = &plan.presentation.layout;
+    rc = nv_presentation_export_locked(update.presentation, drm_fd, layout, objects);
     if (rc) {
         nv_surface_finish_locked(&update, false);
         pthread_mutex_unlock(&surface->lock);
@@ -59,14 +60,14 @@ static VAStatus build_export(nv_driver *drv, nv_surface *surface,
     }
 
     VADRMPRIME3SurfaceDescriptor desc = {0};
-    const nv_layout *layout = &plan.presentation.layout;
-    rc = nv_va_export_fill_descriptor(layout, va_fourcc, flags, prime_fd,
-                                      (uint32_t)layout->allocation_size,
+    rc = nv_va_export_fill_descriptor(layout, va_fourcc, flags, objects,
                                       &drv->presentation, &desc);
     nv_surface_finish_locked(&update, !rc);
     pthread_mutex_unlock(&surface->lock);
     if (rc) {
-        close(prime_fd);
+        for (uint32_t i = 0; i < layout->object_count; ++i) {
+            close(objects[i].fd);
+        }
         return rc == -EINVAL ? VA_STATUS_ERROR_INVALID_PARAMETER :
                                VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT;
     }

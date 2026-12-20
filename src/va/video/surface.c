@@ -15,20 +15,82 @@ void surface_storage_unref(nv_surface_storage *storage)
     if (!storage || atomic_fetch_sub_explicit(&storage->refs, 1, memory_order_acq_rel) != 1) {
         return;
     }
-    if (storage->prime_fd >= 0) {
-        close(storage->prime_fd);
+    if (storage->cpu.base) {
+        rm_memory_cpu_unmap(storage->objects[0].memory, &storage->cpu);
     }
-    rm_memory *memory = storage->region.memory;
-    rm_device *dev = memory ? memory->dev : NULL;
-    if (storage->cpu.base && memory) {
-        rm_memory_cpu_unmap(memory, &storage->cpu);
+    unsigned count = storage->spec.split_planes ? 2 : 1;
+    rm_device *dev = NULL;
+    for (unsigned i = 0; i < count; ++i) {
+        nv_surface_object *obj = &storage->objects[i];
+        if (obj->prime_fd >= 0) {
+            close(obj->prime_fd);
+        }
+        if (obj->gpu.va) {
+            dev = obj->memory->dev;
+            rm_memory_gpu_unmap(dev, &obj->gpu);
+        }
     }
-    if (storage->gpu.va && dev) {
-        rm_memory_gpu_unmap(dev, &storage->gpu);
+    if (dev) {
         rm_tlb_invalidate_if_pending(dev);
     }
-    rm_memory_unref(memory);
+    rm_va_range_free(&storage->range);
+    for (unsigned i = 0; i < count; ++i) {
+        rm_memory_unref(storage->objects[i].memory);
+    }
     free(storage);
+}
+
+static int allocate_object(rm_device *dev, nv_surface_storage *storage, unsigned index,
+                           uint64_t offset, uint64_t size)
+{
+    const nv_surface_alloc *req = &storage->spec;
+    nv_surface_object *obj = &storage->objects[index];
+    uint64_t alignment = req->alignment ? req->alignment :
+                          dev->profile.layout.allocation_alignment;
+    uint32_t flags = req->memory_flags;
+    if (req->cpu_map) {
+        flags |= RM_MEMORY_MAP_REQUIRED;
+    }
+
+    /* Vulkan imports each whole object. Map only the requested span so
+     * padding at the end of Y never changes the decoder's UV offset. */
+    uint64_t bytes = req->split_planes ? (size + 0xffffu) & ~0xffffull : size;
+    int rc = rm_memory_alloc(dev, req->kind, bytes, alignment, flags, &obj->memory);
+    if (rc) {
+        return rc;
+    }
+    rm_region region = { .memory = obj->memory, .size = size };
+    uint32_t map_flags = RM_GPU_MAP_4KB | RM_GPU_MAP_DEFER_TLB;
+    if (req->kind != RM_MEMORY_KIND_LOCAL) {
+        map_flags |= RM_GPU_MAP_COHERENT;
+    }
+    return rm_memory_gpu_map_range(dev, req->split_planes ? &storage->range : NULL,
+                                   offset, region, map_flags, &obj->gpu);
+}
+
+static int allocate_split(rm_device *dev, nv_surface_storage *storage)
+{
+    const nv_surface_alloc *req = &storage->spec;
+    const nv_layout *layout = &req->layout;
+    uint64_t uv = layout->planes[1].offset;
+    if (!dev->profile.virtual_ranges || req->cpu_map || req->kind != RM_MEMORY_KIND_LOCAL ||
+        layout->plane_count != 2 || layout->planes[0].offset || !uv || (uv & 0xfff) ||
+        uv >= layout->image_size || layout->allocation_size > UINT32_MAX - 0xffffu) {
+        return -ENOTSUP;
+    }
+
+    int rc = rm_va_range_alloc(dev, &storage->range, layout->allocation_size,
+                               req->alignment, dev->client, true);
+    if (!rc) {
+        rc = allocate_object(dev, storage, 0, 0, uv);
+    }
+    if (!rc) {
+        rc = allocate_object(dev, storage, 1, uv, layout->allocation_size - uv);
+    }
+    if (!rc && storage->objects[1].gpu.va != storage->objects[0].gpu.va + uv) {
+        return -EINVAL;
+    }
+    return rc;
 }
 
 int surface_storage_alloc(rm_device *dev, const nv_surface_alloc *req,
@@ -46,47 +108,27 @@ int surface_storage_alloc(rm_device *dev, const nv_surface_alloc *req,
     }
     atomic_init(&storage->refs, 1);
     storage->spec = *req;
-    storage->prime_fd = -1;
-    uint64_t alignment = req->alignment ? req->alignment :
-                          dev->profile.layout.allocation_alignment;
-    uint32_t memory_flags = req->memory_flags;
-    if (req->cpu_map) {
-        memory_flags |= RM_MEMORY_MAP_REQUIRED;
+    for (unsigned i = 0; i < NV_SURFACE_MAX_OBJECTS; ++i) {
+        storage->objects[i].prime_fd = -1;
     }
-
-    int rc = rm_memory_alloc(dev, req->kind, req->layout.allocation_size, alignment,
-                             memory_flags, &storage->region.memory);
-    if (rc) {
-        goto err;
-    }
-    storage->region.offset = 0;
-    storage->region.size = req->layout.allocation_size;
-
-    rc = rm_memory_gpu_map(dev, storage->region,
-                           RM_GPU_MAP_4KB | RM_GPU_MAP_DEFER_TLB |
-                           (req->kind != RM_MEMORY_KIND_LOCAL ? RM_GPU_MAP_COHERENT : 0),
-                           &storage->gpu);
-    if (rc) {
-        goto err;
-    }
-    if (req->cpu_map) {
-        rc = rm_memory_cpu_map(storage->region.memory, 0, req->layout.allocation_size,
+    int rc = req->split_planes ? allocate_split(dev, storage) :
+             allocate_object(dev, storage, 0, 0, layout->allocation_size);
+    if (!rc && req->cpu_map) {
+        rc = rm_memory_cpu_map(storage->objects[0].memory, 0, layout->allocation_size,
                                &storage->cpu);
-        if (rc) {
-            goto err;
-        }
+    }
+    if (rc) {
+        surface_storage_unref(storage);
+        return rc;
     }
     *out = storage;
     return 0;
-
-err:
-    surface_storage_unref(storage);
-    return rc;
 }
 
 bool surface_spec_matches(const nv_surface_alloc *spec, const nv_surface_alloc *req)
 {
-    return spec->image_kind == req->image_kind && spec->kind == req->kind &&
+    return spec->split_planes == req->split_planes &&
+           spec->image_kind == req->image_kind && spec->kind == req->kind &&
            spec->alignment == req->alignment &&
            spec->memory_flags == req->memory_flags &&
            spec->exportable == req->exportable && (!req->cpu_map || spec->cpu_map) &&

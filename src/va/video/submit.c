@@ -3,8 +3,8 @@
 static nv_image_view image_view(const nv_surface_storage *storage)
 {
     return (nv_image_view){
-        .va = storage->gpu.va,
-        .size = storage->region.size,
+        .va = storage->objects[0].gpu.va,
+        .size = storage->spec.layout.allocation_size,
         .layout = &storage->spec.layout,
     };
 }

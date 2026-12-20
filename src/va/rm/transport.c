@@ -244,9 +244,9 @@ static int map_cpu_common(rm_device *dev, enum rm_memory_kind kind,
 
 static int map_dma_470(rm_device *dev, NvHandle device, NvHandle dma,
                           NvHandle memory, uint64_t offset, uint64_t length,
-                          uint32_t flags, uint64_t *va_out)
+                          uint32_t flags, uint64_t *dma_offset)
 {
-    if (!dev || !va_out || !length) {
+    if (!dev || !dma_offset || !length) {
         return -EINVAL;
     }
 
@@ -258,12 +258,12 @@ static int map_dma_470(rm_device *dev, NvHandle device, NvHandle dma,
         .offset = offset,
         .length = length,
         .flags = flags,
-        .dmaOffset = 0,
+        .dmaOffset = *dma_offset,
     };
     int rc = rm_ioctl_fd(dev->ctl_fd, NV_ESC_RM_MAP_MEMORY_DMA,
                          &legacy, sizeof legacy);
     if (!rc && !legacy.status) {
-        *va_out = legacy.dmaOffset;
+        *dma_offset = legacy.dmaOffset;
     }
     return rc ? rc : (int)legacy.status;
 }
@@ -271,9 +271,9 @@ static int map_dma_470(rm_device *dev, NvHandle device, NvHandle dma,
 
 static int map_dma_common(rm_device *dev, NvHandle device, NvHandle dma,
                           NvHandle memory, uint64_t offset, uint64_t length,
-                          uint32_t flags, uint64_t *va_out)
+                          uint32_t flags, uint64_t *dma_offset)
 {
-    if (!dev || !va_out || !length) {
+    if (!dev || !dma_offset || !length) {
         return -EINVAL;
     }
 
@@ -285,12 +285,12 @@ static int map_dma_common(rm_device *dev, NvHandle device, NvHandle dma,
         .offset = offset,
         .length = length,
         .flags = flags,
-        .dmaOffset = 0,
+        .dmaOffset = *dma_offset,
     };
     int rc = rm_ioctl_fd(dev->ctl_fd, NV_ESC_RM_MAP_MEMORY_DMA,
                          &args, sizeof args);
     if (!rc && !args.status) {
-        *va_out = args.dmaOffset;
+        *dma_offset = args.dmaOffset;
     }
     return rc ? rc : (int)args.status;
 }

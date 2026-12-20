@@ -54,12 +54,12 @@ static int compare_picture(nv_decoder *dec, const nv_picture *picture,
     CHECK(dec->opened && picture->target == surfaces[0]);
     CHECK(surfaces[0]->decode == surfaces[0]->presentation);
     CHECK(bindings->target.layout == &surfaces[0]->decode->spec.layout);
-    CHECK(bindings->target.va == surfaces[0]->decode->gpu.va);
+    CHECK(bindings->target.va == surfaces[0]->decode->objects[0].gpu.va);
     CHECK(bindings->output == NV_OUTPUT_DIRECT && !bindings->dst.size);
     CHECK(bindings->refs[MPEG2_FORWARD].va == (picture->refs[MPEG2_FORWARD] ?
-                                           surfaces[1]->decode->gpu.va : 0));
+                                           surfaces[1]->decode->objects[0].gpu.va : 0));
     CHECK(bindings->refs[MPEG2_BACKWARD].va == (picture->refs[MPEG2_BACKWARD] ?
-                                            surfaces[2]->decode->gpu.va : 0));
+                                            surfaces[2]->decode->objects[0].gpu.va : 0));
     if (reject_picture) {
         return -1;
     }
@@ -254,7 +254,7 @@ int main(int argc, char **argv)
     nv_driver drv = { .rm = &dev };
     dev.profile.decoder = NVCFB0_VIDEO_DECODER;
     nv_drm_device_info info = {0};
-    nv_presentation_init(&drv.presentation, &dev, NV_PRESENTATION_SAME_GPU, &info);
+    nv_presentation_init(&drv.presentation, &dev, NV_PRESENTATION_SAME_GPU, &info, false);
     nv_decode_caps caps = {0};
     caps.codecs[NV_DECODE_CODEC_MPEG2] = (nv_decode_codec_caps){
         .supported = true, .max_width = 4096, .max_height = 4096,
@@ -294,9 +294,9 @@ int main(int argc, char **argv)
         /* Stand in for resident, already decoded reference pictures. */
         nv_surface_storage *storage = calloc(1, sizeof *storage);
         CHECK(storage);
-        storage->prime_fd = -1;
-        storage->gpu.va = (i + 1) * 0x100000;
-        storage->region = (rm_region){ .memory = &memory, .size = 1024 * 1024 };
+        storage->objects[0].prime_fd = -1;
+        storage->objects[0].gpu.va = (i + 1) * 0x100000;
+        storage->objects[0].memory = &memory;
         atomic_init(&storage->refs, 2);
         CHECK(!nv_presentation_default(&drv.presentation, surfaces[i], &storage->spec));
         surfaces[i]->decode = storage;

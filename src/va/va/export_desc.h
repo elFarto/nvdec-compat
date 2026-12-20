@@ -8,7 +8,7 @@
 #include "video/presentation.h"
 
 int nv_va_export_fill_descriptor(const nv_layout *layout, uint32_t va_fourcc,
-                                 uint32_t flags, int fd, uint32_t object_size,
+                                 uint32_t flags, const nv_export_object *objects,
                                  const nv_presentation_policy *policy,
                                  VADRMPRIME3SurfaceDescriptor *out);
 

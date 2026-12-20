@@ -32,16 +32,24 @@ typedef struct nv_surface_alloc {
     enum rm_memory_kind kind;
     uint32_t memory_flags;   /* RM_MEMORY_* flags */
     bool exportable;
+    bool split_planes;
     bool cpu_map;
 } nv_surface_alloc;
 
-typedef struct nv_surface_storage {
-    rm_region region;        /* one contiguous allocation */
+enum { NV_SURFACE_MAX_OBJECTS = 2 };
+
+typedef struct nv_surface_object {
+    rm_memory *memory;
     rm_gpu_mapping gpu;
-    rm_cpu_mapping cpu;      /* valid only when requested */
-    nv_surface_alloc spec;   /* immutable after allocation */
-    atomic_uint refs;
     int prime_fd;            /* cached export, protected by the surface lock */
+} nv_surface_object;
+
+typedef struct nv_surface_storage {
+    nv_surface_alloc spec;   /* immutable layout in the decoder's address space */
+    nv_surface_object objects[NV_SURFACE_MAX_OBJECTS];
+    rm_va_range range;       /* reserved only for multiple objects */
+    rm_cpu_mapping cpu;      /* single-object CPU mappings only */
+    atomic_uint refs;
 } nv_surface_storage;
 
 typedef struct nv_surface {

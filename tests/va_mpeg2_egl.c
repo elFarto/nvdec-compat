@@ -149,19 +149,31 @@ static void sample_linear(EGLImage image, unsigned plane, unsigned width,
     glDeleteTextures(1, &texture);
 }
 
+static unsigned expected_objects(void)
+{
+    const char *split = getenv("NVD_SPLIT_PLANES");
+    return !getenv("NV_TEST_LINEAR") && split && !strcmp(split, "1") ? 2 : 1;
+}
+
 static void check_plane(const VADRMPRIMESurfaceDescriptor *desc, unsigned plane)
 {
-    const uint64_t modifier = desc->objects[0].drm_format_modifier;
+    unsigned object = desc->num_objects == 2 ? plane : 0;
+    const uint64_t modifier = desc->objects[object].drm_format_modifier;
+    CHECK(modifier == desc->objects[0].drm_format_modifier);
     CHECK(desc->layers[plane].num_planes == 1);
     bool nvidia = strstr((const char *)glGetString(GL_VENDOR), "NVIDIA") != NULL;
     uint32_t uv = nvidia ? DRM_FORMAT_RG88 : DRM_FORMAT_GR88;
     CHECK(desc->layers[plane].drm_format == (plane ? uv : DRM_FORMAT_R8));
-    CHECK(desc->layers[plane].object_index[0] == 0);
+    CHECK(desc->layers[plane].object_index[0] == object);
+    if (desc->num_objects == 2) {
+        CHECK(desc->layers[plane].offset[0] == 0);
+        CHECK(desc->objects[object].size && !(desc->objects[object].size & 0xffff));
+    }
     const EGLAttrib attrs[] = {
         EGL_WIDTH, desc->width >> plane,
         EGL_HEIGHT, desc->height >> plane,
         EGL_LINUX_DRM_FOURCC_EXT, desc->layers[plane].drm_format,
-        EGL_DMA_BUF_PLANE0_FD_EXT, desc->objects[0].fd,
+        EGL_DMA_BUF_PLANE0_FD_EXT, desc->objects[object].fd,
         EGL_DMA_BUF_PLANE0_OFFSET_EXT, desc->layers[plane].offset[0],
         EGL_DMA_BUF_PLANE0_PITCH_EXT, desc->layers[plane].pitch[0],
         EGL_DMA_BUF_PLANE0_MODIFIER_LO_EXT, (uint32_t)modifier,
@@ -238,7 +250,7 @@ static void publish_target(VADisplay dpy, VASurfaceID id)
     CHECK(publish(dpy, id, VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2,
                   VA_EXPORT_SURFACE_READ_ONLY | VA_EXPORT_SURFACE_COMPOSED_LAYERS,
                   desc) == VA_STATUS_SUCCESS);
-    CHECK(desc->num_objects == 1 && desc->num_layers == 1);
+    CHECK(desc->num_objects == expected_objects() && desc->num_layers == 1);
     CHECK(desc->layers[0].drm_format == DRM_FORMAT_NV12 && desc->layers[0].num_planes == 2);
     early[published++].id = id;
 }
@@ -257,7 +269,7 @@ VAStatus vaExportSurfaceHandle(VADisplay dpy, VASurfaceID id, uint32_t type,
     const VADRMPRIMESurfaceDescriptor *desc = &view;
     CHECK(desc->fourcc == VA_FOURCC_NV12 && desc->num_layers == 2);
     CHECK(desc->width >= WIDTH && desc->height >= HEIGHT);
-    CHECK(desc->num_objects == 1 && frame < FRAMES);
+    CHECK(desc->num_objects == expected_objects() && frame < FRAMES);
     if (getenv("NV_TEST_PADDED")) {
         unsigned i = 0;
         while (i < published && early[i].id != id) {
@@ -267,18 +279,22 @@ VAStatus vaExportSurfaceHandle(VADisplay dpy, VASurfaceID id, uint32_t type,
         const VADRMPRIMESurfaceDescriptor *first = &early[i].desc;
         CHECK(desc->width == first->width && desc->height == first->height);
         seen_sizes |= desc->width == 704 ? 1u : 2u;
-        CHECK(first->objects[0].fd != desc->objects[0].fd);
-        CHECK(fcntl(desc->objects[0].fd, F_GETFD) == FD_CLOEXEC);
-        struct stat before, after;
-        CHECK(fstat(first->objects[0].fd, &before) == 0);
-        CHECK(fstat(desc->objects[0].fd, &after) == 0);
-        CHECK(before.st_dev == after.st_dev && before.st_ino == after.st_ino);
-        CHECK(first->objects[0].drm_format_modifier == desc->objects[0].drm_format_modifier);
+        for (unsigned obj = 0; obj < desc->num_objects; ++obj) {
+            CHECK(first->objects[obj].fd != desc->objects[obj].fd);
+            CHECK(fcntl(desc->objects[obj].fd, F_GETFD) == FD_CLOEXEC);
+            struct stat before, after;
+            CHECK(fstat(first->objects[obj].fd, &before) == 0);
+            CHECK(fstat(desc->objects[obj].fd, &after) == 0);
+            CHECK(before.st_dev == after.st_dev && before.st_ino == after.st_ino);
+            CHECK(first->objects[obj].drm_format_modifier == desc->objects[obj].drm_format_modifier);
+            CHECK(first->objects[obj].size == desc->objects[obj].size);
+            view.objects[obj].fd = first->objects[obj].fd;
+        }
         for (unsigned plane = 0; plane < 2; ++plane) {
+            CHECK(first->layers[0].object_index[plane] == desc->layers[plane].object_index[0]);
             CHECK(first->layers[0].pitch[plane] == desc->layers[plane].pitch[0]);
             CHECK(first->layers[0].offset[plane] == desc->layers[plane].offset[0]);
         }
-        view.objects[0].fd = first->objects[0].fd;
     }
     if (getenv("NV_TEST_LINEAR")) {
         CHECK(desc->objects[0].drm_format_modifier == DRM_FORMAT_MOD_LINEAR);
@@ -302,7 +318,9 @@ VAStatus vaExportSurfaceHandle(VADisplay dpy, VASurfaceID id, uint32_t type,
         CHECK(fgetc(reference) == EOF && feof(reference));
         fclose(reference);
         for (unsigned i = 0; i < published; ++i) {
-            close(early[i].desc.objects[0].fd);
+            for (unsigned j = 0; j < early[i].desc.num_objects; ++j) {
+                close(early[i].desc.objects[j].fd);
+            }
         }
         if (used < published) {
             CHECK(vaDestroySurfaces(dpy, pool + used, published - used) == VA_STATUS_SUCCESS);

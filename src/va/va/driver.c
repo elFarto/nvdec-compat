@@ -164,8 +164,12 @@ int nv_driver_open(VADriverContextP ctx, nv_driver **out)
         return -ENOMEM;
     }
     drv->drm_fd = drm->fd;
+    const char *split = getenv("NVD_SPLIT_PLANES");
     nv_presentation_init(&drv->presentation, rm, selection.presentation,
-                         nvidia_fd ? &info : NULL);
+                         nvidia_fd ? &info : NULL, split && !strcmp(split, "1"));
+    if (drv->presentation.split_planes) {
+        NV_LOG(NV_LOG_INFO, "using separate DMA-BUF objects for tiled NV12 planes");
+    }
     drv->decode_minor_number = selection.card->minor_number;
     drv->gpu_source = selection.source;
     drv->rm = rm;

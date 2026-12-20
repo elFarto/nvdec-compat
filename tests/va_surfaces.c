@@ -292,7 +292,8 @@ static void test_nv12_presentation(rm_device *dev)
         dev->profile.kind = cases[i].profile;
         nv_presentation_mode mode = cases[i].mode;
         info.gpu_id = mode == NV_PRESENTATION_SAME_GPU ? 1 : 2;
-        nv_presentation_init(&policy, dev, mode, mode == NV_PRESENTATION_FOREIGN ? NULL : &info);
+        nv_presentation_init(&policy, dev, mode,
+                             mode == NV_PRESENTATION_FOREIGN ? NULL : &info, false);
         CHECK(nv_presentation_default(&policy, &surface, &spec) == 0);
         CHECK(spec.kind == cases[i].memory && spec.exportable);
         CHECK(spec.layout.width == 284 && spec.layout.height == 160);
@@ -315,12 +316,12 @@ static void test_nv12_presentation(rm_device *dev)
     }
 
     dev->profile.copy_class = 0;
-    nv_presentation_init(&policy, dev, NV_PRESENTATION_FOREIGN, NULL);
+    nv_presentation_init(&policy, dev, NV_PRESENTATION_FOREIGN, NULL, false);
     CHECK(policy.nv12_path == NV_PRESENT_LINEAR_NV12);
-    nv_presentation_init(&policy, dev, NV_PRESENTATION_SAME_GPU, &info);
+    nv_presentation_init(&policy, dev, NV_PRESENTATION_SAME_GPU, &info, false);
     CHECK(policy.nv12_path == NV_PRESENT_GENERIC);
     info.gpu_id = 1;
-    nv_presentation_init(&policy, dev, NV_PRESENTATION_SAME_GPU, &info);
+    nv_presentation_init(&policy, dev, NV_PRESENTATION_SAME_GPU, &info, false);
     uint64_t modifiers[] = {0x1234, DRM_FORMAT_MOD_LINEAR, policy.nv12_modifier};
     surface.modifiers = modifiers;
     surface.modifier_count = 3;

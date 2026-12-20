@@ -9,7 +9,8 @@
 #include "drm/dmabuf.h"
 
 void nv_presentation_init(nv_presentation_policy *policy, const rm_device *dev,
-                          nv_presentation_mode mode, const nv_drm_device_info *consumer)
+                          nv_presentation_mode mode, const nv_drm_device_info *consumer,
+                          bool split_planes)
 {
     const rm_profile *profile = &dev->profile;
     *policy = (nv_presentation_policy){
@@ -23,6 +24,7 @@ void nv_presentation_init(nv_presentation_policy *policy, const rm_device *dev,
     } else if (consumer && consumer->gpu_id == dev->card.gpu_id && profile->decoder &&
                !profile->reconstruction_class) {
         policy->nv12_path = NV_PRESENT_TILED_NV12;
+        policy->split_planes = split_planes && profile->virtual_ranges;
         policy->nv12_modifier = DRM_FORMAT_MOD_NVIDIA_BLOCK_LINEAR_2D(
             0, consumer->sector_layout, consumer->page_kind_generation,
             consumer->generic_page_kind, 1);
@@ -85,6 +87,7 @@ int nv_presentation_default(const nv_presentation_policy *policy, const nv_surfa
     req.layout.allocation_size = (req.layout.allocation_size + 0xffffu) & ~0xffffull;
     if (path == NV_PRESENT_TILED_NV12) {
         req.image_kind = NV_IMAGE_BLOCK_LINEAR;
+        req.split_planes = policy->split_planes;
         req.memory_flags |= RM_MEMORY_BLOCK_LINEAR;
     } else if (path == NV_PRESENT_LINEAR_NV12) {
         /* R470 NVIDIA EGL imports RM system memory through NVKMS. i915
@@ -119,39 +122,57 @@ uint32_t nv_presentation_nv12_chroma(const nv_presentation_policy *policy,
     return DRM_FORMAT_GR88;
 }
 
-static int export_storage(nv_surface_storage *storage, int drm_fd)
+static int export_object(nv_surface_object *obj, int drm_fd, uint32_t pitch, bool tiled)
 {
-    const nv_layout *layout = &storage->spec.layout;
-    rm_memory *memory = storage->region.memory;
+    rm_memory *memory = obj->memory;
     if (memory->shared) {
-        return nv_drm_export_shared(drm_fd, memory->shared,
-                                    layout->allocation_size, &storage->prime_fd);
+        return nv_drm_export_shared(drm_fd, memory->shared, memory->size, &obj->prime_fd);
     }
     int rm_fd;
     int rc = rm_memory_export_fd(memory, &rm_fd);
     if (rc) {
         return rc;
     }
-    rc = nv_drm_export_memory(drm_fd, rm_fd, layout->allocation_size,
-                              layout->planes[0].pitch,
-                              storage->spec.image_kind == NV_IMAGE_BLOCK_LINEAR,
-                              memory->dev->driver.major, &storage->prime_fd);
+    rc = nv_drm_export_memory(drm_fd, rm_fd, memory->size, pitch, tiled,
+                              memory->dev->driver.major, &obj->prime_fd);
     close(rm_fd);
     return rc;
 }
 
-int nv_presentation_export_locked(nv_surface_storage *storage, int drm_fd, int *fd)
+int nv_presentation_export_locked(nv_surface_storage *storage, int drm_fd,
+                                   nv_layout *layout, nv_export_object *objects)
 {
     if (!storage || !storage->spec.exportable) {
         return -EINVAL;
     }
-    /* Re-registering the same pages would create independent reservations. */
-    if (storage->prime_fd < 0) {
-        int rc = export_storage(storage, drm_fd);
-        if (rc) {
-            return rc;
+    bool tiled = storage->spec.image_kind == NV_IMAGE_BLOCK_LINEAR;
+    uint32_t count = storage->spec.split_planes ? 2 : 1;
+    for (uint32_t i = 0; i < count; ++i) {
+        nv_surface_object *obj = &storage->objects[i];
+        /* Re-registering the same pages would create independent reservations. */
+        if (obj->prime_fd < 0) {
+            int rc = export_object(obj, drm_fd, layout->planes[i].pitch, tiled);
+            if (rc) {
+                return rc;
+            }
         }
     }
-    *fd = fcntl(storage->prime_fd, F_DUPFD_CLOEXEC, 0);
-    return *fd < 0 ? -errno : 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        const nv_surface_object *obj = &storage->objects[i];
+        int fd = fcntl(obj->prime_fd, F_DUPFD_CLOEXEC, 0);
+        if (fd < 0) {
+            int rc = -errno;
+            while (i) {
+                close(objects[--i].fd);
+            }
+            return rc;
+        }
+        objects[i] = (nv_export_object){ .fd = fd, .size = obj->memory->size };
+    }
+    if (storage->spec.split_planes) {
+        layout->object_count = count;
+        layout->planes[1].object_index = 1;
+        layout->planes[1].offset = 0;
+    }
+    return 0;
 }

@@ -111,7 +111,7 @@ int rm_memory_cpu_map(rm_memory *mem, uint64_t offset, uint64_t size,
 void rm_memory_cpu_unmap(rm_memory *mem, rm_cpu_mapping *map);
 int rm_memory_gpu_map(rm_device *dev, rm_region region,
                       uint32_t flags, rm_gpu_mapping *out);
-int rm_memory_gpu_map_range(rm_device *dev, rm_va_range *range,
+int rm_memory_gpu_map_range(rm_device *dev, rm_va_range *range, uint64_t range_offset,
                             rm_region region, uint32_t flags,
                             rm_gpu_mapping *out);
 void rm_memory_gpu_unmap(rm_device *dev, rm_gpu_mapping *map);

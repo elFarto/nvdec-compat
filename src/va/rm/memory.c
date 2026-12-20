@@ -349,7 +349,7 @@ void rm_memory_cpu_unmap(rm_memory *memory, rm_cpu_mapping *map)
     *map = (rm_cpu_mapping){0};
 }
 
-static int map_gpu_locked(rm_device *dev, rm_va_range *range,
+static int map_gpu_locked(rm_device *dev, rm_va_range *range, uint64_t range_offset,
                           rm_region region, uint32_t flags,
                           rm_gpu_mapping *out)
 {
@@ -372,9 +372,12 @@ static int map_gpu_locked(rm_device *dev, rm_va_range *range,
     if (range && (range->dev != dev || !range->object.handle)) {
         return -EINVAL;
     }
+    if (range_offset && (!range || !range->owns_object || range_offset > UINT64_MAX - region.size)) {
+        return -EINVAL;
+    }
     NvHandle h_dma = range ? range->object.handle :
                              dev->va_space->object.handle;
-    uint64_t va = 0;
+    uint64_t va = range_offset;
     int rc = dev->backend.abi->map_dma(dev, dev->device, h_dma,
                                        region.memory->object.handle,
                                        region.offset, region.size, flags, &va);
@@ -411,7 +414,7 @@ static int map_gpu_locked(rm_device *dev, rm_va_range *range,
     return 0;
 }
 
-int rm_memory_gpu_map_range(rm_device *dev, rm_va_range *range,
+int rm_memory_gpu_map_range(rm_device *dev, rm_va_range *range, uint64_t range_offset,
                             rm_region region, uint32_t flags,
                             rm_gpu_mapping *out)
 {
@@ -419,7 +422,7 @@ int rm_memory_gpu_map_range(rm_device *dev, rm_va_range *range,
         return -EINVAL;
     }
     pthread_mutex_lock(&dev->rm_lock);
-    int rc = map_gpu_locked(dev, range, region, flags, out);
+    int rc = map_gpu_locked(dev, range, range_offset, region, flags, out);
     pthread_mutex_unlock(&dev->rm_lock);
     return rc;
 }
@@ -427,7 +430,7 @@ int rm_memory_gpu_map_range(rm_device *dev, rm_va_range *range,
 int rm_memory_gpu_map(rm_device *dev, rm_region region,
                       uint32_t flags, rm_gpu_mapping *out)
 {
-    return rm_memory_gpu_map_range(dev, NULL, region, flags, out);
+    return rm_memory_gpu_map_range(dev, NULL, 0, region, flags, out);
 }
 
 void rm_memory_gpu_unmap(rm_device *dev, rm_gpu_mapping *map)
