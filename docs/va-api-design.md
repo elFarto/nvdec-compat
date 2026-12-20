@@ -53,7 +53,8 @@ src/
 │       └── mpeg2.c  mpeg4.c  vc1.c  vp8.c
 ├── video/                   shared decoder lifecycle and picture types
 │   ├── decoder.{c,h}  surface.{c,h}  picture.h  mpeg2.h
-│   ├── submit.{c,h}         validate plans and bind images
+│   ├── plan.{c,h}           select and stage surface storage
+│   ├── submit.{c,h}         bind images for the decoder
 │   └── presentation.{c,h}   display policy and DMA-BUF export
 ├── nvdec/                   engine-specific setup and submission
 │   ├── nvdec.{c,h}  mspdec.{c,h}  copy_c1b5.{c,h}  layout.{c,h}
@@ -316,11 +317,29 @@ can reuse a surface as a fresh target. Defer allocation until import, export
 or decode establishes the first storage requirement.
 
 The driver initialises a [presentation policy](../src/va/video/presentation.c)
-once per display from the RM profile and the selected consumer. Export and
-decode share the same selection of memory, plane padding and modifier. An
-explicit linear request on a same-GPU NVDEC path can still create an export
-without enabling decode into that allocation. Decoder-specific reconstruction
-and conversion requirements remain separate from the presentation policy.
+once per display from the RM profile and the selected consumer. The
+[common planner](../src/va/video/plan.c) uses that policy for decode and
+export. Each surface copies its full modifier list at creation. A missing
+list leaves the choice open. A same-GPU NVDEC target prefers the native
+modifier anywhere in the list. Linear-only requests for these decode
+targets fail before publication because the current copy path supports
+system-memory destinations only. Generic export-only storage can be linear.
+
+Both planning entry points choose an existing presentation first. Without
+one, a matching exportable reconstruction can supply the presentation.
+Otherwise the planner proposes the default allocation. Export rejects a
+private-only reconstruction that would require late conversion. Decode
+asks the backend to plan against the selected destination and validates
+the prediction slots before allocation. It shares direct output or reuses
+compatible private storage for eager conversion.
+
+Each role has one action, either keep, allocate or share. Planning takes
+no references and performs no RM calls. Under the same surface lock,
+staging borrows unchanged slots and holds provisional references for
+changes. Successful descriptor construction or synchronous decode commits
+the changes. Failure releases provisional references and retains the old
+slots. A GPU error that may have damaged existing content still marks the
+surface failed.
 
 [Video surfaces](../src/va/video/surface.h) currently support one object per
 allocation. Each storage owns its immutable allocation specification, including

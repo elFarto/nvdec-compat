@@ -57,7 +57,8 @@ VAStatus nv_va_submit_picture(nv_va_context *ctx, const nv_picture *pic)
     }
 
     nv_bindings bindings;
-    int rc = nv_prepare_picture_locked(&ctx->drv->presentation, dec, pic, &bindings);
+    nv_surface_update update;
+    int rc = nv_prepare_picture_locked(&ctx->drv->presentation, dec, pic, &bindings, &update);
     if (rc) {
         NV_LOG(NV_LOG_ERROR, "prepare %s: %s (%d)", dec->ops->name, rm_error_string(rc), rc);
         status = rc == -ENOTSUP ? VA_STATUS_ERROR_UNIMPLEMENTED :
@@ -67,12 +68,14 @@ VAStatus nv_va_submit_picture(nv_va_context *ctx, const nv_picture *pic)
     }
     rc = nv_decoder_start(dec);
     if (rc) {
+        nv_surface_finish_locked(&update, false);
         NV_LOG(NV_LOG_ERROR, "open %s: %s (%d)", dec->ops->name, rm_error_string(rc), rc);
         status = VA_STATUS_ERROR_OPERATION_FAILED;
         goto done;
     }
 
     rc = dec->ops->decode(dec, pic, &bindings);
+    nv_surface_finish_locked(&update, !rc);
     if (rc) {
         NV_LOG(NV_LOG_ERROR, "decode %s: %s (%d)", dec->ops->name, rm_error_string(rc), rc);
         status = VA_STATUS_ERROR_DECODING_ERROR;

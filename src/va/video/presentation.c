@@ -35,9 +35,11 @@ static enum nv_presentation_layout presentation_path(const nv_presentation_polic
     if (surface->fourcc != DRM_FORMAT_NV12) {
         return NV_PRESENT_GENERIC;
     }
-    /* A linear export alone does not establish a working copy path. */
-    if (policy->nv12_path == NV_PRESENT_TILED_NV12 && surface->modifier_requested &&
-        surface->modifier == DRM_FORMAT_MOD_LINEAR) {
+    /* A generic linear allocation is fine for export-only usage. Publishing
+     * one for decode would pin a destination the native path cannot fill. */
+    if (policy->nv12_path == NV_PRESENT_TILED_NV12 &&
+        !(surface->usage & NV_SURFACE_USAGE_DECODE) &&
+        !surface_allows_modifier(surface, policy->nv12_modifier)) {
         return NV_PRESENT_GENERIC;
     }
     return policy->nv12_path;
@@ -48,7 +50,7 @@ int nv_presentation_default(const nv_presentation_policy *policy, const nv_surfa
 {
     enum nv_presentation_layout path = presentation_path(policy, surface);
     uint64_t modifier = path == NV_PRESENT_TILED_NV12 ? policy->nv12_modifier : DRM_FORMAT_MOD_LINEAR;
-    if (surface->modifier_requested && surface->modifier != modifier) {
+    if (!surface_allows_modifier(surface, modifier)) {
         return -ENOTSUP;
     }
 
@@ -99,20 +101,10 @@ int nv_presentation_default(const nv_presentation_policy *policy, const nv_surfa
     return 0;
 }
 
-int nv_presentation_ensure_locked(const nv_presentation_policy *policy,
-                                  nv_surface *surface, bool write)
+bool nv_presentation_writable(const nv_presentation_policy *policy, const nv_surface *surface)
 {
-    enum nv_presentation_layout path = presentation_path(policy, surface);
     /* Detached presentation has no write-back to the reconstruction. */
-    if (write && path == NV_PRESENT_LINEAR_NV12) {
-        return -ENOTSUP;
-    }
-    if (surface->presentation) {
-        return 0;
-    }
-    nv_surface_alloc req;
-    int rc = nv_presentation_default(policy, surface, &req);
-    return rc ? rc : surface_ensure_presentation_locked(surface, &req);
+    return presentation_path(policy, surface) != NV_PRESENT_LINEAR_NV12;
 }
 
 uint32_t nv_presentation_nv12_chroma(const nv_presentation_policy *policy,
@@ -148,9 +140,8 @@ static int export_storage(nv_surface_storage *storage, int drm_fd)
     return rc;
 }
 
-int nv_presentation_export_locked(nv_surface *surface, int drm_fd, int *fd)
+int nv_presentation_export_locked(nv_surface_storage *storage, int drm_fd, int *fd)
 {
-    nv_surface_storage *storage = surface->presentation;
     if (!storage || !storage->spec.exportable) {
         return -EINVAL;
     }

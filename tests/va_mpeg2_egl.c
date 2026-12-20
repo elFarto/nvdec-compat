@@ -2,6 +2,7 @@
  * The supplied fixtures are progressive, visible 640x360, 36 frames.
  * No GL readback or reference handling belongs in the driver. */
 #include <dlfcn.h>
+#include <fcntl.h>
 #include <stdint.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -258,6 +259,8 @@ VAStatus vaExportSurfaceHandle(VADisplay dpy, VASurfaceID id, uint32_t type,
         }
         CHECK(i < published);
         const VADRMPRIMESurfaceDescriptor *first = &early[i].desc;
+        CHECK(first->objects[0].fd != desc->objects[0].fd);
+        CHECK(fcntl(desc->objects[0].fd, F_GETFD) == FD_CLOEXEC);
         struct stat before, after;
         CHECK(fstat(first->objects[0].fd, &before) == 0);
         CHECK(fstat(desc->objects[0].fd, &after) == 0);
@@ -319,9 +322,34 @@ VAStatus vaCreateSurfaces(VADisplay dpy, unsigned format, unsigned width,
     if (!published) {
         CHECK(!created_context);
         unsigned capacity = sizeof pool / sizeof *pool;
-        CHECK(real(dpy, format, 704, 448, pool, capacity, attrs, num_attrs) == VA_STATUS_SUCCESS);
-        for (unsigned i = 0; i < capacity; ++i) {
+        CHECK(real(dpy, format, 704, 448, pool, 1, attrs, num_attrs) == VA_STATUS_SUCCESS);
+        publish_target(dpy, pool[0]);
+
+        /* Use the first export to learn the device's native modifier. The
+         * remaining targets must find it after an unsupported candidate. */
+        uint64_t native = early[0].desc.objects[0].drm_format_modifier;
+        uint64_t modifiers[] = { DRM_FORMAT_MOD_INVALID, DRM_FORMAT_MOD_LINEAR, native };
+        VADRMFormatModifierList lists[sizeof pool / sizeof *pool];
+        for (unsigned i = 0; i < capacity - 1; ++i) {
+            lists[i] = (VADRMFormatModifierList){ .num_modifiers = 3, .modifiers = modifiers };
+        }
+        VASurfaceAttrib *extended = calloc(num_attrs + 1, sizeof *extended);
+        CHECK(extended);
+        if (num_attrs) {
+            memcpy(extended, attrs, num_attrs * sizeof *extended);
+        }
+        extended[num_attrs] = (VASurfaceAttrib){
+            .type = VASurfaceAttribDRMFormatModifiers,
+            .flags = VA_SURFACE_ATTRIB_SETTABLE,
+            .value = { .type = VAGenericValueTypePointer, .value.p = lists },
+        };
+        CHECK(real(dpy, format, 704, 448, pool + 1, capacity - 1, extended, num_attrs + 1)
+              == VA_STATUS_SUCCESS);
+        free(extended);
+        memset(modifiers, 0xff, sizeof modifiers);
+        for (unsigned i = 1; i < capacity; ++i) {
             publish_target(dpy, pool[i]);
+            CHECK(early[i].desc.objects[0].drm_format_modifier == native);
         }
     }
     CHECK(count <= published - used);

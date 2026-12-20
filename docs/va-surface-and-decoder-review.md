@@ -16,9 +16,10 @@ are in place. Each binding now borrows its own storage layout. Direct
 presentation aliases the reconstruction, and conversion paths keep two
 allocations. [Presentation policy](../src/va/video/presentation.c) now
 selects the default allocation for both submission and export.
-[Video submission](../src/va/video/submit.c) asks the backend to plan
-against that candidate or the existing destination. Searching multiple
-candidates and deferred conversion remain proposals.
+The [common planner](../src/va/video/plan.c) selects storage for both
+operations, considers the full modifier list and asks the backend to check
+the destination and references. Staging defers slot changes until success.
+Standalone conversion after decode and external imports remain proposals.
 
 ## Findings at the reviewed revision
 
@@ -99,11 +100,12 @@ object table with per-object modifiers when implementing multi-object import.
 
 ## Choosing a route
 
-Build a small ordered list of verified combinations. A pure planner in
-`video/plan.c` takes display policy, surface constraints, existing storage
-descriptions and decoder requirements. It returns reconstruction and
-presentation specs, reuse decisions and an explicit operation. It never
-allocates, opens channels or issues ioctls. The allocator consumes its result.
+`nv_surface_plan_decode` and `nv_surface_plan_export` share the presentation
+selection in `video/plan.c`. They return allocation specs and a keep, allocate
+or share decision per role. Decode also selects the output operation.
+Planning performs no allocation or GPU work. `nv_surface_stage_locked`
+acquires the planned storage and `nv_surface_finish_locked` commits or
+discards it.
 The DRM fd indicates the intended consumer. An unknown eventual importer
 cannot be deduced from the export flags.
 
@@ -216,8 +218,7 @@ for first export after decode.
    temporary overwrite of `decoder.coded`. Use picture dimensions during
    execution and commit them on success.
 4. Common submission locks the unique pinned surfaces in address order,
-   validates references, plans, allocates and binds. Use locked helpers
-   internally to avoid recursively locking today's `surface_ensure_*`.
+   validates references, plans, stages storage and binds images.
    Export shares the same surface lock from selection through publication.
    Never hold a VA pool lock across submission or waits.
 5. Backend `decode` owns engine ordering. Keep MSVLD → MSPDEC → MSPPP

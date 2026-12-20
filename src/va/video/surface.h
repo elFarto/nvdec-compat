@@ -15,8 +15,8 @@ typedef struct nv_surface_desc {
     uint32_t height;
     uint32_t fourcc;
     uint32_t usage;          /* enum nv_surface_usage bitmask */
-    bool modifier_requested;
-    uint64_t modifier;
+    uint32_t modifier_count;
+    const uint64_t *modifiers;
 } nv_surface_desc;
 
 enum nv_image_kind {
@@ -50,8 +50,8 @@ typedef struct nv_surface {
     uint32_t height;
     uint32_t fourcc;
     uint32_t usage;
-    bool modifier_requested;
-    uint64_t modifier;       /* client constraint, valid only if requested */
+    uint32_t modifier_count;
+    uint64_t *modifiers;     /* owned, empty means unconstrained */
     /* Each occupied slot owns one reference, even when aliased. */
     nv_surface_storage *decode;
     nv_surface_storage *presentation;
@@ -68,9 +68,10 @@ int surface_create(rm_device *dev, const nv_surface_desc *desc,
 void surface_storage_ref(nv_surface_storage *storage);
 void surface_storage_unref(nv_surface_storage *storage);
 
-/* Caller holds surface->lock. Compatible roles share a single mapping. */
-int surface_ensure_decode_locked(nv_surface *surface, const nv_surface_alloc *req);
-int surface_ensure_presentation_locked(nv_surface *surface, const nv_surface_alloc *req);
+bool surface_allows_modifier(const nv_surface *surface, uint64_t modifier);
+int surface_storage_alloc(rm_device *dev, const nv_surface_alloc *req,
+                          nv_surface_storage **out);
+bool surface_spec_matches(const nv_surface_alloc *spec, const nv_surface_alloc *req);
 void surface_ref(nv_surface *surface);
 void surface_unref(nv_surface *surface);
 

@@ -31,9 +31,9 @@ int nv_presentation_default(const nv_presentation_policy *policy, const nv_surfa
 uint32_t nv_presentation_nv12_chroma(const nv_presentation_policy *policy,
                                     const nv_layout *layout);
 
+bool nv_presentation_writable(const nv_presentation_policy *policy, const nv_surface *surface);
+
 /* Caller holds surface->lock. Export returns a new fd owned by the caller. */
-int nv_presentation_ensure_locked(const nv_presentation_policy *policy,
-                                  nv_surface *surface, bool write);
-int nv_presentation_export_locked(nv_surface *surface, int drm_fd, int *fd);
+int nv_presentation_export_locked(nv_surface_storage *storage, int drm_fd, int *fd);
 
 #endif

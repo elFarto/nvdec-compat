@@ -60,6 +60,7 @@ typedef struct fake_abi_state {
     uint32_t handle;
     uint32_t next_va;
     uint32_t alloc_count;
+    uint32_t fail_allocation;
     uint32_t free_count;
     uint32_t control_count;
     uint32_t map_cpu_count;
@@ -101,6 +102,9 @@ static int fake_alloc(rm_device *dev, NvHandle parent, NvHandle *handle,
 {
     if (!handle) {
         return -EINVAL;
+    }
+    if (fake.alloc_count + 1 == fake.fail_allocation) {
+        return -ENOMEM;
     }
     if (cls == NV01_MEMORY_SYSTEM_OS_DESCRIPTOR) {
         if (parent != dev->device || *handle || !params ||
@@ -737,6 +741,32 @@ static int test_memory_and_semaphore(void)
     return 0;
 }
 
+static int prepare_and_commit(const nv_presentation_policy *policy, const nv_decoder *dec,
+                              const nv_picture *pic, nv_bindings *bindings)
+{
+    nv_surface_update update;
+    int rc = nv_prepare_picture_locked(policy, dec, pic, bindings, &update);
+    if (!rc) {
+        nv_surface_finish_locked(&update, true);
+    }
+    return rc;
+}
+
+static int prepare_export(const nv_presentation_policy *policy, nv_surface *surface)
+{
+    nv_surface_plan plan;
+    int rc = nv_surface_plan_export(policy, surface, false, &plan);
+    if (rc) {
+        return rc;
+    }
+    nv_surface_update update;
+    rc = nv_surface_stage_locked(surface, &plan, &update);
+    if (!rc) {
+        nv_surface_finish_locked(&update, true);
+    }
+    return rc;
+}
+
 static int test_surface(void)
 {
     fake_reset();
@@ -760,7 +790,7 @@ static int test_surface(void)
     CHECK(surface && surface->generation == 1 && surface->refs == 1);
     CHECK(surface->width == desc.width && surface->height == desc.height);
     CHECK(surface->fourcc == desc.fourcc && surface->usage == desc.usage);
-    CHECK(surface->modifier == 0);
+    CHECK(!surface->modifier_count);
     CHECK(surface->decode == NULL && surface->presentation == NULL);
     CHECK(fake.alloc_count == allocations);
 
@@ -778,7 +808,7 @@ static int test_surface(void)
         .cpu_map = true,
     };
     pthread_mutex_lock(&surface->lock);
-    CHECK_RC(surface_ensure_decode_locked(surface, &req));
+    CHECK_RC(surface_storage_alloc(&dev, &req, &surface->decode));
     nv_surface_storage *decode = surface->decode;
     CHECK(decode && decode->region.memory && decode->region.size == layout.allocation_size);
     CHECK(decode->gpu.va && decode->cpu.ptr);
@@ -792,25 +822,25 @@ static int test_surface(void)
     memset(decode->cpu.ptr, 0x33, 64);
 
     uint32_t maps = fake.map_dma_count;
-    CHECK_RC(surface_ensure_decode_locked(surface, &req));
+    CHECK(surface_spec_matches(&decode->spec, &req));
     CHECK(surface->decode == decode && decode->refs == 1);
     CHECK(fake.alloc_count == allocations + 1 && fake.map_dma_count == maps);
     nv_surface_alloc other = req;
     other.layout.allocation_size += 0x1000;
-    CHECK(surface_ensure_decode_locked(surface, &other) == -ENOSPC);
+    CHECK(!surface_spec_matches(&decode->spec, &other));
     other = req;
     other.kind = RM_MEMORY_KIND_SYSTEM;
-    CHECK(surface_ensure_decode_locked(surface, &other) == -EINVAL);
+    CHECK(!surface_spec_matches(&decode->spec, &other));
     other = req;
     other.layout.modifier = 0x9999;
-    CHECK(surface_ensure_decode_locked(surface, &other) == -EINVAL);
+    CHECK(!surface_spec_matches(&decode->spec, &other));
     other = req;
     other.layout.planes[1].offset += 256;
-    CHECK(surface_ensure_decode_locked(surface, &other) == -EINVAL);
+    CHECK(!surface_spec_matches(&decode->spec, &other));
     CHECK(decode->spec.layout.planes[1].offset == layout.planes[1].offset);
 
     other.cpu_map = false;
-    CHECK_RC(surface_ensure_presentation_locked(surface, &other));
+    CHECK_RC(surface_storage_alloc(&dev, &other, &surface->presentation));
     CHECK(surface->presentation != decode && surface->decode == decode);
     CHECK(surface->presentation->gpu.va && surface->presentation->gpu.va != decode->gpu.va);
     CHECK(!surface->presentation->cpu.ptr);
@@ -831,22 +861,36 @@ static int test_surface(void)
 
     pascal_caps(&caps);
     CHECK_RC(rm_profile_select(&caps, &dev.profile));
-    req.image_kind = NV_IMAGE_BLOCK_LINEAR;
-    req.memory_flags = RM_MEMORY_IMAGE | RM_MEMORY_BLOCK_LINEAR |
-                       RM_MEMORY_PERSISTENT | RM_MEMORY_CONTIGUOUS;
-    req.cpu_map = false;
-    for (int first = 0; first < 2; ++first) {
+    nv_presentation_policy policy;
+    nv_drm_device_info info = { .gpu_id = dev.card.gpu_id };
+    nv_presentation_init(&policy, &dev, NV_PRESENTATION_SAME_GPU, &info);
+    nv_decoder dec = {
+        .dev = &dev,
+        .ops = nv_decoder_select(NV_DECODE_CODEC_MPEG2, &dev.profile, false),
+    };
+    CHECK(dec.ops);
+    for (int first = 0; first < 3; ++first) {
         allocations = fake.alloc_count;
         maps = fake.map_dma_count;
         frees = fake.free_count;
         unmaps = fake.unmap_dma_count;
         CHECK_RC(surface_create(&dev, &desc, &surface));
         pthread_mutex_lock(&surface->lock);
-        if (first) {
-            CHECK_RC(surface_ensure_presentation_locked(surface, &req));
+        nv_picture pic = { .coded = { desc.width, desc.height }, .target = surface };
+        nv_bindings bindings;
+        if (first == 0) {
+            CHECK_RC(prepare_export(&policy, surface));
+        } else if (first == 1) {
+            /* Simulate a completed reconstruction awaiting first export. */
+            CHECK_RC(nv_presentation_default(&policy, surface, &req));
+            CHECK_RC(surface_storage_alloc(&dev, &req, &surface->decode));
+            nv_surface_plan plan;
+            CHECK_RC(nv_surface_plan_export(&policy, surface, false, &plan));
+            CHECK(plan.presentation_action == NV_STORAGE_SHARE);
+            CHECK_RC(prepare_export(&policy, surface));
         }
-        CHECK_RC(surface_ensure_decode_locked(surface, &req));
-        CHECK_RC(surface_ensure_presentation_locked(surface, &req));
+        CHECK_RC(prepare_and_commit(&policy, &dec, &pic, &bindings));
+        CHECK_RC(prepare_export(&policy, surface));
         CHECK(surface->decode == surface->presentation && surface->decode->refs == 2);
         CHECK(fake.alloc_count == allocations + 1 && fake.map_dma_count == maps + 1);
         CHECK(fake.have_local_params &&
@@ -901,6 +945,13 @@ static int test_decode_plans(void)
     CHECK_RC(surface_create(&dev, &desc, &pic.target));
     pthread_mutex_lock(&pic.target->lock);
     CHECK_RC(nv_presentation_default(&policy, pic.target, &tiled));
+    nv_surface_plan export_plan;
+    CHECK_RC(nv_surface_plan_export(&policy, pic.target, false, &export_plan));
+    nv_surface_update cancelled;
+    CHECK_RC(nv_surface_stage_locked(pic.target, &export_plan, &cancelled));
+    CHECK(cancelled.presentation && !pic.target->presentation && !cancelled.decode);
+    nv_surface_finish_locked(&cancelled, false);
+    CHECK(!pic.target->presentation && !pic.target->decode);
     nv_surface_alloc bad = tiled;
     bad.layout.modifier ^= 1; /* one GOB instead of two */
     CHECK(dec.ops->plan(&dec, &pic, &bad, &plan) == -ENOTSUP);
@@ -913,12 +964,12 @@ static int test_decode_plans(void)
     nv_surface ref = { .decode = &wrong, .lock = PTHREAD_MUTEX_INITIALIZER };
     pthread_mutex_lock(&ref.lock);
     pic.refs[0] = &ref;
-    CHECK(nv_prepare_picture_locked(&policy, &dec, &pic, &bindings) == -EINVAL);
+    CHECK(prepare_and_commit(&policy, &dec, &pic, &bindings) == -EINVAL);
     CHECK(!pic.target->decode && !pic.target->presentation && fake.alloc_count == allocations);
     pic.refs[0] = NULL;
     pthread_mutex_unlock(&ref.lock);
     pthread_mutex_destroy(&ref.lock);
-    CHECK_RC(nv_prepare_picture_locked(&policy, &dec, &pic, &bindings));
+    CHECK_RC(prepare_and_commit(&policy, &dec, &pic, &bindings));
     CHECK(bindings.output == NV_OUTPUT_DIRECT && !bindings.dst.size);
     CHECK(pic.target->decode == pic.target->presentation && fake.alloc_count == allocations + 1);
     pthread_mutex_unlock(&pic.target->lock);
@@ -931,10 +982,15 @@ static int test_decode_plans(void)
     pthread_mutex_lock(&pic.target->lock);
     dev.profile.copy_class = 0;
     allocations = fake.alloc_count;
-    CHECK(nv_prepare_picture_locked(&policy, &dec, &pic, &bindings) == -ENOTSUP);
+    CHECK(prepare_and_commit(&policy, &dec, &pic, &bindings) == -ENOTSUP);
     CHECK(!pic.target->decode && !pic.target->presentation && fake.alloc_count == allocations);
     dev.profile.copy_class = PASCAL_DMA_COPY_B;
-    CHECK_RC(nv_prepare_picture_locked(&policy, &dec, &pic, &bindings));
+    uint32_t frees = fake.free_count;
+    fake.fail_allocation = fake.alloc_count + 2;
+    CHECK(prepare_and_commit(&policy, &dec, &pic, &bindings) == -ENOMEM);
+    CHECK(fake.free_count == frees + 1 && !pic.target->decode && !pic.target->presentation);
+    fake.fail_allocation = 0;
+    CHECK_RC(prepare_and_commit(&policy, &dec, &pic, &bindings));
     CHECK(bindings.output == NV_OUTPUT_COPY && bindings.dst.va != bindings.target.va);
     CHECK(pic.target->decode->spec.image_kind == NV_IMAGE_BLOCK_LINEAR);
     CHECK(!pic.target->decode->spec.exportable);
@@ -948,9 +1004,9 @@ static int test_decode_plans(void)
     nv_presentation_init(&policy, &dev, NV_PRESENTATION_FOREIGN, NULL);
     CHECK_RC(surface_create(&dev, &desc, &pic.target));
     pthread_mutex_lock(&pic.target->lock);
-    CHECK_RC(nv_presentation_ensure_locked(&policy, pic.target, false));
+    CHECK_RC(prepare_export(&policy, pic.target));
     nv_surface_storage *published = pic.target->presentation;
-    CHECK_RC(nv_prepare_picture_locked(&policy, &dec, &pic, &bindings));
+    CHECK_RC(prepare_and_commit(&policy, &dec, &pic, &bindings));
     CHECK(bindings.output == NV_OUTPUT_COPY && pic.target->presentation == published);
     CHECK(published->region.memory->shared && bindings.dst.va == published->gpu.va);
     pthread_mutex_unlock(&pic.target->lock);
@@ -968,7 +1024,7 @@ static int test_decode_plans(void)
         nv_presentation_init(&policy, &dev, consumers[i], NULL);
         CHECK_RC(surface_create(&dev, &desc, &pic.target));
         pthread_mutex_lock(&pic.target->lock);
-        CHECK_RC(nv_prepare_picture_locked(&policy, &dec, &pic, &bindings));
+        CHECK_RC(prepare_and_commit(&policy, &dec, &pic, &bindings));
         CHECK(bindings.output == NV_OUTPUT_MSPPP && bindings.dst.va != bindings.target.va);
         CHECK(pic.target->presentation->spec.kind == (consumers[i] == NV_PRESENTATION_FOREIGN ?
               RM_MEMORY_KIND_SHARED : RM_MEMORY_KIND_SYSTEM));
@@ -979,22 +1035,34 @@ static int test_decode_plans(void)
     CHECK_RC(surface_create(&dev, &desc, &pic.target));
     pthread_mutex_lock(&pic.target->lock);
     CHECK(dec.ops->plan(&dec, &pic, &tiled, &plan) == -ENOTSUP);
-    CHECK_RC(nv_presentation_ensure_locked(&policy, pic.target, false));
+    CHECK_RC(prepare_export(&policy, pic.target));
     published = pic.target->presentation;
-    CHECK_RC(nv_prepare_picture_locked(&policy, &dec, &pic, &bindings));
+    CHECK_RC(prepare_and_commit(&policy, &dec, &pic, &bindings));
     CHECK(bindings.output == NV_OUTPUT_MSPPP && bindings.dst.va != bindings.target.va);
     CHECK(pic.target->decode->spec.image_kind == NV_IMAGE_MSPDEC_FIELDS);
     CHECK(bindings.target.layout->planes[1].offset == 704 * 384);
     CHECK(bindings.target.layout->planes[1].padded_rows == 192);
     CHECK(bindings.dst.layout->planes[1].offset == 704 * 448);
     pic.target->writer_id = 42;
-    CHECK_RC(nv_prepare_picture_locked(&policy, &dec, &pic, &bindings));
+    CHECK_RC(prepare_and_commit(&policy, &dec, &pic, &bindings));
     CHECK(pic.target->writer_id == 42);
     pic.coded.height = 320;
-    CHECK_RC(nv_prepare_picture_locked(&policy, &dec, &pic, &bindings));
+    nv_surface_update update;
+    nv_surface_storage *original = pic.target->decode;
+    CHECK_RC(nv_prepare_picture_locked(&policy, &dec, &pic, &bindings, &update));
+    CHECK(update.decode != original && update.presentation == published);
+    nv_surface_finish_locked(&update, false);
+    CHECK(pic.target->writer_id == 42 && pic.target->decode == original);
+    CHECK(pic.target->presentation == published);
+    CHECK_RC(prepare_and_commit(&policy, &dec, &pic, &bindings));
     CHECK(!pic.target->writer_id && pic.target->presentation == published);
     CHECK(bindings.target.layout->planes[1].offset == 704 * 320);
     CHECK(pic.target->decode != published && pic.target->decode->refs == 1 && published->refs == 1);
+    /* An unpresented private image needs a converter before first export. */
+    pic.target->presentation = NULL;
+    surface_storage_unref(published);
+    CHECK(prepare_export(&policy, pic.target) == -ENOTSUP);
+    CHECK(!pic.target->presentation);
     pthread_mutex_unlock(&pic.target->lock);
     surface_unref(pic.target);
     rm_va_space_destroy(dev.va_space);

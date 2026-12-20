@@ -137,7 +137,7 @@ static bool read_int_attr(const VASurfaceAttrib *attr, uint32_t *value)
 VAStatus nv_va_surface_desc_parse(const rm_device *dev, uint32_t format,
                                   uint32_t width, uint32_t height,
                                   const VASurfaceAttrib *attribs,
-                                  uint32_t num_attribs,
+                                  uint32_t num_attribs, uint32_t index,
                                   nv_surface_desc *out)
 {
     if (!dev || !out || !width || !height ||
@@ -164,8 +164,8 @@ VAStatus nv_va_surface_desc_parse(const rm_device *dev, uint32_t format,
 
     bool have_pixel_format = false;
     uint32_t pixel_format = 0;
-    uint64_t modifier = 0;
-    bool modifier_requested = false;
+    const uint64_t *modifiers = NULL;
+    uint32_t modifier_count = 0;
     uint32_t usage = NV_SURFACE_USAGE_DECODE | NV_SURFACE_USAGE_REFERENCE;
 
     for (uint32_t i = 0; i < num_attribs; ++i) {
@@ -185,12 +185,14 @@ VAStatus nv_va_surface_desc_parse(const rm_device *dev, uint32_t format,
             if (!list) {
                 return VA_STATUS_ERROR_INVALID_PARAMETER;
             }
+            /* va_drmcommon.h specifies one modifier list per surface. */
+            list += index;
             if (list->num_modifiers > 0) {
                 if (!list->modifiers) {
                     return VA_STATUS_ERROR_INVALID_PARAMETER;
                 }
-                modifier = list->modifiers[0];
-                modifier_requested = true;
+                modifiers = list->modifiers;
+                modifier_count = list->num_modifiers;
             }
             break;
         }
@@ -237,8 +239,8 @@ VAStatus nv_va_surface_desc_parse(const rm_device *dev, uint32_t format,
         .height = height,
         .fourcc = fourcc,
         .usage = usage,
-        .modifier = modifier,
-        .modifier_requested = modifier_requested,
+        .modifiers = modifiers,
+        .modifier_count = modifier_count,
     };
     return VA_STATUS_SUCCESS;
 }
@@ -350,18 +352,18 @@ VAStatus nv_va_surface_pool_create(nv_va_surface_pool *pool, rm_device *dev,
         return VA_STATUS_ERROR_INVALID_PARAMETER;
     }
 
-    nv_surface_desc desc = {0};
-    VAStatus status = nv_va_surface_desc_parse(dev, format, width, height,
-                                               attribs, num_attribs, &desc);
-    if (status != VA_STATUS_SUCCESS) {
-        return status;
-    }
-
     nv_surface **created = calloc(count, sizeof *created);
     if (!created) {
         return VA_STATUS_ERROR_ALLOCATION_FAILED;
     }
     for (uint32_t i = 0; i < count; ++i) {
+        nv_surface_desc desc;
+        VAStatus status = nv_va_surface_desc_parse(dev, format, width, height,
+                                                   attribs, num_attribs, i, &desc);
+        if (status != VA_STATUS_SUCCESS) {
+            destroy_created(created, i);
+            return status;
+        }
         int rc = surface_create(dev, &desc, &created[i]);
         if (rc) {
             destroy_created(created, i);

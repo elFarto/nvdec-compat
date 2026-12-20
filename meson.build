@@ -153,6 +153,7 @@ rm_smoke = executable('rm-smoke', 'tests/rm_smoke.c', rm_sources,
 alias_target('tools', egl_modifiers, rm_smoke)
 
 presentation_sources = files(
+  'src/va/video/plan.c',
   'src/va/video/presentation.c',
   'src/va/drm/dmabuf.c',
   'src/va/video/surface.c',
@@ -209,7 +210,7 @@ test('check-rm-profile', profile_check)
 test('rm-abi', abi)
 test('rm-layers', executable('rm-layers',
   'tests/rm_layers.c', rm_sources, decoder_sources,
-  'src/va/video/surface.c', 'src/va/video/presentation.c', 'src/va/drm/dmabuf.c',
+  'src/va/video/surface.c', 'src/va/video/presentation.c', 'src/va/video/plan.c', 'src/va/drm/dmabuf.c',
   include_directories: [include_directories('src/va', 'src/va/va'), headers, nv_headers],
   c_args: ['-D_GNU_SOURCE'],
   dependencies: [dependency('libdrm'), dependency('threads')],

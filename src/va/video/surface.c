@@ -2,6 +2,7 @@
 
 #include <errno.h>
 #include <stdlib.h>
+#include <string.h>
 #include <unistd.h>
 
 void surface_storage_ref(nv_surface_storage *storage)
@@ -30,9 +31,15 @@ void surface_storage_unref(nv_surface_storage *storage)
     free(storage);
 }
 
-static int alloc_storage(rm_device *dev, const nv_surface_alloc *req,
-                         nv_surface_storage **out)
+int surface_storage_alloc(rm_device *dev, const nv_surface_alloc *req,
+                          nv_surface_storage **out)
 {
+    const nv_layout *layout = &req->layout;
+    if (!layout->width || !layout->height || layout->object_count != 1 ||
+        !layout->plane_count || layout->plane_count > 4 ||
+        !layout->image_size || layout->image_size > layout->allocation_size) {
+        return -EINVAL;
+    }
     nv_surface_storage *storage = calloc(1, sizeof *storage);
     if (!storage) {
         return -ENOMEM;
@@ -77,9 +84,8 @@ err:
     return rc;
 }
 
-static bool compatible(const nv_surface_storage *storage, const nv_surface_alloc *req)
+bool surface_spec_matches(const nv_surface_alloc *spec, const nv_surface_alloc *req)
 {
-    const nv_surface_alloc *spec = &storage->spec;
     return spec->image_kind == req->image_kind && spec->kind == req->kind &&
            spec->alignment == req->alignment &&
            spec->memory_flags == req->memory_flags &&
@@ -88,63 +94,21 @@ static bool compatible(const nv_surface_storage *storage, const nv_surface_alloc
            nv_layout_same_geometry(&spec->layout, &req->layout);
 }
 
-static int ensure_storage_locked(nv_surface *surface, nv_surface_storage **slot,
-                                 nv_surface_storage *other, const nv_surface_alloc *req)
+bool surface_allows_modifier(const nv_surface *surface, uint64_t modifier)
 {
-    const nv_layout *layout = &req->layout;
-    if (layout->width != surface->width || layout->height != surface->height ||
-        layout->fourcc != surface->fourcc || layout->object_count != 1 ||
-        !layout->plane_count || layout->plane_count > 4 ||
-        !layout->image_size || layout->image_size > layout->allocation_size) {
-        return -EINVAL;
-    }
-    if (req->exportable && surface->modifier_requested &&
-        surface->modifier != layout->modifier) {
-        return -ENOTSUP;
-    }
-    if (*slot) {
-        if (compatible(*slot, req)) {
-            return 0;
+    for (uint32_t i = 0; i < surface->modifier_count; ++i) {
+        if (surface->modifiers[i] == modifier) {
+            return true;
         }
-        if (req->exportable || (*slot)->spec.exportable) {
-            return layout->allocation_size > (*slot)->region.size ? -ENOSPC : -EINVAL;
-        }
-        /* A change in coded height can move the split-field UV plane.
-         * Never replace a published allocation or reuse the old writer. */
-        nv_surface_storage *old = *slot;
-        int rc = alloc_storage(surface->dev, req, slot);
-        if (!rc) {
-            surface->writer_id = 0;
-            surface_storage_unref(old);
-        }
-        return rc;
     }
-    if (other && req->exportable && compatible(other, req)) {
-        surface_storage_ref(other);
-        *slot = other;
-        return 0;
-    }
-    return alloc_storage(surface->dev, req, slot);
-}
-
-int surface_ensure_decode_locked(nv_surface *surface, const nv_surface_alloc *req)
-{
-    return ensure_storage_locked(surface, &surface->decode, surface->presentation, req);
-}
-
-int surface_ensure_presentation_locked(nv_surface *surface, const nv_surface_alloc *req)
-{
-    if (!req->exportable) {
-        return -EINVAL;
-    }
-    return ensure_storage_locked(surface, &surface->presentation, surface->decode, req);
+    return !surface->modifier_count;
 }
 
 int surface_create(rm_device *dev, const nv_surface_desc *desc,
                    nv_surface **out)
 {
     if (!dev || !desc || !out || !desc->width || !desc->height ||
-        !desc->usage) {
+        !desc->usage || (desc->modifier_count && !desc->modifiers)) {
         return -EINVAL;
     }
     nv_layout layout = {0};
@@ -168,8 +132,16 @@ int surface_create(rm_device *dev, const nv_surface_desc *desc,
     surface->height = desc->height;
     surface->fourcc = desc->fourcc;
     surface->usage = desc->usage;
-    surface->modifier = desc->modifier;
-    surface->modifier_requested = desc->modifier_requested;
+    if (desc->modifier_count) {
+        surface->modifiers = calloc(desc->modifier_count, sizeof *surface->modifiers);
+        if (!surface->modifiers) {
+            pthread_mutex_destroy(&surface->lock);
+            free(surface);
+            return -ENOMEM;
+        }
+        surface->modifier_count = desc->modifier_count;
+        memcpy(surface->modifiers, desc->modifiers, desc->modifier_count * sizeof *surface->modifiers);
+    }
     surface->generation = 1;
     atomic_init(&surface->refs, 1);
     *out = surface;
@@ -190,6 +162,7 @@ void surface_unref(nv_surface *surface)
     }
     surface_storage_unref(surface->decode);
     surface_storage_unref(surface->presentation);
+    free(surface->modifiers);
     pthread_mutex_destroy(&surface->lock);
     free(surface);
 }

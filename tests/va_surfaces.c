@@ -6,7 +6,7 @@
 #include <drm_fourcc.h>
 #include <va/va_drmcommon.h>
 
-#include "video/presentation.h"
+#include "video/plan.h"
 #include "surface.h"
 
 static int failures;
@@ -51,30 +51,30 @@ static void test_desc_parse(rm_device *dev)
 {
     nv_surface_desc desc = {0};
     CHECK(nv_va_surface_desc_parse(dev, VA_RT_FORMAT_YUV420, 640, 360,
-                                   NULL, 0, &desc) == VA_STATUS_SUCCESS);
+                                   NULL, 0, 0, &desc) == VA_STATUS_SUCCESS);
     CHECK(desc.width == 640 && desc.height == 360);
     CHECK(desc.fourcc == DRM_FORMAT_NV12);
     CHECK(desc.usage ==
           (NV_SURFACE_USAGE_DECODE | NV_SURFACE_USAGE_REFERENCE));
-    CHECK(desc.modifier == 0);
+    CHECK(!desc.modifier_count);
 
     VASurfaceAttrib attrs[4] = {0};
     attrs[0] = int_attr(VASurfaceAttribPixelFormat, VA_FOURCC_NV21);
     CHECK(nv_va_surface_desc_parse(dev, VA_RT_FORMAT_YUV420, 640, 360,
-                                   attrs, 1, &desc) == VA_STATUS_SUCCESS);
+                                   attrs, 1, 0, &desc) == VA_STATUS_SUCCESS);
     CHECK(desc.fourcc == DRM_FORMAT_NV21);
 
     attrs[0] = int_attr(VASurfaceAttribPixelFormat, VA_FOURCC_P010);
     CHECK(nv_va_surface_desc_parse(dev, VA_RT_FORMAT_YUV420, 640, 360,
-                                   attrs, 1, &desc) ==
+                                   attrs, 1, 0, &desc) ==
           VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT);
     attrs[0] = int_attr(VASurfaceAttribPixelFormat, VA_FOURCC_I420);
     CHECK(nv_va_surface_desc_parse(dev, VA_RT_FORMAT_YUV420, 640, 360,
-                                   attrs, 1, &desc) ==
+                                   attrs, 1, 0, &desc) ==
           VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT);
     attrs[0] = int_attr(VASurfaceAttribPixelFormat, VA_FOURCC_444P);
     CHECK(nv_va_surface_desc_parse(dev, VA_RT_FORMAT_YUV444, 640, 360,
-                                   attrs, 1, &desc) == VA_STATUS_SUCCESS);
+                                   attrs, 1, 0, &desc) == VA_STATUS_SUCCESS);
     CHECK(desc.fourcc == DRM_FORMAT_YUV444);
 
     uint64_t modifiers[] = {0x1234};
@@ -90,8 +90,8 @@ static void test_desc_parse(rm_device *dev)
         },
     };
     CHECK(nv_va_surface_desc_parse(dev, VA_RT_FORMAT_YUV420, 640, 360,
-                                   attrs, 1, &desc) == VA_STATUS_SUCCESS);
-    CHECK(desc.modifier == 0x1234);
+                                   attrs, 1, 0, &desc) == VA_STATUS_SUCCESS);
+    CHECK(desc.modifier_count == 1 && desc.modifiers[0] == 0x1234);
 
     VADRMFormatModifierList bad_list = {
         .num_modifiers = 1,
@@ -99,31 +99,31 @@ static void test_desc_parse(rm_device *dev)
     };
     attrs[0].value.value.p = &bad_list;
     CHECK(nv_va_surface_desc_parse(dev, VA_RT_FORMAT_YUV420, 640, 360,
-                                   attrs, 1, &desc) ==
+                                   attrs, 1, 0, &desc) ==
           VA_STATUS_ERROR_INVALID_PARAMETER);
     attrs[0].value.type = VAGenericValueTypeInteger;
     CHECK(nv_va_surface_desc_parse(dev, VA_RT_FORMAT_YUV420, 640, 360,
-                                   attrs, 1, &desc) ==
+                                   attrs, 1, 0, &desc) ==
           VA_STATUS_ERROR_INVALID_PARAMETER);
 
     attrs[0] = int_attr(VASurfaceAttribUsageHint,
                         VA_SURFACE_ATTRIB_USAGE_HINT_DISPLAY);
     CHECK(nv_va_surface_desc_parse(dev, VA_RT_FORMAT_YUV420, 640, 360,
-                                   attrs, 1, &desc) == VA_STATUS_SUCCESS);
+                                   attrs, 1, 0, &desc) == VA_STATUS_SUCCESS);
     CHECK((desc.usage & NV_SURFACE_USAGE_EXPORT) != 0);
     attrs[0] = int_attr(VASurfaceAttribUsageHint, 0);
     CHECK(nv_va_surface_desc_parse(dev, VA_RT_FORMAT_YUV420, 640, 360,
-                                   attrs, 1, &desc) == VA_STATUS_SUCCESS);
+                                   attrs, 1, 0, &desc) == VA_STATUS_SUCCESS);
     CHECK((desc.usage & NV_SURFACE_USAGE_EXPORT) == 0);
 
     attrs[0] = int_attr(VASurfaceAttribMemoryType,
                         VA_SURFACE_ATTRIB_MEM_TYPE_VA);
     CHECK(nv_va_surface_desc_parse(dev, VA_RT_FORMAT_YUV420, 640, 360,
-                                   attrs, 1, &desc) == VA_STATUS_SUCCESS);
+                                   attrs, 1, 0, &desc) == VA_STATUS_SUCCESS);
     attrs[0] = int_attr(VASurfaceAttribMemoryType,
                         VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME);
     CHECK(nv_va_surface_desc_parse(dev, VA_RT_FORMAT_YUV420, 640, 360,
-                                   attrs, 1, &desc) ==
+                                   attrs, 1, 0, &desc) ==
           VA_STATUS_ERROR_UNSUPPORTED_MEMORY_TYPE);
     attrs[0] = (VASurfaceAttrib){
         .type = VASurfaceAttribExternalBufferDescriptor,
@@ -133,27 +133,27 @@ static void test_desc_parse(rm_device *dev)
         },
     };
     CHECK(nv_va_surface_desc_parse(dev, VA_RT_FORMAT_YUV420, 640, 360,
-                                   attrs, 1, &desc) ==
+                                   attrs, 1, 0, &desc) ==
           VA_STATUS_ERROR_UNSUPPORTED_MEMORY_TYPE);
 
     attrs[0] = int_attr(VASurfaceAttribPixelFormat, -1);
     CHECK(nv_va_surface_desc_parse(dev, VA_RT_FORMAT_YUV420, 640, 360,
-                                   attrs, 1, &desc) ==
+                                   attrs, 1, 0, &desc) ==
           VA_STATUS_ERROR_INVALID_PARAMETER);
 
     CHECK(nv_va_surface_desc_parse(dev, VA_RT_FORMAT_YUV420, 0, 360,
-                                   NULL, 0, &desc) ==
+                                   NULL, 0, 0, &desc) ==
           VA_STATUS_ERROR_INVALID_PARAMETER);
     CHECK(nv_va_surface_desc_parse(dev, VA_RT_FORMAT_YUV422, 640, 360,
-                                   NULL, 0, &desc) ==
+                                   NULL, 0, 0, &desc) ==
           VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT);
-    CHECK(nv_va_surface_desc_parse(dev, 0, 640, 360, NULL, 0, &desc) ==
+    CHECK(nv_va_surface_desc_parse(dev, 0, 640, 360, NULL, 0, 0, &desc) ==
           VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT);
     CHECK(nv_va_surface_desc_parse(dev, VA_RT_FORMAT_YUV420, 640, 360,
-                                   NULL, 1, &desc) ==
+                                   NULL, 1, 0, &desc) ==
           VA_STATUS_ERROR_INVALID_PARAMETER);
     CHECK(nv_va_surface_desc_parse(NULL, VA_RT_FORMAT_YUV420, 640, 360,
-                                   NULL, 0, &desc) ==
+                                   NULL, 0, 0, &desc) ==
           VA_STATUS_ERROR_INVALID_PARAMETER);
 }
 
@@ -185,10 +185,10 @@ static void test_pool(rm_device *dev)
         CHECK(surface->decode == NULL && surface->presentation == NULL);
     }
 
-    uint64_t modifiers[] = {0xabcd};
-    VADRMFormatModifierList modifier_list = {
-        .num_modifiers = 1,
-        .modifiers = modifiers,
+    uint64_t modifiers[] = {0xabcd, DRM_FORMAT_MOD_LINEAR};
+    VADRMFormatModifierList lists[] = {
+        { .num_modifiers = 2, .modifiers = modifiers },
+        { .num_modifiers = 1, .modifiers = modifiers + 1 },
     };
     VASurfaceAttrib attrs[2] = {
         int_attr(VASurfaceAttribPixelFormat, VA_FOURCC_NV12),
@@ -196,19 +196,27 @@ static void test_pool(rm_device *dev)
             .type = VASurfaceAttribDRMFormatModifiers,
             .value = {
                 .type = VAGenericValueTypePointer,
-                .value.p = &modifier_list,
+                .value.p = lists,
             },
         },
     };
-    VASurfaceID modifier_id = 0;
+    VASurfaceID modifier_ids[2];
     CHECK(nv_va_surface_pool_create(&pool, dev, VA_RT_FORMAT_YUV420,
-                                    640, 360, attrs, 2, 1, &modifier_id) ==
+                                    640, 360, attrs, 2, 2, modifier_ids) ==
           VA_STATUS_SUCCESS);
-    CHECK(pool.live == 4);
+    CHECK(pool.live == 5);
     nv_surface *modifier_surface =
-        pool.slots[modifier_id & 0xffffu].surface;
-    CHECK(modifier_surface && modifier_surface->modifier == 0xabcd);
-    CHECK(nv_va_surface_pool_destroy(&pool, &modifier_id, 1) ==
+        pool.slots[modifier_ids[0] & 0xffffu].surface;
+    modifiers[0] = modifiers[1] = 0xdead;
+    CHECK(modifier_surface && modifier_surface->modifier_count == 2);
+    CHECK(surface_allows_modifier(modifier_surface, 0xabcd));
+    CHECK(surface_allows_modifier(modifier_surface, DRM_FORMAT_MOD_LINEAR));
+    CHECK(!surface_allows_modifier(modifier_surface, 0xdead));
+    modifier_surface = pool.slots[modifier_ids[1] & 0xffffu].surface;
+    CHECK(modifier_surface && modifier_surface->modifier_count == 1);
+    CHECK(!surface_allows_modifier(modifier_surface, 0xabcd));
+    CHECK(surface_allows_modifier(modifier_surface, DRM_FORMAT_MOD_LINEAR));
+    CHECK(nv_va_surface_pool_destroy(&pool, modifier_ids, 2) ==
           VA_STATUS_SUCCESS);
     CHECK(pool.live == 3);
 
@@ -301,7 +309,8 @@ static void test_nv12_presentation(rm_device *dev)
             CHECK(policy.nv12_path == NV_PRESENT_LINEAR_NV12);
             CHECK(spec.image_kind == NV_IMAGE_LINEAR);
             CHECK(spec.layout.modifier == DRM_FORMAT_MOD_LINEAR);
-            CHECK(nv_presentation_ensure_locked(&policy, &surface, true) == -ENOTSUP);
+            nv_surface_plan plan;
+            CHECK(nv_surface_plan_export(&policy, &surface, true, &plan) == -ENOTSUP);
         }
     }
 
@@ -312,13 +321,21 @@ static void test_nv12_presentation(rm_device *dev)
     CHECK(policy.nv12_path == NV_PRESENT_GENERIC);
     info.gpu_id = 1;
     nv_presentation_init(&policy, dev, NV_PRESENTATION_SAME_GPU, &info);
-    surface.modifier_requested = true;
-    surface.modifier = DRM_FORMAT_MOD_LINEAR;
+    uint64_t modifiers[] = {0x1234, DRM_FORMAT_MOD_LINEAR, policy.nv12_modifier};
+    surface.modifiers = modifiers;
+    surface.modifier_count = 3;
+    CHECK(nv_presentation_default(&policy, &surface, &spec) == 0);
+    CHECK(spec.layout.modifier == policy.nv12_modifier);
+    surface.modifier_count = 2;
+    surface.usage = NV_SURFACE_USAGE_DECODE | NV_SURFACE_USAGE_EXPORT;
+    nv_surface_plan plan;
+    CHECK(nv_surface_plan_export(&policy, &surface, false, &plan) == -ENOTSUP);
+    surface.usage = NV_SURFACE_USAGE_EXPORT;
     CHECK(nv_presentation_default(&policy, &surface, &spec) == 0);
     CHECK(spec.image_kind == NV_IMAGE_LINEAR);
-    surface.modifier = 0x1234;
+    surface.modifier_count = 1;
     CHECK(nv_presentation_default(&policy, &surface, &spec) == -ENOTSUP);
-    surface.modifier_requested = false;
+    surface.modifier_count = 0;
     surface.fourcc = DRM_FORMAT_P010;
     CHECK(nv_presentation_default(&policy, &surface, &spec) == 0);
     CHECK(spec.layout.fourcc == DRM_FORMAT_P010 && spec.image_kind == NV_IMAGE_LINEAR);

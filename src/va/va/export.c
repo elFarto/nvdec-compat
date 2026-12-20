@@ -10,7 +10,7 @@
 #include "export_desc.h"
 #include "log.h"
 #include "surface.h"
-#include "video/presentation.h"
+#include "video/plan.h"
 
 static VAStatus build_export(nv_driver *drv, nv_surface *surface,
                              uint32_t mem_type, uint32_t flags,
@@ -35,29 +35,36 @@ static VAStatus build_export(nv_driver *drv, nv_surface *surface,
 
     bool write = (flags & VA_EXPORT_SURFACE_WRITE_ONLY) != 0;
     pthread_mutex_lock(&surface->lock);
-    if (surface->decode_failed) {
-        pthread_mutex_unlock(&surface->lock);
-        return VA_STATUS_ERROR_DECODING_ERROR;
-    }
-    int rc = nv_presentation_ensure_locked(&drv->presentation, surface, write);
+    nv_surface_plan plan;
+    int rc = nv_surface_plan_export(&drv->presentation, surface, write, &plan);
     if (rc) {
         pthread_mutex_unlock(&surface->lock);
-        return rc == -ENOTSUP ? VA_STATUS_ERROR_UNIMPLEMENTED :
+        return rc == -EIO ? VA_STATUS_ERROR_DECODING_ERROR :
+               rc == -ENOTSUP ? VA_STATUS_ERROR_UNIMPLEMENTED :
                                 VA_STATUS_ERROR_ALLOCATION_FAILED;
     }
-    nv_layout layout = surface->presentation->spec.layout;
-    int prime_fd;
-    rc = nv_presentation_export_locked(surface, drm_fd, &prime_fd);
-    pthread_mutex_unlock(&surface->lock);
+    nv_surface_update update;
+    rc = nv_surface_stage_locked(surface, &plan, &update);
     if (rc) {
+        pthread_mutex_unlock(&surface->lock);
+        return VA_STATUS_ERROR_ALLOCATION_FAILED;
+    }
+    int prime_fd;
+    rc = nv_presentation_export_locked(update.presentation, drm_fd, &prime_fd);
+    if (rc) {
+        nv_surface_finish_locked(&update, false);
+        pthread_mutex_unlock(&surface->lock);
         NV_LOG(NV_LOG_ERROR, "failed to export dma-buf: %s", rm_error_string(rc));
         return VA_STATUS_ERROR_OPERATION_FAILED;
     }
 
     VADRMPRIME3SurfaceDescriptor desc = {0};
-    rc = nv_va_export_fill_descriptor(&layout, va_fourcc, flags, prime_fd,
-                                      (uint32_t)layout.allocation_size,
+    const nv_layout *layout = &update.presentation->spec.layout;
+    rc = nv_va_export_fill_descriptor(layout, va_fourcc, flags, prime_fd,
+                                      (uint32_t)layout->allocation_size,
                                       &drv->presentation, &desc);
+    nv_surface_finish_locked(&update, !rc);
+    pthread_mutex_unlock(&surface->lock);
     if (rc) {
         close(prime_fd);
         return rc == -EINVAL ? VA_STATUS_ERROR_INVALID_PARAMETER :
