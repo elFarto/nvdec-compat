@@ -11,23 +11,22 @@
 #include <classes/video/clc9b0.h>
 #include "rm/video_classes.h"
 
-/* Shared MSVLD/MSPDEC workspace from the GK104 fixture traces. */
 enum {
-    MSPDEC_SETUP = 0, MSPDEC_STREAM_PARAMS = 0x100, MSPDEC_SLICES = 0x180, MSPDEC_VP_SETUP = 0x2000,
-    MSPDEC_INTER_PARAMS = 0x2300, MSPDEC_VP_STATUS = 0x22300,
-    MSPDEC_COMM = 0x30000, MSPDEC_TEMP = 0x50000, MSPDEC_BUCKET = 0x251100,
-    /* Three 256-byte units per macroblock column. Reserve the entire
-     * 8-bit stride range so the bucket cannot overlap the ring. */
-    BUCKET_UNITS_PER_MB = 3,
-    MSPDEC_RING = 0x290000,
-    MSPDEC_STREAM_BYTES = 0x400000,
-    MSPPP_APPLICATION = 3, MSPPP_LINEAR = 0x1000, MSPPP_CAPS = 0x10,
-    MIN_RING_BYTES = 1u << 20,
-    MSVLD_MPEG2_CONTROL = 0xb0001, MSPDEC_MPEG2_CONTROL = 0x01001011,
+    MB_SIZE = 16,
+    ADDRESS_UNIT = 256,
+    MSVLD_MAX_SLICES = (1u << 13) - 1,
+    MPEG2_CODEC = 1,
+    MPEG2_INTRA = 1,
+    /* R470 sets these bits independently of picture size and type.
+     * The meanings of MSVLD bit 19 and MSPDEC bit 24 are unknown. */
+    MSVLD_RESET_COMM = 1u << 16,
+    MSVLD_WATCHDOG = 1u << 17,
+    MSVLD_UNKNOWN_19 = 1u << 19,
+    MSPDEC_IRQ_RECORD = 1u << 4,
+    MSPDEC_WATCHDOG = 1u << 12,
+    MSPDEC_UNKNOWN_24 = 1u << 24,
+    MSPPP_APPLICATION = 3, MSPPP_LINEAR = 1u << 12, MSPPP_CAPS = 1u << 4,
 };
-
-_Static_assert(MSPDEC_BUCKET + BUCKET_UNITS_PER_MB * 256 * 256 <= MSPDEC_RING,
-               "MSPDEC bucket bounds");
 
 /* Split firmware ABI, matching the R470 setup at method 0x710. */
 struct mpeg2_vp {
@@ -50,29 +49,70 @@ static bool mpeg2_mspdec_probe(const rm_profile *profile, bool cross_gpu)
            profile->presentation_class == GF100_MSPPP;
 }
 
-/* MSVLD completes before MSPDEC starts draining the intermediate ring.
- * The 0xe1200-byte fixture ring stalls at 4K. Budget one 256-byte unit
- * per macroblock, rounded up to a power of two, and reuse larger mappings.
- * This is an empirical sizing rule, not a firmware worst-case bound. */
-static int mpeg2_mspdec_workspace(nv_decoder *dec, uint32_t width_mb,
-                                  uint32_t height_mb, uint32_t *ring_bytes)
+/* MSVLD reads the slice table relative to its stream parameters. Only
+ * this relative offset is fixed. All method addresses use 256-byte units. */
+struct mpeg2_input {
+    _Alignas(ADDRESS_UNIT) uint8_t header[16];
+    _Alignas(ADDRESS_UNIT) msvld_stream params;
+    _Alignas(128) uint32_t slices[];
+};
+_Static_assert(offsetof(struct mpeg2_input, slices) == 0x180, "MSVLD slice table");
+
+/* Keep the communication area and intermediate data at stable offsets
+ * when only the compressed size or slice count changes. Each of the three
+ * MSPDEC setup slots is one address unit in the R470 MPEG-2 path. */
+struct mpeg2_shared {
+    uint8_t comm[4096];
+    _Alignas(ADDRESS_UNIT) struct mpeg2_vp vp;
+    _Alignas(ADDRESS_UNIT) uint8_t inter[ADDRESS_UNIT];
+    uint8_t status[ADDRESS_UNIT];
+    uint8_t temp[ADDRESS_UNIT];
+    uint8_t bucket[];
+};
+
+static uint64_t align_address(uint64_t bytes)
 {
-    uint32_t bytes = MIN_RING_BYTES;
-    while (bytes < width_mb * height_mb * 256u) {
-        bytes *= 2;
+    return (bytes + ADDRESS_UNIT - 1) & ~(uint64_t)(ADDRESS_UNIT - 1);
+}
+
+int mpeg2_mspdec_layout(nv_dimensions coded, const nv_bitstream *stream,
+                         mpeg2_mspdec_workspace *out)
+{
+    if (!coded.width || !coded.height || !stream->count || !stream->size) {
+        return -EINVAL;
     }
-    uint64_t required = MSPDEC_RING + bytes + MSPDEC_STREAM_BYTES;
-    if (dec->gpu.region.size < required) {
-        int rc = nv_decoder_reserve(dec, required);
-        if (rc) {
-            return rc;
-        }
-        memset(dec->cpu.ptr, 0, required);
+    /* MSPPP packs both dimensions into bytes. Bound the products below
+     * before rounding and narrowing them to firmware fields. */
+    if (coded.width > UINT8_MAX * MB_SIZE || coded.height > UINT8_MAX * MB_SIZE ||
+        stream->count > MSVLD_MAX_SLICES || stream->size > UINT32_MAX) {
+        return -E2BIG;
     }
-    if ((dec->gpu.va & 255) || (dec->gpu.va + dec->gpu.region.size - 1) >> 40) {
-        return -EOVERFLOW;
-    }
-    *ring_bytes = dec->gpu.region.size - MSPDEC_RING - MSPDEC_STREAM_BYTES;
+
+    uint32_t width = (coded.width + MB_SIZE - 1) / MB_SIZE;
+    uint32_t height = (coded.height + MB_SIZE - 1) / MB_SIZE;
+    /* libnvcuvid 470.256.02, 0x1cb73 and 0x1da3c. The two fields
+     * need equally many rows, but the row overhead uses the coded height.
+     * MSVLD finishes before MSPDEC drains the ring, so size for a full
+     * picture regardless of how small the compressed stream is. */
+    enum { bytes_per_mb = 948, bytes_per_row = 520, min_ring = 64 * 1024 };
+    uint32_t macroblocks = width * ((height + 1) & ~1u);
+    uint32_t ring = bytes_per_mb * macroblocks + bytes_per_row * height;
+    /* R470 0x1f3c1..0x1f3e3 packs count[11:0] into bits 15:4 and
+     * count[12] into bit 20, skipping the intervening control bits. */
+    uint32_t slices = ((stream->count & 0xfff) << 4) | ((stream->count >> 12) << 20);
+    uint32_t table_bytes = (stream->count + 1) * sizeof *stream->offsets;
+    mpeg2_mspdec_workspace w = {
+        .width_mb = width, .height_mb = height,
+        .parse_control = MPEG2_CODEC | slices | MSVLD_RESET_COMM |
+                         MSVLD_WATCHDOG | MSVLD_UNKNOWN_19,
+        .bucket_bytes = 3 * width * ADDRESS_UNIT,
+        .ring_bytes = align_address(ring < min_ring ? min_ring : ring),
+    };
+    w.ring = offsetof(struct mpeg2_shared, bucket) + w.bucket_bytes;
+    w.setup = w.ring + w.ring_bytes;
+    w.stream = w.setup + align_address(offsetof(struct mpeg2_input, slices) + table_bytes);
+    w.bytes = w.stream + align_address(stream->size);
+    *out = w;
     return 0;
 }
 
@@ -94,82 +134,104 @@ static int mpeg2_mspdec_decode(nv_decoder *dec, const nv_picture *picture,
     uint64_t backward = bwd.size ? bwd.va : forward;
     uint64_t output = bindings->dst.va;
     uint64_t addresses = dest | forward | backward | output;
-    if ((addresses >> 40) || (addresses & 255) ||
+    if ((addresses >> 40) || (addresses & (ADDRESS_UNIT - 1)) ||
         (output + dst->allocation_size - 1) >> 40) {
         return -EOVERFLOW;
     }
-    if (!stream->count || stream->size > MSPDEC_STREAM_BYTES ||
-        stream->count >= (MSPDEC_VP_SETUP - MSPDEC_SLICES) / sizeof *stream->offsets ||
-        layout->planes[0].pitch / 16 > 255) {
-        return -E2BIG;
-    }
-    uint32_t width = (picture->coded.width + 15) / 16;
-    uint32_t height = (picture->coded.height + 15) / 16;
-    uint32_t ring_bytes;
-    int rc = mpeg2_mspdec_workspace(dec, width, height, &ring_bytes);
+    mpeg2_mspdec_workspace w;
+    int rc = mpeg2_mspdec_layout(picture->coded, stream, &w);
     if (rc) {
         return rc;
     }
-    uint32_t stream_offset = MSPDEC_RING + ring_bytes;
+    bool grow = dec->gpu.region.size < w.bytes;
+    rc = nv_decoder_reserve(dec, w.bytes);
+    if (rc) {
+        return rc;
+    }
+    if ((dec->gpu.va & (ADDRESS_UNIT - 1)) || (dec->gpu.va + w.bytes - 1) >> 40) {
+        return -EOVERFLOW;
+    }
     uint8_t *mem = dec->cpu.ptr;
-    memset(mem, 0, MSPDEC_INTER_PARAMS);
-    memset(mem + MSPDEC_VP_STATUS, 0, 0x100);
-    memcpy(mem + stream_offset, stream->data, stream->size);
-    memcpy(mem + MSPDEC_SLICES, stream->offsets, (stream->count + 1) * sizeof *stream->offsets);
-    msvld_stream params = msvld_contiguous_stream(stream->size);
-    memcpy(mem + MSPDEC_STREAM_PARAMS, &params, sizeof params);
+    struct mpeg2_shared *shared = dec->cpu.ptr;
+    if (grow) {
+        memset(mem, 0, w.setup);
+    }
+    memset(shared->status, 0, sizeof shared->status);
+    struct mpeg2_input *input = (void *)(mem + w.setup);
+    memset(input, 0, w.stream - w.setup);
+    input->params = msvld_contiguous_stream(stream->size);
+    memcpy(input->slices, stream->offsets, (stream->count + 1) * sizeof *stream->offsets);
+    memcpy(mem + w.stream, stream->data, stream->size);
 
     nvdec_mpeg2_pic_s header = pic->setup;
-    uint32_t stride = layout->planes[0].pitch / 16;
+    const nv_plane *luma = &layout->planes[0], *chroma = &layout->planes[1];
+    uint32_t stride = luma->pitch / MB_SIZE;
     /* One field tile covers 16 bytes by 16 lines, in 256-byte address units. */
-    uint32_t y_field = layout->planes[1].offset / (2 * 256);
-    uint32_t uv_field = (layout->image_size - layout->planes[1].offset) / (2 * 256);
-    header.FrameHeight = height * 16;
+    uint32_t y_field = luma->pitch * luma->padded_rows / (2 * ADDRESS_UNIT);
+    uint32_t uv_field = chroma->pitch * chroma->padded_rows / (2 * ADDRESS_UNIT);
+    header.FrameWidth = w.width_mb * MB_SIZE;
+    header.FrameHeight = w.height_mb * MB_SIZE;
     header.tileFormat = 0;
     enum { start = offsetof(nvdec_mpeg2_pic_s, FrameWidth) };
     _Static_assert(offsetof(nvdec_mpeg2_pic_s, f_code) == start + 12, "MSVLD header");
-    memcpy(mem + MSPDEC_SETUP, (const uint8_t *)&header + start, 16);
+    memcpy(input->header, (const uint8_t *)&header + start, sizeof input->header);
     const nvdec_mpeg2_pic_s *p = &pic->setup;
     struct mpeg2_vp vp = {
-        .width_mb = width, .height_mb = height,
-        .pitch_y = stride * 16, .pitch_uv = stride * 16,
+        .width_mb = w.width_mb, .height_mb = w.height_mb,
+        .pitch_y = luma->pitch, .pitch_uv = chroma->pitch,
         .y_bottom = y_field, .uv_top = 2 * y_field,
         .uv_bottom = 2 * y_field + uv_field, .uv_frame = 2 * y_field,
-        .bucket_size = BUCKET_UNITS_PER_MB * width, .ring_size = ring_bytes >> 8,
+        .bucket_size = w.bucket_bytes / ADDRESS_UNIT, .ring_size = w.ring_bytes / ADDRESS_UNIT,
         .alternate_scan = p->alternate_scan, .structure = p->picture_structure,
-        .intra = p->picture_coding_type == 1, .type = p->picture_coding_type,
+        .intra = p->picture_coding_type == MPEG2_INTRA, .type = p->picture_coding_type,
         .precision = p->intra_dc_precision, .q_scale = p->q_scale_type,
         .top_first = p->top_field_first,
     };
     for (unsigned i = 0; i < 4; ++i) {
         vp.f_code[i] = p->f_code[i];
     }
-    memcpy(vp.intra_matrix, p->quant_mat_8x8intra, 64);
-    memcpy(vp.nonintra_matrix, p->quant_mat_8x8nonintra, 64);
-    memcpy(mem + MSPDEC_VP_SETUP, &vp, sizeof vp);
+    memcpy(vp.intra_matrix, p->quant_mat_8x8intra, sizeof vp.intra_matrix);
+    memcpy(vp.nonintra_matrix, p->quant_mat_8x8nonintra, sizeof vp.nonintra_matrix);
+    shared->vp = vp;
 
     uint32_t index = dec->sequence++;
     const rm_channel_ops *ops = dec->channel->ops;
 #define ADDR(offset) ((dec->gpu.va + (offset)) >> 8)
+#define SHARED(field) ADDR(offsetof(struct mpeg2_shared, field))
+    /* CUVID also inserts its internal surface slot at bit 26. We bind
+     * picture addresses directly and use its no-slot fallback (zero). */
+    const uint32_t vp_control = MPEG2_CODEC | MSPDEC_IRQ_RECORD |
+        MSPDEC_WATCHDOG | MSPDEC_UNKNOWN_24;
     const mspdec_method parse[] = {
         { NVC9B0_SET_WATCHDOG_TIMER, ops->decoder_watchdog },
         { NVC9B0_SET_APPLICATION_ID, NVC9B0_SET_APPLICATION_ID_ID_MPEG12 },
-        { 0x700, MSVLD_MPEG2_CONTROL | (stream->count << 4) },
-        { 0x704, ADDR(MSPDEC_STREAM_PARAMS) }, { 0x708, ADDR(stream_offset) },
-        { 0x70c, ADDR(MSPDEC_COMM) }, { 0x710, index },
-        { 0x600, ADDR(MSPDEC_SETUP) }, { 0x604, ADDR(MSPDEC_INTER_PARAMS) },
-        { 0x608, ADDR(MSPDEC_RING) }, { 0x60c, ring_bytes },
+        { MSVLD_CONTROL, w.parse_control },
+        { MSVLD_STREAM_PARAMS, ADDR(w.setup + offsetof(struct mpeg2_input, params)) },
+        { MSVLD_STREAM, ADDR(w.stream) },
+        { MSVLD_COMM, SHARED(comm) },
+        { MSVLD_INDEX, index },
+        { MSVLD_MPEG2_SETUP, ADDR(w.setup) },
+        { MSVLD_MPEG2_INTER, SHARED(inter) },
+        { MSVLD_MPEG2_RING, ADDR(w.ring) },
+        { MSVLD_MPEG2_RING_BYTES, w.ring_bytes },
     };
     const mspdec_method reconstruct[] = {
         { NVC9B0_SET_WATCHDOG_TIMER, ops->reconstruction_watchdog },
         { NVC9B0_SET_APPLICATION_ID, NVC9B0_SET_APPLICATION_ID_ID_MPEG12 },
-        { 0x700, MSPDEC_MPEG2_CONTROL }, { 0x704, index },
-        { 0x710, ADDR(MSPDEC_VP_SETUP) }, { 0x714, ADDR(MSPDEC_INTER_PARAMS) },
-        { 0x718, ADDR(MSPDEC_RING) }, { 0x71c, ADDR(MSPDEC_TEMP) },
-        { 0x720, ADDR(MSPDEC_BUCKET) }, { 0x724, ADDR(MSPDEC_COMM) },
-        { 0x72c, dest >> 8 }, { 0x730, forward >> 8 }, { 0x734, backward >> 8 },
-        { 0x708, ADDR(MSPDEC_VP_STATUS) },
+        { MSPDEC_CONTROL, vp_control },
+        { MSPDEC_INDEX, index },
+        { MSPDEC_SETUP, SHARED(vp) },
+        { MSPDEC_INTER, SHARED(inter) },
+        { MSPDEC_RING, ADDR(w.ring) },
+        { MSPDEC_TEMP, SHARED(temp) },
+        { MSPDEC_BUCKET, SHARED(bucket) },
+        { MSPDEC_COMM, SHARED(comm) },
+        { MSPDEC_TARGET, dest >> 8 },
+        { MSPDEC_FORWARD, forward >> 8 },
+        { MSPDEC_BACKWARD, backward >> 8 },
+        { MSPDEC_STATUS, SHARED(status) },
     };
+#undef SHARED
 #undef ADDR
 
     /* MSPPP weaves the fields directly into the exported planes. Its
@@ -177,16 +239,22 @@ static int mpeg2_mspdec_decode(nv_decoder *dec, const nv_picture *picture,
      * macroblocks. See docs/msppp.md. */
     uint32_t y = output >> 8, uv = (output + dst->planes[1].offset) >> 8;
     uint32_t in = dest >> 8;
+    uint32_t pitches = (stride << 24) | (stride << 16);
     const mspdec_method present[] = {
         { NVC9B0_SET_APPLICATION_ID, MSPPP_APPLICATION },
         { NVC9B0_SET_WATCHDOG_TIMER, ops->reconstruction_watchdog },
-        { 0x700, (stride << 24) | (stride << 16) | MSPPP_LINEAR },
-        { 0x704, (stride << 24) | (stride << 16) | (height << 8) | stride },
-        { 0x708, in }, { 0x70c, in + y_field },
-        { 0x710, in + vp.uv_top }, { 0x714, in + vp.uv_bottom },
-        { 0x718, y }, { 0x71c, y + y_field },
-        { 0x720, uv }, { 0x724, uv + uv_field },
-        { 0x734, index + 1 }, { 0x738, MSPPP_CAPS },
+        { MSPPP_OUTPUT_LAYOUT, pitches | MSPPP_LINEAR },
+        { MSPPP_INPUT_LAYOUT, pitches | (w.height_mb << 8) | stride },
+        { MSPPP_IN_Y_TOP, in },
+        { MSPPP_IN_Y_BOTTOM, in + y_field },
+        { MSPPP_IN_UV_TOP, in + vp.uv_top },
+        { MSPPP_IN_UV_BOTTOM, in + vp.uv_bottom },
+        { MSPPP_OUT_Y_TOP, y },
+        { MSPPP_OUT_Y_BOTTOM, y + y_field },
+        { MSPPP_OUT_UV_TOP, uv },
+        { MSPPP_OUT_UV_BOTTOM, uv + uv_field },
+        { MSPPP_INDEX, index + 1 },
+        { MSPPP_FLAGS, MSPPP_CAPS },
     };
     return mspdec_submit(dec, parse, sizeof parse / sizeof *parse,
                          reconstruct, sizeof reconstruct / sizeof *reconstruct,

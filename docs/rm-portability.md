@@ -462,3 +462,38 @@ matched VDPAU. Moving the input by 4096 bytes and setting slot 1's offset
 to 4096 also worked. Keep the slot index when packing the input. Using
 slot 0 with offset word 1 in the first position produced incorrect pixels.
 See the [early export regression test](va-api-design.md#ffmpeg-hardware-check).
+
+### Kepler MPEG-2 workspace sizing
+
+The [VA-API backend](../src/va/nvdec/mpeg2_mspdec.c) packs the firmware
+buffers into one mapping per decoder. R470 uses multiple allocations, so
+the distances between addresses in a capture include allocator padding.
+The exception to watch for is the slice table at stream parameters +128
+bytes. There is no independent method for its address.
+
+In the x86-64 libnvcuvid.so.470.256.02 on the GTX 760 host, code at
+`0x1cb73` rounds the number of macroblock rows up to an even number for
+the two fields. Code at `0x1da3c` computes the intermediate ring size.
+For coded dimensions in pixels the calculation is
+
+```text
+w = ceil(width / 16)
+h = ceil(height / 16)
+bucket_bytes = 3 * w * 256
+ring_bytes = align_up(max(65536, 948 * w * align_up(h, 2) + 520 * h), 256)
+```
+
+MSVLD method `0x60c` takes bytes. MSPDEC setup offsets `0x24` and `0x28`
+take bucket and ring sizes in 256-byte units. Neither depends on the
+presentation pitch or the amount of spare space in a reused mapping.
+For 640×360 the result is 120 bucket units and a `0xe1200` byte ring.
+The [regression test](../tests/va_mpeg2.c) checks eight captures from
+96×64 to 3840×2176, including the minimum ring size.
+
+The MSVLD control word at `0x700` contains the low 12 bits of the slice
+count in bits 4–15 and its next bit in bit 20 (code at `0x1f3c1`).
+The high bit has only been tested in software. The meaning of MSVLD
+bit 19 and MSPDEC bit 24 remains unknown. CUVID looks up an internal
+surface slot and shifts it left by 26 for MSPDEC. This driver uses the
+zero fallback and supplies the target and prediction addresses directly.
+The effect of the slot on error handling is unverified.

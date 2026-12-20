@@ -1,3 +1,4 @@
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -7,6 +8,7 @@
 #include <drm_fourcc.h>
 
 #include "context.h"
+#include "nvdec/mpeg2_mspdec.h"
 #include "rm/video_classes.h"
 #include "driver.h"
 #include "video/mpeg2.h"
@@ -246,8 +248,55 @@ static void check_assembly(nv_va_context *ctx)
     /* Destroy an unfinished picture in main. */
 }
 
+static void check_mspdec_workspace(void)
+{
+    /* R470.256.02 on GK104, MSVLD method 0x60c and MSPDEC setup +0x24. */
+    static const struct {
+        nv_dimensions coded;
+        uint32_t ring_bytes, bucket_units;
+    } traces[] = {
+        { { 96, 64 }, 0x10000, 18 },
+        { { 284, 160 }, 0x2af00, 54 },
+        { { 640, 360 }, 0xe1200, 120 },
+        { { 720, 480 }, 0x13c500, 135 },
+        { { 1280, 720 }, 0x359700, 240 },
+        { { 1920, 1080 }, 0x769400, 360 },
+        { { 3840, 2160 }, 0x1d93900, 720 },
+        { { 3840, 2176 }, 0x1d93b00, 720 },
+    };
+    mpeg2_mspdec_workspace w;
+    nv_bitstream stream = { .count = 23, .size = 12345 };
+    for (size_t i = 0; i < sizeof traces / sizeof *traces; ++i) {
+        CHECK(!mpeg2_mspdec_layout(traces[i].coded, &stream, &w));
+        CHECK(w.ring_bytes == traces[i].ring_bytes);
+        CHECK(w.bucket_bytes == traces[i].bucket_units * 256);
+        CHECK(w.setup == w.ring + w.ring_bytes);
+        CHECK(w.stream >= w.setup + 0x180 + (stream.count + 1) * sizeof(uint32_t));
+        CHECK(w.bytes >= w.stream + stream.size);
+        CHECK(!((w.ring | w.setup | w.stream | w.bytes) & 255));
+        CHECK(w.parse_control == 0xb0171);
+    }
+
+    nv_dimensions coded = { 3840, 2176 };
+    stream.size = 13302990;
+    stream.count = 4096;
+    CHECK(!mpeg2_mspdec_layout(coded, &stream, &w));
+    CHECK(w.parse_control == 0x1b0001);
+    CHECK(w.bytes >= w.stream + stream.size);
+    stream.count = 8191;
+    CHECK(!mpeg2_mspdec_layout(coded, &stream, &w));
+    CHECK(w.parse_control == 0x1bfff1);
+    CHECK(w.stream >= w.setup + 0x180 + 8192 * sizeof(uint32_t));
+    stream.count++;
+    CHECK(mpeg2_mspdec_layout(coded, &stream, &w) == -E2BIG);
+    stream.count = 1;
+    coded.height = 4096;
+    CHECK(mpeg2_mspdec_layout(coded, &stream, &w) == -E2BIG);
+}
+
 int main(int argc, char **argv)
 {
+    check_mspdec_workspace();
     rm_device dev = {0};
     dev.profile.layout.supported_fourccs[0] = DRM_FORMAT_NV12;
     dev.profile.layout.fourcc_count = 1;
