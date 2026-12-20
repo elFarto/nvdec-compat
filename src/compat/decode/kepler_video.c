@@ -1,4 +1,5 @@
 #include "kepler_video.h"
+#include "../../common/msvld_stream.h"
 #include <errno.h>
 #include <string.h>
 #include <sys/mman.h>
@@ -40,13 +41,7 @@ void kepler_video_close(struct kepler_video *k)
 /* One complete picture at stream offset zero, followed by two end markers. */
 void kepler_stream_params(struct kepler_video *k, unsigned bytes, unsigned eos)
 {
-    const struct {
-        uint32_t reserved, slice_bytes, reserved2, eos_bytes;
-        uint32_t capacity, start, end, limit;
-    } stream = {
-        .slice_bytes = bytes, .eos_bytes = eos, .capacity = K_STREAM_BYTES,
-        .end = bytes & ~3u, .limit = K_STREAM_BYTES,
-    };
+    msvld_stream stream = msvld_contiguous_stream(bytes + eos);
     memcpy((uint8_t *)k->memory.ptr + K_STREAM_PARAMS, &stream, sizeof stream);
 }
 

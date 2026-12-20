@@ -21,12 +21,15 @@ typedef struct nv_va_profile_desc {
 } nv_va_profile_desc;
 
 typedef struct nv_va_profiles {
+    nv_decode_caps hardware;
+    const struct nv_va_codec_ops *frontend[NV_DECODE_CODEC_COUNT];
+    const struct nv_decoder_ops *backend[NV_DECODE_CODEC_COUNT];
     VAProfile list[NV_VA_MAX_PROFILES];
     uint32_t count;
 } nv_va_profiles;
 
 int nv_va_profiles_resolve(nv_va_profiles *out, const rm_profile *profile,
-                           const nv_decode_caps *decode_caps);
+                           const nv_decode_caps *decode_caps, bool cross_gpu);
 bool nv_va_profiles_contains(const nv_va_profiles *profiles,
                              VAProfile profile);
 const nv_va_profile_desc *nv_va_profile_find(VAProfile profile,

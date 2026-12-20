@@ -2,7 +2,7 @@
 
 #include <stdlib.h>
 
-#include "decode/mpeg2.h"
+#include "submit.h"
 #include "driver.h"
 #include "log.h"
 
@@ -13,6 +13,9 @@ static void release_picture(nv_va_context *ctx, bool submitted)
         return;
     }
     ctx->codec->release(ctx, submitted);
+    for (unsigned i = 0; i < NV_MAX_REFERENCES; ++i) {
+        surface_unref(pic->refs[i]);
+    }
     surface_unref(pic->target);
     free(pic->stream.data);
     free(pic->stream.offsets);
@@ -73,7 +76,7 @@ VAStatus nv_va_context_pool_create(nv_driver *drv, VAConfigID config_id,
         return status;
     }
     const nv_decode_codec_caps *caps =
-        &drv->decode_caps.codecs[config.desc.codec];
+        &drv->profiles.hardware.codecs[config.desc.codec];
     if (width > caps->max_width || height > caps->max_height) {
         return VA_STATUS_ERROR_RESOLUTION_NOT_SUPPORTED;
     }
@@ -88,11 +91,18 @@ VAStatus nv_va_context_pool_create(nv_driver *drv, VAConfigID config_id,
     }
     obj->drv = drv;
     obj->refs = 1;
-    if (config.desc.codec == NV_DECODE_CODEC_MPEG2) {
-        obj->codec = &nv_va_mpeg2_ops;
-        if (drv->rm->profile.decoder) {
-            obj->submit = nv_va_mpeg2_submit;
-        }
+    obj->codec = drv->profiles.frontend[config.desc.codec];
+    obj->decoder = (nv_decoder){
+        .ops = drv->profiles.backend[config.desc.codec],
+        .dev = drv->rm,
+        .cross_gpu = drv->presentation != NV_PRESENTATION_SAME_GPU,
+    };
+    if (!obj->codec || !obj->decoder.ops) {
+        nv_va_context_free(obj);
+        return VA_STATUS_ERROR_UNSUPPORTED_PROFILE;
+    }
+    NV_LOG(NV_LOG_DEBUG, "selected decoder %s", obj->decoder.ops->name);
+    if (obj->codec->state_size) {
         obj->state = calloc(1, obj->codec->state_size);
         if (!obj->state) {
             nv_va_context_free(obj);
@@ -135,9 +145,7 @@ VAStatus nv_va_context_begin(nv_driver *drv, VAContextID id, VASurfaceID target)
         return VA_STATUS_ERROR_INVALID_CONTEXT;
     }
     VAStatus status = VA_STATUS_SUCCESS;
-    if (!ctx->codec) {
-        status = VA_STATUS_ERROR_UNIMPLEMENTED;
-    } else if (ctx->picture) {
+    if (ctx->picture) {
         status = VA_STATUS_ERROR_OPERATION_FAILED;
     } else {
         ctx->picture = calloc(1, ctx->codec->picture_size);
@@ -200,16 +208,7 @@ VAStatus nv_va_context_end(nv_driver *drv, VAContextID id)
 
     VAStatus status = ctx->codec->finish(ctx);
     if (status == VA_STATUS_SUCCESS) {
-        nv_dimensions previous = ctx->decoder.coded;
-        ctx->decoder.coded = ctx->picture->coded;
-        NV_LOG(NV_LOG_DEBUG, "assembled %ux%u picture: %zu slices, %zu stream bytes",
-               ctx->decoder.coded.width, ctx->decoder.coded.height,
-               ctx->picture->stream.count, ctx->picture->stream.size);
-        status = ctx->submit ? ctx->submit(ctx, ctx->picture) :
-                               VA_STATUS_ERROR_UNIMPLEMENTED;
-        if (status != VA_STATUS_SUCCESS) {
-            ctx->decoder.coded = previous;
-        }
+        status = nv_va_submit_picture(ctx, ctx->picture);
     }
     release_picture(ctx, status == VA_STATUS_SUCCESS);
     context_unlock(ctx);

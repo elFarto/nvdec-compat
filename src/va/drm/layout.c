@@ -108,6 +108,17 @@ const nv_format *nv_format_table(size_t *count)
     return formats;
 }
 
+bool nv_layout_supports_fourcc(const nv_layout_caps *layout,
+                               uint32_t fourcc)
+{
+    for (uint32_t i = 0; i < layout->fourcc_count && i < 16; ++i) {
+        if (layout->supported_fourccs[i] == fourcc) {
+            return true;
+        }
+    }
+    return false;
+}
+
 int nv_layout_select(const nv_layout_caps *caps, uint32_t width, uint32_t height, uint32_t fourcc, uint32_t usage, nv_layout *out)
 {
     if (!caps || !out || !width || !height || !usage) {
@@ -117,18 +128,7 @@ int nv_layout_select(const nv_layout_caps *caps, uint32_t width, uint32_t height
         (caps->max_height && height > caps->max_height)) {
         return -ERANGE;
     }
-    if (!caps->fourcc_count) {
-        return -ENOTSUP;
-    }
-
-    bool supported = false;
-    for (uint32_t i = 0; i < caps->fourcc_count && i < 16; ++i) {
-        if (caps->supported_fourccs[i] == fourcc) {
-            supported = true;
-            break;
-        }
-    }
-    if (!supported) {
+    if (!nv_layout_supports_fourcc(caps, fourcc)) {
         return -ENOTSUP;
     }
 

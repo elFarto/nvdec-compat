@@ -1,4 +1,5 @@
-#include "copy_pascal.h"
+#include "copy_c1b5.h"
+#include "nvdec.h"
 
 #include <drm_fourcc.h>
 #include <errno.h>
@@ -8,7 +9,7 @@
 
 enum { COPY_SUBCHANNEL = 4 };
 
-static int open_copy(nv_decoder *dec)
+static int c1b5_open_copy(nv_decoder *dec)
 {
     if (dec->dev->profile.copy_class != PASCAL_DMA_COPY_B) {
         return -ENOTSUP;
@@ -33,15 +34,16 @@ static int open_copy(nv_decoder *dec)
     return 0;
 }
 
-int nv_pascal_prepare_copy(nv_decoder *dec, nv_cmd_writer *writer,
-                           const nv_surface *surface, const nv_layout *layout,
-                           uint32_t value)
+int c1b5_prepare_copy(nv_decoder *dec, nv_cmd_writer *writer,
+                      const nv_bindings *bindings,
+                      uint32_t value)
 {
     /* The UV plane starts at a two-GOB block-row boundary. With identical
      * pitch and padding in both allocations one launch covers both planes. */
+    const nv_layout *layout = &bindings->layout;
     const nv_plane *y = &layout->planes[0], *uv = &layout->planes[1];
     uint32_t pitch = y->pitch;
-    if (!surface->presentation || layout->fourcc != DRM_FORMAT_NV12 ||
+    if (!bindings->dst.size || layout->fourcc != DRM_FORMAT_NV12 ||
         layout->modifier != DRM_FORMAT_MOD_LINEAR || layout->plane_count != 2 ||
         !pitch || (pitch & 63) || y->offset || (y->padded_rows & 15) ||
         uv->pitch != pitch || uv->offset != (uint64_t)pitch * y->padded_rows) {
@@ -49,13 +51,13 @@ int nv_pascal_prepare_copy(nv_decoder *dec, nv_cmd_writer *writer,
     }
     uint32_t rows = y->padded_rows + (layout->height + 1) / 2;
     uint64_t bytes = (uint64_t)pitch * rows;
-    if (bytes > surface->decode->region.size || bytes > surface->presentation->region.size) {
+    if (bytes > bindings->target.size || bytes > bindings->dst.size) {
         return -EOVERFLOW;
     }
 
     int rc;
     if (!dec->present) {
-        rc = open_copy(dec);
+        rc = c1b5_open_copy(dec);
         if (rc) {
             return rc;
         }
@@ -75,8 +77,8 @@ int nv_pascal_prepare_copy(nv_decoder *dec, nv_cmd_writer *writer,
         return rc;
     }
 
-    uint64_t src = surface->decode->gpu.va;
-    uint64_t dst = surface->presentation->gpu.va;
+    uint64_t src = bindings->target.va;
+    uint64_t dst = bindings->dst.va;
     const uint32_t block[] = {
         DRF_DEF(C1B5, _SET_SRC_BLOCK_SIZE, _HEIGHT, _TWO_GOBS) |
         DRF_DEF(C1B5, _SET_SRC_BLOCK_SIZE, _GOB_HEIGHT, _GOB_HEIGHT_FERMI_8),

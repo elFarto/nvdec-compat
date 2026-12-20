@@ -4,6 +4,7 @@
 #include <stdlib.h>
 
 #include "driver.h"
+#include "decode/mpeg2.h"
 
 #include "drm/layout.h"
 
@@ -129,17 +130,29 @@ static uint32_t supported_rt_formats(const nv_layout_caps *layout,
 }
 
 int nv_va_profiles_resolve(nv_va_profiles *out, const rm_profile *profile,
-                           const nv_decode_caps *decode_caps)
+                           const nv_decode_caps *decode_caps, bool cross_gpu)
 {
     if (!out || !profile || !decode_caps) {
         return -EINVAL;
     }
-    *out = (nv_va_profiles){0};
+    *out = (nv_va_profiles){ .hardware = *decode_caps };
+    static const nv_va_codec_ops *const adapters[NV_DECODE_CODEC_COUNT] = {
+        [NV_DECODE_CODEC_MPEG2] = &nv_va_mpeg2_ops,
+    };
+    for (unsigned i = 0; i < NV_DECODE_CODEC_COUNT; ++i) {
+        if (!adapters[i] || !decode_caps->codecs[i].supported) {
+            continue;
+        }
+        out->backend[i] = nv_decoder_select(i, profile, cross_gpu);
+        if (out->backend[i]) {
+            out->frontend[i] = adapters[i];
+        }
+    }
 
     for (size_t i = 0; i < sizeof profile_descs / sizeof *profile_descs; ++i) {
         const nv_va_profile_desc *desc = &profile_descs[i];
         const nv_decode_codec_caps *codec = &decode_caps->codecs[desc->codec];
-        if (!codec->supported ||
+        if (!out->frontend[desc->codec] || !codec->supported ||
             codec->max_bit_depth < desc->bit_depth ||
             (codec->chroma & desc->chroma) != desc->chroma ||
             !supported_rt_formats(&profile->layout, desc->rt_formats)) {
@@ -228,7 +241,7 @@ VAStatus nv_va_config_pool_create(nv_driver *drv, VAProfile profile,
 
     uint32_t formats = 0;
     if (nv_va_config_attrib_value(desc, &drv->rm->profile.layout,
-                                  &drv->decode_caps, VAConfigAttribRTFormat,
+                                  &drv->profiles.hardware, VAConfigAttribRTFormat,
                                   &formats) ||
         !formats || formats == VA_ATTRIB_NOT_SUPPORTED) {
         return VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT;

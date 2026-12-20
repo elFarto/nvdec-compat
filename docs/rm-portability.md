@@ -432,3 +432,33 @@ size or, for unsized requests, the loaded driver branch. Compare
 the reported candidate with the actual RM allocation under the channel.
 Inspect CPU mappings if USERD is missing. A class-list match remains a
 prediction until the allocation succeeds.
+
+### Kepler stream segments
+
+On GK104 with R470.256.02, method `0x704` points to a table of four
+length words followed by four offset words. The stream base comes from
+`0x708` in units of 256 bytes. The offsets used here are in bytes. The
+[shared descriptor](../src/common/msvld_stream.h) uses slot 1 for one
+contiguous input including the trailer, with all other words zero.
+This interpretation covers the tested sizes and offsets. The meaning of
+other bits and modes is unverified.
+
+In issue 3's fourth trace, job 014, the first MPEG-2 picture has lengths
+`[0, 0x4b9c, 0, 0x10]` and offsets `[0x400000, 0, 0x4b9c, 0x400000]`.
+The NVIDIA driver maps **0x401000** bytes at `0x100940000`. The final
+16-byte segment is therefore inside its mapping. All six captured Kepler
+jobs map that extra page. The earlier implementation copied the trailer
+immediately after the slices but still described it at +4 MiB.
+
+With both targets allocated first, our workspace started at `0x1000f5000`.
+Adding the stream offset `0x370000` and the erroneous final segment offset
+`0x400000` gives `0x100865000`, exactly the exclusive end of the mapping
+and the MSVLD read address in all three Xid 31 reports. A subsequent mapping
+there could hide the fault. Adding backing memory also suppressed it, but
+left the engine reading unrelated data.
+
+With the original mapping size and slot 1 alone, both MPEG-2 fixtures
+matched VDPAU. Moving the input by 4096 bytes and setting slot 1's offset
+to 4096 also worked. Keep the slot index when packing the input. Using
+slot 0 with offset word 1 in the first position produced incorrect pixels.
+See the [early export regression test](va-api-design.md#ffmpeg-hardware-check).

@@ -6,7 +6,9 @@
 
 #include "buffer.h"
 #include "context.h"
+#include "rm/video_classes.h"
 #include "driver.h"
+#include "submit.h"
 
 #define CHECK(cond)                                                        \
     do {                                                                   \
@@ -82,11 +84,15 @@ int main(void)
     struct VADriverContext ctx = { .vtable = &table };
     nv_va_init_vtable(&ctx, &drv);
     CHECK(pthread_mutex_init(&drv.lock, NULL) == 0);
-    drv.profiles.list[0] = VAProfileMPEG2Main;
-    drv.profiles.count = 1;
-    drv.decode_caps.codecs[NV_DECODE_CODEC_MPEG2] = (nv_decode_codec_caps){
+    dev.profile.decoder = NVCFB0_VIDEO_DECODER;
+    drv.has_drm_info = true;
+    nv_decode_caps caps = {0};
+    caps.codecs[NV_DECODE_CODEC_MPEG2] = (nv_decode_codec_caps){
         .supported = true, .max_width = 4096, .max_height = 4096,
+        .max_bit_depth = 8, .chroma = NV_DECODE_CHROMA_420,
     };
+    caps.codecs[NV_DECODE_CODEC_H264] = caps.codecs[NV_DECODE_CODEC_MPEG2];
+    CHECK(nv_va_profiles_resolve(&drv.profiles, &dev.profile, &caps, false) == 0);
 
     struct VADriverContext empty = {0};
     CHECK(table.vaBeginPicture(&empty, VA_INVALID_ID, VA_INVALID_SURFACE) ==
@@ -101,6 +107,15 @@ int main(void)
     CHECK(table.vaCreateContext(&ctx, VA_INVALID_ID, -1, 360, 0, NULL, 0,
                                 &context) == VA_STATUS_ERROR_INVALID_PARAMETER);
     VAConfigID config;
+    VAEntrypoint unsupported;
+    int entries = -1;
+    CHECK(table.vaQueryConfigEntrypoints(&ctx, VAProfileH264High, &unsupported,
+                                         &entries) == VA_STATUS_ERROR_UNSUPPORTED_PROFILE);
+    CHECK(entries == 0);
+    CHECK(table.vaGetConfigAttributes(&ctx, VAProfileH264High, VAEntrypointVLD,
+                                      NULL, 0) == VA_STATUS_ERROR_UNSUPPORTED_PROFILE);
+    CHECK(table.vaCreateConfig(&ctx, VAProfileH264High, VAEntrypointVLD,
+                               NULL, 0, &config) == VA_STATUS_ERROR_UNSUPPORTED_PROFILE);
     VAConfigAttrib attr = { VAConfigAttribRTFormat, VA_RT_FORMAT_YUV444 };
     CHECK(table.vaCreateConfig(&ctx, VAProfileMPEG2Main, VAEntrypointVLD,
                                &attr, 1, &config) ==
@@ -132,6 +147,36 @@ int main(void)
     CHECK(table.vaCreateContext(&ctx, config, 640, 360, 0, NULL, 0,
                                 &stale) == VA_STATUS_ERROR_INVALID_CONFIG);
     check_buffers(&ctx, context);
+
+    /* Config and surface queries must both report the device capabilities. */
+    CHECK(rm_decode_caps_resolve(5, NULL, 0, &caps) == 0);
+    dev.profile.decoder = GK104_MSVLD;
+    dev.profile.reconstruction_class = GK104_MSPDEC;
+    dev.profile.presentation_class = GF100_MSPPP;
+    CHECK(nv_va_profiles_resolve(&drv.profiles, &dev.profile, &caps, false) == 0);
+    CHECK(table.vaCreateConfig(&ctx, VAProfileMPEG2Main, VAEntrypointVLD,
+                               NULL, 0, &config) == VA_STATUS_SUCCESS);
+    attr.type = VAConfigAttribMaxPictureWidth;
+    CHECK(table.vaGetConfigAttributes(&ctx, VAProfileMPEG2Main, VAEntrypointVLD,
+                                      &attr, 1) == VA_STATUS_SUCCESS);
+    CHECK(attr.value == 4032);
+    attr.type = VAConfigAttribMaxPictureHeight;
+    CHECK(table.vaGetConfigAttributes(&ctx, VAProfileMPEG2Main, VAEntrypointVLD,
+                                      &attr, 1) == VA_STATUS_SUCCESS);
+    CHECK(attr.value == 4048);
+    VASurfaceAttrib attrs[3];
+    unsigned num_attrs = 3;
+    CHECK(table.vaQuerySurfaceAttributes(&ctx, config, attrs, &num_attrs) == VA_STATUS_SUCCESS);
+    CHECK(attrs[1].type == VASurfaceAttribMaxWidth && attrs[1].value.value.i == 4032);
+    CHECK(attrs[2].type == VASurfaceAttribMaxHeight && attrs[2].value.value.i == 4048);
+    CHECK(table.vaCreateContext(&ctx, config, 4032, 4048, VA_PROGRESSIVE,
+                                NULL, 0, &context) == VA_STATUS_SUCCESS);
+    nv_va_context *decoder = nv_va_pool_get(&drv.contexts, context);
+    nv_picture oversized = { .coded = { 4033, 384 } };
+    CHECK(nv_va_submit_picture(decoder, &oversized) == VA_STATUS_ERROR_RESOLUTION_NOT_SUPPORTED);
+    CHECK(!decoder->decoder.opened);
+    CHECK(table.vaDestroyContext(&ctx, context) == VA_STATUS_SUCCESS);
+    CHECK(table.vaDestroyConfig(&ctx, config) == VA_STATUS_SUCCESS);
 
     nv_va_pool_fini(&drv.contexts, nv_va_context_free);
     nv_va_pool_fini(&drv.buffers, nv_va_buffer_free);

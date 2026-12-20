@@ -1,5 +1,9 @@
 # VA-API decoder design
 
+> See the [surface and decoder implementation review](va-surface-and-decoder-review.md)
+> for the proposed refactor of the working MPEG-2 paths. It supersedes the
+> weak writer pointer and backend dispatch sketches below.
+
 This is a proposal for a decode-only VA-API driver built on the RM and NVDEC
 work in this repository. The compatibility tester is the experimental basis.
 The first working VA-API path decodes progressive MPEG-2 on modern NVDEC
@@ -47,10 +51,12 @@ src/
 │   └── decode/              VA parameters to nv_picture
 │       ├── h264.c  hevc.c  av1.c  vp9.c
 │       └── mpeg2.c  mpeg4.c  vc1.c  vp8.c
-├── nvdec/                   shared descriptor builders and submission
-│   ├── decoder.c  picture.c  bitstream.c
+├── video/                   shared decoder lifecycle and picture types
+│   └── decoder.{c,h}  picture.h  mpeg2.h
+├── nvdec/                   engine-specific setup and submission
+│   ├── nvdec.{c,h}  mspdec.{c,h}  copy_c1b5.{c,h}
 │   ├── mpeg2_nvdec.{c,h}     single-engine NVDEC
-│   ├── mpeg2_msvld_mspdec.{c,h}  split MSVLD/MSPDEC
+│   ├── mpeg2_mspdec.{c,h}  split MSVLD/MSPDEC
 │   └── <codec>_<identifier>.{c,h}
 ├── rm/
 │   ├── device.c  profile.c  memory.c
@@ -392,12 +398,24 @@ modifiers. The tested `0x1000` output weaves fields at 640-byte linear pitch.
 `0x1010` keeps fields separate. Changing the allocation format alone did
 not change the bytes.
 
-The [VA MPEG-2 implementation](../src/va/nvdec/mpeg2_kepler.c) uses three
+The [VA MPEG-2 implementation](../src/va/nvdec/mpeg2_mspdec.c) uses three
 channels. Each channel releases a separate semaphore slot with the same
 picture sequence number. MSPDEC waits for MSVLD and MSPPP waits for
 MSPDEC on the GPU. The CPU waits once for MSPPP in `vaEndPicture`.
-The tested workspace currently limits coded pictures to 640×368 progressive
-MPEG-2. Larger allocations and context limits are independent of this bound.
+Profile queries and context validation use the RM MPEG-2 capabilities
+(4032×4048 on VP5). The MSPDEC workspace reserves three 256-byte units
+per macroblock column across the full stride range.
+
+The intermediate ring must accommodate the output of MSVLD before
+MSPDEC starts reading. On GK104 the original 0xe1200-byte ring timed
+out at 3840×2160. An 8 MiB ring fixed that fixture. The implementation
+budgets 256 bytes per coded macroblock, rounds up to a power of two
+with a minimum of 1 MiB and reuses the largest allocation in the context.
+This empirical rule has no verified worst-case bound for high-detail streams.
+
+The first target can be allocated before the decoder workspace. The former
+order dependency was an [MSVLD bitstream addressing error](rm-portability.md#kepler-stream-segments).
+An adjacent surface mapping could mask the out-of-bounds read.
 
 The surface owns two allocations. The client modifier constrains presentation
 only. The private decode allocation in VRAM has no DRM layout and stores
@@ -407,7 +425,7 @@ This prototype runs MSPPP on every picture, even before first export.
 An export after decode therefore needs no additional submission. Writable
 exports are unsupported because updates would bypass the reconstruction.
 
-For GP106, the [Pascal copy engine](../src/va/nvdec/copy_pascal.c)
+For GP106, the [Pascal copy engine](../src/va/nvdec/copy_c1b5.c)
 provides the same linear presentation when the VA display uses another
 GPU’s DRM fd and RM reports both `PASCAL_DMA_COPY_B` and `COPY0`. Same-GPU
 presentation still exports the native block-linear reconstruction.
@@ -518,19 +536,30 @@ compatibility tester is removed.
 src/va/va/context.{h,c}            VA context pool and lifecycle
 src/va/va/buffer.{h,c}             VA buffer pool and map/unmap
 src/va/va/decode/<codec>.{h,c}     VA parameters -> nv_picture
-src/va/nvdec/decoder.{h,c}         nv_decoder, ops registry, selection
-src/va/nvdec/picture.{h,c}         nv_picture, codec wrappers and bitstream
+src/va/video/decoder.{h,c}         nv_decoder, ops registry, selection
+src/va/video/{picture,<codec>}.h   nv_picture, codec wrappers and bitstream
+src/va/va/submit.c                surface binding and synchronous dispatch
 src/va/nvdec/<codec>_<identifier>.{c,h}  hardware decoder implementation
 ```
 
 Use the engine family or class protocol as the identifier. For example,
 `mpeg2_nvdec.c` and `mpeg2_nvdec.h` cover the single-engine classes that
-share a submission protocol. `mpeg2_msvld_mspdec.c` and its matching header
-cover the two-engine path tested on Kepler. Keep class differences handled
+share a submission protocol. `mpeg2_mspdec.c` and its matching header
+cover MSVLD parsing, MSPDEC reconstruction and MSPPP presentation.
+[Generic decoder code](../src/va/video/decoder.c) owns selection and lifetime.
+[NVDEC](../src/va/nvdec/nvdec.c) and [MSPDEC](../src/va/nvdec/mspdec.c)
+own channel setup and submission for their respective protocols.
+The copy path uses the RM class identifier C1B5. Keep class differences handled
 by `rm_profile.video` in the same implementation. Both paths share the
 hardware-independent VA adapter `va/decode/mpeg2.c`.
 
 ### Decoder object and operations
+
+The synchronous implementation uses [nv_decoder_ops](../src/va/video/decoder.h).
+[Profile resolution](../src/va/va/config.c) pairs each implemented adapter
+with a backend and retains the hardware capabilities unchanged. [Submission](../src/va/va/submit.c)
+locks pinned surfaces and passes ordered GPU address and size bindings to
+the backend. The standalone presentation callback below is future work.
 
 There are two related types: a static `nv_decoder_ops` implementation table
 and a dynamic `nv_decoder` created per context.
@@ -625,7 +654,7 @@ The protocol differences are:
   `rm_profile.video` (`wide_addresses`, `extended_setup`, `native_nv12`,
   `scratch_4dc`, `vp9_extension`, `vp9_firmware_parser`, `intra_top`)
   parameterise one implementation per codec.
-- **Kepler split family**: GK104 uses MSVLD and MSPDEC on two channels for
+- **MSPDEC family**: GK104 uses MSVLD and MSPDEC on two channels for
   decode and a third MSPPP channel for linear presentation.
 
 Selection is a list of `(codec, matches, ops)` entries, specific before
@@ -994,9 +1023,10 @@ and modifier. The test repeats each stream with a 1920×1080 context and
 704×448 surfaces. Import the full exported dimensions into EGL and compare
 only the 640×360 visible rectangle. Only the test reads textures back.
 
-Padded runs also request composed NV12 before each `vaBeginPicture`.
-The later separate-layer export must preserve the DMA-BUF inode, pitch
-and UV offset. On R470, linear luma could not bind as `GL_TEXTURE_2D`.
+In padded runs the test allocates and exports a pool of 16 composed NV12
+images before `vaCreateContext` and supplies FFmpeg's later targets from
+that pool. The separate-layer export must preserve the DMA-BUF identity,
+modifier, pitches and offsets. EGL samples the original retained fd. On R470, linear luma could not bind as `GL_TEXTURE_2D`.
 The linear test samples both planes with GLES external textures and
 compares the visible bytes against the VDPAU output.
 
@@ -1015,6 +1045,20 @@ NV_TEST_LINEAR=1 NVD_GPU=0 tests/check-va-mpeg2.sh build /dev/dri/renderD128
 ```
 
 Both configurations matched all 36 frames of each fixture on each GPU.
+
+On R470.256.02 all six decode and display combinations also matched the
+following progressive MPEG-2 I/P/B streams in display order. These were
+temporary `testsrc2` streams at 30 fps with `-g 12 -bf 2 -q:v 4` and
+VDPAU NV12 references generated on the RTX 5070. For these additional
+checks the EGL verifier was compiled with the corresponding visible
+dimensions and frame count. Only the standard 640×360 tests exercise the
+padded pool and early export.
+
+| Coded picture | Frames per route | MSPDEC ring |
+|---|---:|---:|
+| 1920×1080 | 36 | 2 MiB |
+| 3840×2160 | 12 | 8 MiB |
+| 4032×4048 | 6 | 16 MiB |
 
 | GPU | Driver | NVDEC | NV12 modifier |
 |---|---|---|---|

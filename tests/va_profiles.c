@@ -5,10 +5,14 @@
 #include <drm_fourcc.h>
 
 #include <class/cl2080.h>
+#include <class/cla06f.h>
 #include <class/clc06f.h>
 #include <class/clc2b0.h>
 
+#include <classes/dma-copy/clc1b5.h>
 #include "config.h"
+#include "video/decoder.h"
+#include "rm/video_classes.h"
 #include "rm/decode_caps.h"
 #include "rm/device.h"
 #include "rm/profile.h"
@@ -84,19 +88,31 @@ int main(void)
     CHECK(!caps.codecs[NV_DECODE_CODEC_AV1].supported);
 
     set_formats(&dev.profile, nv12_formats, 1);
-    CHECK(nv_va_profiles_resolve(&profiles, &dev.profile, &caps) == 0);
+    CHECK(nv_va_profiles_resolve(&profiles, &dev.profile, &caps, false) == 0);
+    CHECK(!profiles.count);
+    rm_capabilities kepler = {
+        .architecture = 0xe0, .implementation = 4,
+        .classes = { KEPLER_CHANNEL_GPFIFO_A, GK104_MSVLD, GK104_MSPDEC, GF100_MSPPP },
+        .class_count = 4,
+        .engines = { NV2080_ENGINE_TYPE_BSP, NV2080_ENGINE_TYPE_VP, NV2080_ENGINE_TYPE_PPP },
+        .engine_count = 2,
+    };
+    CHECK(rm_profile_select(&kepler, &dev.profile) == 0);
+    CHECK(!dev.profile.presentation_class);
+    CHECK(nv_va_profiles_resolve(&profiles, &dev.profile, &caps, false) == 0);
+    CHECK(!profiles.count);
+    kepler.engine_count = 3;
+    CHECK(rm_profile_select(&kepler, &dev.profile) == 0);
+    CHECK(dev.profile.presentation_class == GF100_MSPPP);
+    CHECK(nv_va_profiles_resolve(&profiles, &dev.profile, &caps, true) == 0);
+    CHECK(profiles.count == 2);
+    CHECK(profiles.hardware.codecs[NV_DECODE_CODEC_MPEG2].max_width == 4032);
+    CHECK(profiles.hardware.codecs[NV_DECODE_CODEC_MPEG2].max_height == 4048);
+    CHECK(nv_va_profiles_resolve(&profiles, &dev.profile, &caps, false) == 0);
+    CHECK(profiles.count == 2);
     CHECK(has_profile(&profiles, VAProfileMPEG2Simple));
     CHECK(has_profile(&profiles, VAProfileMPEG2Main));
-    CHECK(has_profile(&profiles, VAProfileMPEG4AdvancedSimple));
-    CHECK(has_profile(&profiles, VAProfileVC1Advanced));
-    CHECK(has_profile(&profiles, VAProfileH264ConstrainedBaseline));
-    CHECK(has_profile(&profiles, VAProfileH264Main));
-    CHECK(has_profile(&profiles, VAProfileH264High));
-    CHECK(!has_profile(&profiles, VAProfileHEVCMain));
-    CHECK(!has_profile(&profiles, VAProfileVP9Profile0));
-    CHECK(!has_profile(&profiles, VAProfileVP8Version0_3));
-    CHECK(!has_profile(&profiles, VAProfileAV1Profile0));
-    CHECK(profiles.count <= NV_VA_MAX_PROFILES);
+    CHECK(!has_profile(&profiles, VAProfileH264High));
     check_no_duplicates(&profiles);
 
     {
@@ -114,7 +130,14 @@ int main(void)
         CHECK(value == VA_ATTRIB_NOT_SUPPORTED);
     }
 
+    dev.profile = (rm_profile){ .decoder = NVC2B0_VIDEO_DECODER };
+    set_formats(&dev.profile, nv12_formats, 1);
     CHECK(rm_decode_caps_resolve(8, NULL, 0, &caps) == 0);
+    CHECK(nv_va_profiles_resolve(&profiles, &dev.profile, &caps, true) == 0);
+    CHECK(!profiles.count);
+    dev.profile.copy_class = PASCAL_DMA_COPY_B;
+    CHECK(nv_va_profiles_resolve(&profiles, &dev.profile, &caps, true) == 0);
+    CHECK(profiles.count == 2);
     CHECK(caps.codecs[NV_DECODE_CODEC_HEVC].max_width == 8192);
     CHECK(caps.codecs[NV_DECODE_CODEC_HEVC].max_height == 8192);
     CHECK(caps.codecs[NV_DECODE_CODEC_HEVC].max_bit_depth == 12);
@@ -124,13 +147,11 @@ int main(void)
     CHECK(caps.codecs[NV_DECODE_CODEC_VP8].supported);
     CHECK(!caps.codecs[NV_DECODE_CODEC_AV1].supported);
 
-    CHECK(nv_va_profiles_resolve(&profiles, &dev.profile, &caps) == 0);
-    CHECK(has_profile(&profiles, VAProfileHEVCMain));
-    CHECK(has_profile(&profiles, VAProfileVP9Profile0));
-    CHECK(has_profile(&profiles, VAProfileVP8Version0_3));
-    CHECK(!has_profile(&profiles, VAProfileHEVCMain10));
-    CHECK(!has_profile(&profiles, VAProfileVP9Profile2));
-    CHECK(!has_profile(&profiles, VAProfileAV1Profile0));
+    CHECK(nv_va_profiles_resolve(&profiles, &dev.profile, &caps, false) == 0);
+    CHECK(profiles.count == 2);
+    CHECK(has_profile(&profiles, VAProfileMPEG2Simple));
+    CHECK(has_profile(&profiles, VAProfileMPEG2Main));
+    CHECK(!has_profile(&profiles, VAProfileH264High));
     check_no_duplicates(&profiles);
 
     {
@@ -149,16 +170,13 @@ int main(void)
     CHECK(caps.codecs[NV_DECODE_CODEC_HEVC].max_width == 8192);
     CHECK(!caps.codecs[NV_DECODE_CODEC_AV1].supported);
 
+    dev.profile = (rm_profile){ .decoder = NVC9B0_VIDEO_DECODER };
     set_formats(&dev.profile, modern_formats, 4);
-    CHECK(nv_va_profiles_resolve(&profiles, &dev.profile, &caps) == 0);
-    CHECK(has_profile(&profiles, VAProfileHEVCMain10));
-    CHECK(has_profile(&profiles, VAProfileHEVCMain12));
-    CHECK(has_profile(&profiles, VAProfileHEVCMain444));
-    CHECK(!has_profile(&profiles, VAProfileHEVCMain444_10));
-    CHECK(!has_profile(&profiles, VAProfileVP9Profile1));
-    CHECK(has_profile(&profiles, VAProfileVP9Profile2));
-    CHECK(!has_profile(&profiles, VAProfileVP9Profile3));
-    CHECK(!has_profile(&profiles, VAProfileAV1Profile0));
+    CHECK(nv_va_profiles_resolve(&profiles, &dev.profile, &caps, false) == 0);
+    CHECK(profiles.count == 2);
+    CHECK(has_profile(&profiles, VAProfileMPEG2Simple));
+    CHECK(has_profile(&profiles, VAProfileMPEG2Main));
+    CHECK(!has_profile(&profiles, VAProfileH264High));
     check_no_duplicates(&profiles);
 
     {
@@ -218,6 +236,7 @@ int main(void)
         CHECK(value == VA_ATTRIB_NOT_SUPPORTED);
     }
 
+    dev.profile.decoder = NVCFB0_VIDEO_DECODER;
     CHECK(rm_decode_caps_resolve(11, NULL, 0, &caps) == 0);
     CHECK(caps.codecs[NV_DECODE_CODEC_H264].max_width == 4096);
     CHECK(caps.codecs[NV_DECODE_CODEC_HEVC].chroma ==
@@ -227,15 +246,11 @@ int main(void)
     CHECK(caps.codecs[NV_DECODE_CODEC_AV1].max_bit_depth == 10);
     CHECK(caps.codecs[NV_DECODE_CODEC_AV1].chroma == NV_DECODE_CHROMA_420);
 
-    CHECK(nv_va_profiles_resolve(&profiles, &dev.profile, &caps) == 0);
-    CHECK(has_profile(&profiles, VAProfileAV1Profile0));
-    CHECK(has_profile(&profiles, VAProfileHEVCMain10));
-    CHECK(has_profile(&profiles, VAProfileHEVCMain444));
-    CHECK(has_profile(&profiles, VAProfileVP9Profile2));
-    CHECK(has_profile(&profiles, VAProfileVP8Version0_3));
-    CHECK(!has_profile(&profiles, VAProfileAV1Profile1));
-    CHECK(!has_profile(&profiles, VAProfileH264High10));
-    CHECK(profiles.count <= NV_VA_MAX_PROFILES);
+    CHECK(nv_va_profiles_resolve(&profiles, &dev.profile, &caps, false) == 0);
+    CHECK(profiles.count == 2);
+    CHECK(has_profile(&profiles, VAProfileMPEG2Simple));
+    CHECK(has_profile(&profiles, VAProfileMPEG2Main));
+    CHECK(!has_profile(&profiles, VAProfileH264High));
     check_no_duplicates(&profiles);
 
     {
@@ -271,9 +286,9 @@ int main(void)
         CHECK(rm_decode_caps_resolve(10, bsp_all, 4, &caps) == -EINVAL);
     }
 
-    CHECK(nv_va_profiles_resolve(NULL, &dev.profile, &caps) == -EINVAL);
-    CHECK(nv_va_profiles_resolve(&profiles, NULL, &caps) == -EINVAL);
-    CHECK(nv_va_profiles_resolve(&profiles, &dev.profile, NULL) == -EINVAL);
+    CHECK(nv_va_profiles_resolve(NULL, &dev.profile, &caps, false) == -EINVAL);
+    CHECK(nv_va_profiles_resolve(&profiles, NULL, &caps, false) == -EINVAL);
+    CHECK(nv_va_profiles_resolve(&profiles, &dev.profile, NULL, false) == -EINVAL);
     CHECK(!nv_va_profiles_contains(NULL, VAProfileAV1Profile0));
 
     {

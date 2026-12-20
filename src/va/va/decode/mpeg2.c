@@ -8,9 +8,7 @@
 
 #include "bitstream.h"
 #include "driver.h"
-#include "log.h"
-#include "nvdec/mpeg2_nvdec.h"
-#include "nvdec/mpeg2_kepler.h"
+#include "video/mpeg2.h"
 
 enum { MPEG2_I = 1, MPEG2_P, MPEG2_B, MPEG2_FRAME = 3 };
 
@@ -150,14 +148,14 @@ static VAStatus parameters(nv_va_context *ctx,
     }
 
     if (p->picture_coding_type != MPEG2_I) {
-        pic->hw.forward = reference(ctx, params->forward_reference_picture);
-        if (!pic->hw.forward) {
+        pic->hw.base.refs[MPEG2_FORWARD] = reference(ctx, params->forward_reference_picture);
+        if (!pic->hw.base.refs[MPEG2_FORWARD]) {
             return VA_STATUS_ERROR_INVALID_SURFACE;
         }
     }
     if (p->picture_coding_type == MPEG2_B) {
-        pic->hw.backward = reference(ctx, params->backward_reference_picture);
-        if (!pic->hw.backward) {
+        pic->hw.base.refs[MPEG2_BACKWARD] = reference(ctx, params->backward_reference_picture);
+        if (!pic->hw.base.refs[MPEG2_BACKWARD]) {
             return VA_STATUS_ERROR_INVALID_SURFACE;
         }
     }
@@ -260,25 +258,14 @@ static void release(nv_va_context *ctx, bool submitted)
         memcpy(state->non_intra, pic->hw.setup.quant_mat_8x8nonintra, 64);
         state->initialised = true;
     }
-    surface_unref(pic->hw.forward);
-    surface_unref(pic->hw.backward);
     free(pic->slices);
 }
 
-const nv_va_codec_ops nv_va_mpeg2_ops = {
-    .state_size = sizeof(mpeg2_state),
-    .picture_size = sizeof(mpeg2_picture),
-    .begin = begin,
-    .process_buffer = process_buffer,
-    .finish = finish,
-    .release = release,
-};
-
-VAStatus nv_va_mpeg2_surface_attributes(nv_driver *drv, VASurfaceAttrib *attrs,
-                                        unsigned *count)
+static VAStatus surface_attributes(nv_driver *drv, VASurfaceAttrib *attrs,
+                                   unsigned *count)
 {
     const nv_decode_codec_caps *caps =
-        &drv->decode_caps.codecs[NV_DECODE_CODEC_MPEG2];
+        &drv->profiles.hardware.codecs[NV_DECODE_CODEC_MPEG2];
     const VASurfaceAttrib supported[] = {
         { VASurfaceAttribPixelFormat,
           VA_SURFACE_ATTRIB_GETTABLE | VA_SURFACE_ATTRIB_SETTABLE,
@@ -300,99 +287,12 @@ VAStatus nv_va_mpeg2_surface_attributes(nv_driver *drv, VASurfaceAttrib *attrs,
     return VA_STATUS_SUCCESS;
 }
 
-/* Acquire the unique surfaces in address order across contexts. */
-static unsigned lock_picture(const nv_picture_mpeg2 *pic, nv_surface **locked)
-{
-    nv_surface *items[] = {pic->base.target, pic->forward, pic->backward};
-    unsigned count = 0;
-    for (unsigned i = 0; i < 3; ++i) {
-        nv_surface *surface = items[i];
-        if (!surface || (i == 2 && surface == pic->forward)) {
-            continue;
-        }
-        unsigned j = count++;
-        while (j && (uintptr_t)locked[j - 1] > (uintptr_t)surface) {
-            locked[j] = locked[j - 1];
-            --j;
-        }
-        locked[j] = surface;
-    }
-    for (unsigned i = 0; i < count; ++i) {
-        pthread_mutex_lock(&locked[i]->lock);
-    }
-    return count;
-}
-
-VAStatus nv_va_mpeg2_submit(nv_va_context *ctx, const nv_picture *picture)
-{
-    nv_decoder *dec = &ctx->decoder;
-    nv_surface *target = picture->target;
-    bool kepler = ctx->drv->rm->profile.kind == RM_PROFILE_KEPLER;
-    bool linear = nv_va_linear_nv12(ctx->drv, target);
-    if (linear) {
-        if (target->modifier_requested && target->modifier != DRM_FORMAT_MOD_LINEAR) {
-            return VA_STATUS_ERROR_UNIMPLEMENTED;
-        }
-        if (kepler && (dec->coded.width > KEPLER_MPEG2_MAX_WIDTH ||
-                       dec->coded.height > KEPLER_MPEG2_MAX_HEIGHT)) {
-            return VA_STATUS_ERROR_RESOLUTION_NOT_SUPPORTED;
-        }
-    } else if (!nv_va_native_nv12(ctx->drv, target)) {
-        return VA_STATUS_ERROR_UNIMPLEMENTED;
-    }
-    if (dec->failed) {
-        return VA_STATUS_ERROR_DECODING_ERROR;
-    }
-    if (!dec->channel) {
-        int rc = kepler ? nv_mpeg2_kepler_open(dec, ctx->drv->rm) :
-                          nv_mpeg2_nvdec_open(dec, ctx->drv->rm);
-        if (rc) {
-            NV_LOG(NV_LOG_ERROR, "open MPEG-2 decoder: %s (%d)", rm_error_string(rc), rc);
-            nv_decoder_close(dec);
-            return VA_STATUS_ERROR_OPERATION_FAILED;
-        }
-    }
-
-    const rm_region *region;
-    nv_layout layout;
-    int rc = nv_va_ensure_nv12(ctx->drv, target, &layout, &region);
-    if (!rc && linear) {
-        rc = nv_va_ensure_private_nv12(target, &layout);
-    }
-    if (rc) {
-        NV_LOG(NV_LOG_ERROR, "allocate MPEG-2 surfaces: %s (%d)", rm_error_string(rc), rc);
-        return VA_STATUS_ERROR_ALLOCATION_FAILED;
-    }
-    const nv_picture_mpeg2 *pic = (const nv_picture_mpeg2 *)picture;
-    nv_surface *locked[3];
-    unsigned count = lock_picture(pic, locked);
-    VAStatus status = VA_STATUS_SUCCESS;
-    for (unsigned i = 0; i < count; ++i) {
-        nv_surface *ref = locked[i];
-        if (ref != target &&
-            (!ref->decode || ref->decode_failed || ref->writer_id != ctx->id ||
-             ref->coded_width != dec->coded.width || ref->coded_height != dec->coded.height ||
-             ref->width != target->width || ref->height != target->height)) {
-            status = VA_STATUS_ERROR_INVALID_SURFACE;
-            goto done;
-        }
-    }
-    rc = kepler ? nv_mpeg2_kepler_decode(dec, pic, &layout) :
-                  nv_mpeg2_nvdec_decode(dec, pic, &layout);
-    if (rc) {
-        NV_LOG(NV_LOG_ERROR, "decode MPEG-2 picture: %s (%d)", rm_error_string(rc), rc);
-        status = VA_STATUS_ERROR_DECODING_ERROR;
-    }
-    if (!rc || dec->failed) {
-        target->writer_id = ctx->id;
-        target->coded_width = picture->coded.width;
-        target->coded_height = picture->coded.height;
-        target->decode_failed = rc != 0;
-        ++target->generation;
-    }
-done:
-    while (count) {
-        pthread_mutex_unlock(&locked[--count]->lock);
-    }
-    return status;
-}
+const nv_va_codec_ops nv_va_mpeg2_ops = {
+    .state_size = sizeof(mpeg2_state),
+    .picture_size = sizeof(mpeg2_picture),
+    .surface_attributes = surface_attributes,
+    .begin = begin,
+    .process_buffer = process_buffer,
+    .finish = finish,
+    .release = release,
+};

@@ -211,37 +211,28 @@ static void check_plane(const VADRMPRIMESurfaceDescriptor *desc, unsigned plane)
     }
 }
 
-/* In padded runs, publish the composed view before the first write.
- * FFmpeg later asks for separate layers in display order. */
+/* Hold the original composed exports across context creation and decode.
+ * FFmpeg subsequently requests separate layers in display order. */
 static struct {
     VASurfaceID id;
-    ino_t inode;
-    uint32_t pitch, uv_offset;
-} early[FRAMES];
+    VADRMPRIMESurfaceDescriptor desc;
+} early[16];
+static VASurfaceID pool[16];
+static unsigned used;
 static unsigned published;
+static bool created_context;
 
-VAStatus vaBeginPicture(VADisplay dpy, VAContextID context_id, VASurfaceID id)
+static void publish_target(VADisplay dpy, VASurfaceID id)
 {
-    typeof(&vaBeginPicture) begin = dlsym(RTLD_NEXT, "vaBeginPicture");
-    CHECK(begin);
-    if (getenv("NV_TEST_PADDED")) {
-        typeof(&vaExportSurfaceHandle) publish = dlsym(RTLD_NEXT, "vaExportSurfaceHandle");
-        CHECK(publish);
-        VADRMPRIMESurfaceDescriptor desc;
-        CHECK(publish(dpy, id, VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2,
-                      VA_EXPORT_SURFACE_READ_ONLY | VA_EXPORT_SURFACE_COMPOSED_LAYERS,
-                      &desc) == VA_STATUS_SUCCESS);
-        CHECK(desc.num_objects == 1 && desc.num_layers == 1);
-        CHECK(desc.layers[0].drm_format == DRM_FORMAT_NV12 && desc.layers[0].num_planes == 2);
-        struct stat st;
-        CHECK(fstat(desc.objects[0].fd, &st) == 0);
-        close(desc.objects[0].fd);
-        CHECK(published < FRAMES);
-        early[published++] = (typeof(early[0])){
-            id, st.st_ino, desc.layers[0].pitch[0], desc.layers[0].offset[1],
-        };
-    }
-    return begin(dpy, context_id, id);
+    typeof(&vaExportSurfaceHandle) publish = dlsym(RTLD_NEXT, "vaExportSurfaceHandle");
+    CHECK(publish && published < sizeof pool / sizeof *pool);
+    VADRMPRIMESurfaceDescriptor *desc = &early[published].desc;
+    CHECK(publish(dpy, id, VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2,
+                  VA_EXPORT_SURFACE_READ_ONLY | VA_EXPORT_SURFACE_COMPOSED_LAYERS,
+                  desc) == VA_STATUS_SUCCESS);
+    CHECK(desc->num_objects == 1 && desc->num_layers == 1);
+    CHECK(desc->layers[0].drm_format == DRM_FORMAT_NV12 && desc->layers[0].num_planes == 2);
+    early[published++].id = id;
 }
 
 VAStatus vaExportSurfaceHandle(VADisplay dpy, VASurfaceID id, uint32_t type,
@@ -254,22 +245,30 @@ VAStatus vaExportSurfaceHandle(VADisplay dpy, VASurfaceID id, uint32_t type,
         return status;
     }
     CHECK(type == VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2);
-    const VADRMPRIMESurfaceDescriptor *desc = descriptor;
+    VADRMPRIMESurfaceDescriptor view = *(VADRMPRIMESurfaceDescriptor *)descriptor;
+    const VADRMPRIMESurfaceDescriptor *desc = &view;
     CHECK(desc->fourcc == VA_FOURCC_NV12 && desc->num_layers == 2);
     CHECK(desc->width >= WIDTH && desc->height >= HEIGHT);
+    CHECK(desc->num_objects == 1 && frame < FRAMES);
     if (getenv("NV_TEST_PADDED")) {
         CHECK(desc->width == 704 && desc->height == 448);
-        struct stat st;
-        CHECK(fstat(desc->objects[0].fd, &st) == 0);
         unsigned i = 0;
         while (i < published && early[i].id != id) {
             ++i;
         }
-        CHECK(i < published && st.st_ino == early[i].inode);
-        CHECK(desc->layers[0].pitch[0] == early[i].pitch);
-        CHECK(desc->layers[1].offset[0] == early[i].uv_offset);
+        CHECK(i < published);
+        const VADRMPRIMESurfaceDescriptor *first = &early[i].desc;
+        struct stat before, after;
+        CHECK(fstat(first->objects[0].fd, &before) == 0);
+        CHECK(fstat(desc->objects[0].fd, &after) == 0);
+        CHECK(before.st_dev == after.st_dev && before.st_ino == after.st_ino);
+        CHECK(first->objects[0].drm_format_modifier == desc->objects[0].drm_format_modifier);
+        for (unsigned plane = 0; plane < 2; ++plane) {
+            CHECK(first->layers[0].pitch[plane] == desc->layers[plane].pitch[0]);
+            CHECK(first->layers[0].offset[plane] == desc->layers[plane].offset[0]);
+        }
+        view.objects[0].fd = first->objects[0].fd;
     }
-    CHECK(desc->num_objects == 1 && frame < FRAMES);
     if (getenv("NV_TEST_LINEAR")) {
         CHECK(desc->objects[0].drm_format_modifier == DRM_FORMAT_MOD_LINEAR);
     } else {
@@ -290,6 +289,12 @@ VAStatus vaExportSurfaceHandle(VADisplay dpy, VASurfaceID id, uint32_t type,
     if (++frame == FRAMES) {
         CHECK(fgetc(reference) == EOF && feof(reference));
         fclose(reference);
+        for (unsigned i = 0; i < published; ++i) {
+            close(early[i].desc.objects[0].fd);
+        }
+        if (used < published) {
+            CHECK(vaDestroySurfaces(dpy, pool + used, published - used) == VA_STATUS_SUCCESS);
+        }
         eglDestroyContext(display, context);
         eglTerminate(display);
         fprintf(stderr, "Matched %u NV12 frames\n", frame);
@@ -305,11 +310,24 @@ VAStatus vaCreateSurfaces(VADisplay dpy, unsigned format, unsigned width,
 {
     typeof(&vaCreateSurfaces) real = dlsym(RTLD_NEXT, "vaCreateSurfaces");
     CHECK(real);
-    if (getenv("NV_TEST_PADDED") && width == WIDTH && height >= HEIGHT) {
-        width = 704;
-        height = 448;
+    if (!getenv("NV_TEST_PADDED")) {
+        return real(dpy, format, width, height, ids, count, attrs, num_attrs);
     }
-    return real(dpy, format, width, height, ids, count, attrs, num_attrs);
+    /* FFmpeg can request additional targets lazily. Supply them from a
+     * fixed pool to exercise clients that publish every surface up front. */
+    CHECK(format == VA_RT_FORMAT_YUV420 && width == WIDTH && height >= HEIGHT);
+    if (!published) {
+        CHECK(!created_context);
+        unsigned capacity = sizeof pool / sizeof *pool;
+        CHECK(real(dpy, format, 704, 448, pool, capacity, attrs, num_attrs) == VA_STATUS_SUCCESS);
+        for (unsigned i = 0; i < capacity; ++i) {
+            publish_target(dpy, pool[i]);
+        }
+    }
+    CHECK(count <= published - used);
+    memcpy(ids, pool + used, count * sizeof *ids);
+    used += count;
+    return VA_STATUS_SUCCESS;
 }
 
 VAStatus vaCreateContext(VADisplay dpy, VAConfigID config, int width, int height,
@@ -318,6 +336,9 @@ VAStatus vaCreateContext(VADisplay dpy, VAConfigID config, int width, int height
     typeof(&vaCreateContext) real = dlsym(RTLD_NEXT, "vaCreateContext");
     CHECK(real);
     if (getenv("NV_TEST_PADDED")) {
+        CHECK(published > 0);
+        fprintf(stderr, "Exported %u surfaces before vaCreateContext\n", published);
+        created_context = true;
         width = 1920;
         height = 1080;
     }

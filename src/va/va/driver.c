@@ -149,7 +149,8 @@ int nv_driver_open(VADriverContextP ctx, nv_driver **out)
     }
 
     nv_va_profiles profiles = {0};
-    rc = nv_va_profiles_resolve(&profiles, &rm->profile, &decode_caps);
+    rc = nv_va_profiles_resolve(&profiles, &rm->profile, &decode_caps,
+                                 selection.presentation != NV_PRESENTATION_SAME_GPU);
     if (rc) {
         NV_LOG(NV_LOG_ERROR, "failed to resolve VA profiles: %s",
                rm_error_string(rc));
@@ -172,7 +173,6 @@ int nv_driver_open(VADriverContextP ctx, nv_driver **out)
     drv->presentation = selection.presentation;
     drv->gpu_source = selection.source;
     drv->rm = rm;
-    drv->decode_caps = decode_caps;
     drv->profiles = profiles;
     drv->export_drm_fd = -1;
     pthread_mutex_init(&drv->lock, NULL);

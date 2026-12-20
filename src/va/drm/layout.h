@@ -1,6 +1,7 @@
 #ifndef NV_DRM_LAYOUT_H
 #define NV_DRM_LAYOUT_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -59,6 +60,7 @@ typedef struct nv_layout_caps {
 const nv_format *nv_format_find(uint32_t fourcc);
 const nv_format *nv_format_table(size_t *count);
 
+bool nv_layout_supports_fourcc(const nv_layout_caps *layout, uint32_t fourcc);
 int nv_layout_select(const nv_layout_caps *caps,
                      uint32_t width, uint32_t height, uint32_t fourcc,
                      uint32_t usage, nv_layout *out);

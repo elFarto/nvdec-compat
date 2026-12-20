@@ -52,7 +52,8 @@ struct report_options {
 };
 
 struct codec_job {
-    const struct rm_device *device;
+    const rm_detect *detect;
+    uint32_t card_index;
     const struct rm_profile *profile;
     const struct report_options *options;
     const struct codec_case *test;
@@ -68,9 +69,10 @@ static struct test_result run_codec(void *context)
     bool vdpau = opts->vdpau, show_mismatch = opts->show_mismatch;
     enum vp9_native_mode native_mode = opts->native_mode;
     bool vp9_display = (opts->vp9_display || native_mode) && test->coverage == VP9_INTER;
-    const struct rm_device* rm = job->device;
-    int rc = 0;
-    const char *step = rm->step;
+    /* R470 rejects notifier allocation on an RM client inherited across fork. */
+    struct rm_device rm;
+    int rc = rm_open(&rm, job->detect, job->card_index);
+    const char *step = rm.step;
     struct channel channel = {0};
     struct decode_result result = {0};
     bool vp9_inter = test->coverage == VP9_INTER || test->coverage == VP9_DISPLAY_ORDER ||
@@ -102,7 +104,7 @@ static struct test_result run_codec(void *context)
     else if (!vdpau && mpeg4)
         limit = MPEG4_SOFTWARE_MAX_RGB_DELTA;
     if (!rc) {
-        rc = channel_open(&channel, rm, profile);
+        rc = channel_open(&channel, &rm, profile);
         step = channel.step;
     }
     if (!rc) {
@@ -209,6 +211,7 @@ static struct test_result run_codec(void *context)
             notifier[i] = note[i];
     }
     channel_close(&channel);
+    rm_close(&rm);
     printf("  %-22s %s", test->name, skip ? "SKIP" : rc ? "FAIL" : "PASS");
     if (result.frames) {
         printf(" ref=%s frames=%u", test->vdpau_ref && vdpau ? "vdpau" : av1 ? "dav1d" : (vp8 || vp9) ? "libvpx" : "ffmpeg", result.frames);
@@ -436,15 +439,8 @@ static int run_report(const struct report_options *options)
                             printf("  %-22s SKIP (outside decoder profile)\n", test->name);
                         continue;
                     }
-                    struct rm_device rm_test;
-                    if (rm_open(&rm_test, &detect, i)) {
-                        printf("Unable to open card");
-                        continue;
-                    }
-                    struct codec_job job = { &rm_test, &profile, options, test };
+                    struct codec_job job = { &detect, i, &profile, options, test };
                     count_result(&decode, run_isolated(test->name, options->timeout, run_codec, &job));
-
-                    rm_close(&rm_test);
                 }
                 if (outside_profile && !options->verbose)
                     printf("  SKIP %u tests outside decoder profile (see --verbose)\n", outside_profile);

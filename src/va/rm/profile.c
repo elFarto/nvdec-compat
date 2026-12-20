@@ -292,6 +292,10 @@ int rm_profile_select(const rm_capabilities *caps, rm_profile *out)
             gpu_has_engine(caps, path->copy_engine)) {
             out->copy_class = path->copy_class;
         }
+        if (out->reconstruction_class && gpu_has_class(caps, GF100_MSPPP) &&
+            gpu_has_engine(caps, NV2080_ENGINE_TYPE_PPP)) {
+            out->presentation_class = GF100_MSPPP;
+        }
         fill_layout(out);
         return 0;
     }

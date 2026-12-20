@@ -7,8 +7,9 @@
 #include <drm_fourcc.h>
 
 #include "context.h"
+#include "rm/video_classes.h"
 #include "driver.h"
-#include "nvdec/mpeg2.h"
+#include "video/mpeg2.h"
 #include "../src/compat/decode/mpeg2_ts.h"
 
 #define CHECK(cond)                                                        \
@@ -29,16 +30,42 @@ static uint8_t bytes[1024 * 1024];
 static uint32_t offsets[4096];
 static unsigned submissions;
 
-static VAStatus compare_picture(nv_va_context *ctx, const nv_picture *picture)
+static unsigned opens, closes;
+static bool reject_picture;
+
+static int fake_open(nv_decoder *dec)
+{
+    CHECK(!dec->opened);
+    ++opens;
+    return 0;
+}
+
+static void fake_close(nv_decoder *dec)
+{
+    CHECK(dec->opened);
+    ++closes;
+}
+
+static int compare_picture(nv_decoder *dec, const nv_picture *picture,
+                           const nv_bindings *bindings)
 {
     const nv_picture_mpeg2 *pic = (const nv_picture_mpeg2 *)picture;
     const nv_bitstream *stream = &picture->stream;
-    CHECK(ctx->picture == picture && picture->target == surfaces[0]);
-    CHECK(ctx->decoder.coded.width == (uint32_t)expected.FrameWidth);
-    CHECK(ctx->decoder.coded.height == (uint32_t)expected.FrameHeight);
-    CHECK(pic->forward == (expected.picture_coding_type == MPEG2_PICTURE_I ?
+    CHECK(dec->opened && picture->target == surfaces[0]);
+    CHECK(bindings->target.va == surfaces[0]->decode->gpu.va);
+    CHECK(bindings->output == NV_OUTPUT_DIRECT && !bindings->dst.size);
+    CHECK(bindings->refs[MPEG2_FORWARD].va == (picture->refs[MPEG2_FORWARD] ?
+                                           surfaces[1]->decode->gpu.va : 0));
+    CHECK(bindings->refs[MPEG2_BACKWARD].va == (picture->refs[MPEG2_BACKWARD] ?
+                                            surfaces[2]->decode->gpu.va : 0));
+    if (reject_picture) {
+        return -1;
+    }
+    CHECK(picture->coded.width == (uint32_t)expected.FrameWidth);
+    CHECK(picture->coded.height == (uint32_t)expected.FrameHeight);
+    CHECK(picture->refs[MPEG2_FORWARD] == (expected.picture_coding_type == MPEG2_PICTURE_I ?
                            NULL : surfaces[1]));
-    CHECK(pic->backward == (expected.picture_coding_type == MPEG2_PICTURE_B ?
+    CHECK(picture->refs[MPEG2_BACKWARD] == (expected.picture_coding_type == MPEG2_PICTURE_B ?
                             surfaces[2] : NULL));
     CHECK(!memcmp(&pic->setup, &expected, sizeof expected));
     CHECK(stream->count == expected.slice_count);
@@ -177,9 +204,10 @@ static void check_assembly(nv_va_context *ctx)
             CHECK(render(VASliceParameterBufferType, &slice, sizeof slice, 1) == 0);
             CHECK(render(VASliceDataBufferType, fragment, 1, sizeof fragment) == 0);
         }
+        reject_picture = frame == 0;
         CHECK(vt.vaEndPicture(&va, context) ==
-              (frame ? VA_STATUS_SUCCESS : VA_STATUS_ERROR_UNIMPLEMENTED));
-        ctx->submit = compare_picture;
+              (frame ? VA_STATUS_SUCCESS : VA_STATUS_ERROR_DECODING_ERROR));
+        CHECK(ctx->decoder.coded.height == (frame ? 360 : 0));
     }
     CHECK(submissions == 2);
 
@@ -222,11 +250,14 @@ int main(int argc, char **argv)
     dev.profile.layout.supported_fourccs[0] = DRM_FORMAT_NV12;
     dev.profile.layout.fourcc_count = 1;
     nv_driver drv = { .rm = &dev };
-    drv.profiles.list[0] = VAProfileMPEG2Main;
-    drv.profiles.count = 1;
-    drv.decode_caps.codecs[NV_DECODE_CODEC_MPEG2] = (nv_decode_codec_caps){
+    dev.profile.decoder = NVCFB0_VIDEO_DECODER;
+    drv.has_drm_info = true;
+    nv_decode_caps caps = {0};
+    caps.codecs[NV_DECODE_CODEC_MPEG2] = (nv_decode_codec_caps){
         .supported = true, .max_width = 4096, .max_height = 4096,
+        .max_bit_depth = 8, .chroma = NV_DECODE_CHROMA_420,
     };
+    CHECK(nv_va_profiles_resolve(&drv.profiles, &dev.profile, &caps, false) == 0);
     CHECK(pthread_mutex_init(&dev.rm_lock, NULL) == 0);
     CHECK(pthread_mutex_init(&drv.lock, NULL) == 0);
     CHECK(nv_va_surface_pool_init(&drv.surfaces) == 0);
@@ -253,9 +284,22 @@ int main(int argc, char **argv)
                              NULL, 0, &context) == 0);
     CHECK(vt.vaDestroyConfig(&va, config) == 0);
     CHECK(vt.vaCreateSurfaces(&va, 640, 368, VA_RT_FORMAT_YUV420, 3, targets) == 0);
+    rm_memory memory = { .kind = RM_MEMORY_KIND_LOCAL };
     for (int i = 0; i < 3; ++i) {
         surfaces[i] = nv_va_surface_pool_get(&drv.surfaces, targets[i]);
         CHECK(surfaces[i]);
+        /* Stand in for resident, already decoded reference pictures. */
+        nv_surface_storage *storage = calloc(1, sizeof *storage);
+        CHECK(storage);
+        storage->prime_fd = -1;
+        storage->gpu.va = (i + 1) * 0x100000;
+        storage->region = (rm_region){ .memory = &memory, .size = 1024 * 1024 };
+        storage->modifier = DRM_FORMAT_MOD_NVIDIA_BLOCK_LINEAR_2D(0, 0, 0, 0, 1);
+        surfaces[i]->decode = storage;
+        surfaces[i]->exportable = true;
+        surfaces[i]->writer_id = context;
+        surfaces[i]->coded_width = 640;
+        surfaces[i]->coded_height = 360;
     }
     VASurfaceStatus status;
     CHECK(vt.vaSyncSurface(&va, VA_INVALID_SURFACE) == VA_STATUS_ERROR_INVALID_SURFACE);
@@ -269,13 +313,18 @@ int main(int argc, char **argv)
     pthread_mutex_unlock(&surfaces[0]->lock);
     nv_va_context *ctx = nv_va_pool_get(&drv.contexts, context);
     CHECK(ctx);
+    nv_decoder_ops fake = *ctx->decoder.ops;
+    fake.open = fake_open;
+    fake.close = fake_close;
+    fake.decode = compare_picture;
+    ctx->decoder.ops = &fake;
     if (argc > 1) {
-        ctx->submit = compare_picture;
         fixture(argv[1]);
     } else {
         check_assembly(ctx);
     }
     CHECK(vt.vaDestroyContext(&va, context) == 0);
+    CHECK(opens == 1 && closes == 1);
     for (int i = 0; i < 3; ++i) {
         CHECK(surfaces[i]->refs == 2);
         surface_unref(surfaces[i]);

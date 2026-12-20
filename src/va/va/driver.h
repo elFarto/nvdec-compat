@@ -24,7 +24,6 @@ typedef struct nv_driver {
     const char *gpu_source;
 
     rm_device *rm;
-    nv_decode_caps decode_caps;
     nv_va_profiles profiles;
     nv_va_pool configs, contexts, buffers;
     nv_va_surface_pool surfaces;

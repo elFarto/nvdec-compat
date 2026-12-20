@@ -1,5 +1,10 @@
 #include "mpeg2_nvdec.h"
+#include "nvdec.h"
 
+#include "video/mpeg2.h"
+#include "rm/video_classes.h"
+#include <classes/dma-copy/clc1b5.h>
+#include <drm_fourcc.h>
 #include <errno.h>
 #include <string.h>
 
@@ -7,14 +12,47 @@
 
 _Static_assert(sizeof(nvdec_mpeg2_pic_s) == 0x158, "MPEG-2 descriptor ABI");
 
-int nv_mpeg2_nvdec_open(nv_decoder *dec, rm_device *dev)
+static bool mpeg2_nvdec_probe(const rm_profile *profile, bool cross_gpu)
 {
-    return nv_decoder_open(dec, dev, NVC9B0_SET_APPLICATION_ID_ID_MPEG12);
+    if (!nv_layout_supports_fourcc(&profile->layout, DRM_FORMAT_NV12) ||
+        profile->reconstruction_class ||
+        (cross_gpu && profile->copy_class != PASCAL_DMA_COPY_B)) {
+        return false;
+    }
+    switch (profile->decoder) {
+    case NVC2B0_VIDEO_DECODER:
+    case NVC6B0_VIDEO_DECODER:
+    case NVC7B0_VIDEO_DECODER:
+    case NVC9B0_VIDEO_DECODER:
+    case NVB8B0_VIDEO_DECODER:
+    case NVCFB0_VIDEO_DECODER:
+        return true;
+    default:
+        return false;
+    }
 }
 
-int nv_mpeg2_nvdec_decode(nv_decoder *dec, const nv_picture_mpeg2 *pic,
-                          const nv_layout *layout)
+static int mpeg2_nvdec_requirements(const nv_decoder *dec, const nv_picture *pic,
+                                    nv_decode_requirements *out)
 {
+    (void)pic;
+    *out = (nv_decode_requirements){
+        .fourcc = DRM_FORMAT_NV12,
+        .output = dec->cross_gpu ? NV_OUTPUT_COPY : NV_OUTPUT_DIRECT,
+    };
+    return 0;
+}
+
+static int mpeg2_nvdec_open(nv_decoder *dec)
+{
+    return nvdec_open(dec, NVC9B0_SET_APPLICATION_ID_ID_MPEG12);
+}
+
+static int mpeg2_nvdec_decode(nv_decoder *dec, const nv_picture *picture,
+                              const nv_bindings *bindings)
+{
+    const nv_picture_mpeg2 *pic = (const nv_picture_mpeg2 *)picture;
+    const nv_layout *layout = &bindings->layout;
     const nv_bitstream *stream = &pic->base.stream;
     /* All three input addresses are expressed in 256-byte units. */
     const size_t table = 0x200;
@@ -24,10 +62,11 @@ int nv_mpeg2_nvdec_decode(nv_decoder *dec, const nv_picture_mpeg2 *pic,
     if (rc) {
         return rc;
     }
-    const nv_surface *target = pic->base.target;
-    uint64_t dest = target->decode->gpu.va;
-    uint64_t forward = pic->forward ? pic->forward->decode->gpu.va : dest;
-    uint64_t backward = pic->backward ? pic->backward->decode->gpu.va : forward;
+    nv_image_view fwd = bindings->refs[MPEG2_FORWARD];
+    nv_image_view bwd = bindings->refs[MPEG2_BACKWARD];
+    uint64_t dest = bindings->target.va;
+    uint64_t forward = fwd.size ? fwd.va : dest;
+    uint64_t backward = bwd.size ? bwd.va : forward;
     uint64_t setup = dec->gpu.va;
     uint64_t addresses = dest | forward | backward | setup | (setup + input);
     if ((addresses >> 40) || (addresses & 255)) {
@@ -39,8 +78,8 @@ int nv_mpeg2_nvdec_decode(nv_decoder *dec, const nv_picture_mpeg2 *pic,
     *p = pic->setup;
     p->tileFormat = 1; /* KBL */
     p->gob_height = 0; /* two GOBs */
-    p->PicWidthInMbs = (dec->coded.width + 15) / 16;
-    p->FrameHeightInMbs = (dec->coded.height + 15) / 16;
+    p->PicWidthInMbs = (picture->coded.width + 15) / 16;
+    p->FrameHeightInMbs = (picture->coded.height + 15) / 16;
     p->pitch_luma = y->pitch;
     p->pitch_chroma = uv->pitch;
     p->luma_bot_offset = (y->pitch * y->padded_rows / 2) >> 8;
@@ -75,10 +114,20 @@ int nv_mpeg2_nvdec_decode(nv_decoder *dec, const nv_picture_mpeg2 *pic,
     nv_cmd_writer writer;
     channel_writer_init(&writer, words, 2 * count);
     for (unsigned i = 0; i < count; ++i) {
-        rc = nv_decoder_method(&writer, commands[i].method, commands[i].value);
+        rc = nvdec_method(&writer, commands[i].method, commands[i].value);
         if (rc) {
             return rc;
         }
     }
-    return nv_decoder_submit(dec, &writer, target, layout);
+    return nvdec_submit(dec, &writer, bindings);
 }
+
+const nv_decoder_ops nv_mpeg2_nvdec_ops = {
+    .name = "mpeg2_nvdec",
+    .codec = NV_DECODE_CODEC_MPEG2,
+    .probe = mpeg2_nvdec_probe,
+    .open = mpeg2_nvdec_open,
+    .requirements = mpeg2_nvdec_requirements,
+    .decode = mpeg2_nvdec_decode,
+    .close = nv_decoder_release,
+};

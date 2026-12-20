@@ -8,13 +8,15 @@
 
 #include "buffer.h"
 #include "config.h"
-#include "nvdec/decoder.h"
+#include "video/decoder.h"
 
 typedef struct nv_va_context nv_va_context;
 
 typedef struct nv_va_codec_ops {
     size_t state_size;
     size_t picture_size;
+    VAStatus (*surface_attributes)(nv_driver *drv, VASurfaceAttrib *attrs,
+                                   unsigned *count);
     VAStatus (*begin)(nv_va_context *ctx);
     VAStatus (*process_buffer)(nv_va_context *ctx, const nv_va_buffer *buffer);
     VAStatus (*finish)(nv_va_context *ctx);
@@ -30,7 +32,6 @@ struct nv_va_context {
     const nv_va_codec_ops *codec;
     void *state;
     nv_picture *picture;
-    VAStatus (*submit)(nv_va_context *ctx, const nv_picture *picture);
     nv_va_config config;
     uint32_t width, height;
     int flags;

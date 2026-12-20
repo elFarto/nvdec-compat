@@ -6,7 +6,6 @@
 
 #include "buffer.h"
 #include "context.h"
-#include "decode/mpeg2.h"
 #include "export.h"
 #include "log.h"
 
@@ -97,7 +96,7 @@ static VAStatus nv_va_get_config_attributes(VADriverContextP ctx,
     for (int i = 0; i < num_attribs; ++i) {
         uint32_t value = 0;
         int rc = nv_va_config_attrib_value(desc, &drv->rm->profile.layout,
-                                           &drv->decode_caps,
+                                           &drv->profiles.hardware,
                                            attrib_list[i].type, &value);
         if (rc) {
             NV_LOG(NV_LOG_WARN, "failed to resolve config attribute %d",
@@ -645,10 +644,8 @@ static VAStatus nv_va_query_surface_attributes(VADriverContextP dpy,
     if (status != VA_STATUS_SUCCESS) {
         return status;
     }
-    if (cfg.desc.codec != NV_DECODE_CODEC_MPEG2) {
-        return VA_STATUS_ERROR_UNIMPLEMENTED;
-    }
-    return nv_va_mpeg2_surface_attributes(drv, attrib_list, num_attribs);
+    const nv_va_codec_ops *ops = drv->profiles.frontend[cfg.desc.codec];
+    return ops->surface_attributes(drv, attrib_list, num_attribs);
 }
 
 static VAStatus nv_va_acquire_buffer_handle(VADriverContextP ctx,

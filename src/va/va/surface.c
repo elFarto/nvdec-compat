@@ -115,17 +115,6 @@ static bool candidates_contain(const uint32_t *formats, size_t count,
     return false;
 }
 
-static bool layout_supports_fourcc(const nv_layout_caps *layout,
-                                   uint32_t fourcc)
-{
-    for (uint32_t i = 0; i < layout->fourcc_count && i < 16; ++i) {
-        if (layout->supported_fourccs[i] == fourcc) {
-            return true;
-        }
-    }
-    return false;
-}
-
 static bool map_va_fourcc(uint32_t va_fourcc, uint32_t *drm_fourcc)
 {
     for (size_t i = 0; i < sizeof va_fourcc_map / sizeof *va_fourcc_map; ++i) {
@@ -166,7 +155,7 @@ VAStatus nv_va_surface_desc_parse(const rm_device *dev, uint32_t format,
 
     uint32_t fourcc = 0;
     for (size_t i = 0; i < candidate_count; ++i) {
-        if (layout_supports_fourcc(&dev->profile.layout, candidates[i])) {
+        if (nv_layout_supports_fourcc(&dev->profile.layout, candidates[i])) {
             fourcc = candidates[i];
             break;
         }
@@ -239,7 +228,7 @@ VAStatus nv_va_surface_desc_parse(const rm_device *dev, uint32_t format,
         uint32_t drm_fourcc = 0;
         if (!map_va_fourcc(pixel_format, &drm_fourcc) ||
             !candidates_contain(candidates, candidate_count, drm_fourcc) ||
-            !layout_supports_fourcc(&dev->profile.layout, drm_fourcc)) {
+            !nv_layout_supports_fourcc(&dev->profile.layout, drm_fourcc)) {
             return VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT;
         }
         fourcc = drm_fourcc;
