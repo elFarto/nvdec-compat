@@ -60,6 +60,12 @@ typedef struct nv_layout_caps {
 const nv_format *nv_format_find(uint32_t fourcc);
 const nv_format *nv_format_table(size_t *count);
 
+static inline bool nv_layout_covers(const nv_layout *layout, uint32_t width, uint32_t height)
+{
+    return layout->width >= width && layout->height >= height;
+}
+
+/* Physical plane geometry only. Check logical coverage and tiling separately. */
 bool nv_layout_same_geometry(const nv_layout *a, const nv_layout *b);
 bool nv_layout_supports_fourcc(const nv_layout_caps *layout, uint32_t fourcc);
 int nv_layout_select(const nv_layout_caps *caps,

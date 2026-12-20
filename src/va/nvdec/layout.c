@@ -11,7 +11,7 @@ bool nv_decode_nv12_layout(const nv_picture *pic, const nv_surface_alloc *dst)
     if (!dst->exportable || layout->fourcc != DRM_FORMAT_NV12 || layout->plane_count != 2 ||
         layout->object_count != 1 || y->object_index || uv->object_index ||
         !pic->coded.width || !pic->coded.height || layout->allocation_size > UINT32_MAX ||
-        pic->coded.width > layout->width || pic->coded.height > layout->height ||
+        !nv_layout_covers(layout, pic->coded.width, pic->coded.height) ||
         y->pitch < layout->width || (y->pitch & 63) || uv->pitch != y->pitch ||
         y->padded_rows < layout->height || uv->padded_rows < (layout->height + 1ull) / 2 ||
         y->offset || uv->offset != (uint64_t)y->pitch * y->padded_rows ||

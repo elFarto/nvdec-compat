@@ -59,7 +59,7 @@ static VAStatus build_export(nv_driver *drv, nv_surface *surface,
     }
 
     VADRMPRIME3SurfaceDescriptor desc = {0};
-    const nv_layout *layout = &update.presentation->spec.layout;
+    const nv_layout *layout = &plan.presentation.layout;
     rc = nv_va_export_fill_descriptor(layout, va_fourcc, flags, prime_fd,
                                       (uint32_t)layout->allocation_size,
                                       &drv->presentation, &desc);

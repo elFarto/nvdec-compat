@@ -222,6 +222,13 @@ static VASurfaceID pool[16];
 static unsigned used;
 static unsigned published;
 static bool created_context;
+static unsigned seen_sizes;
+
+static bool mixed_sizes(void)
+{
+    const char *mode = getenv("NV_TEST_PADDED");
+    return mode && !strcmp(mode, "mixed");
+}
 
 static void publish_target(VADisplay dpy, VASurfaceID id)
 {
@@ -252,13 +259,14 @@ VAStatus vaExportSurfaceHandle(VADisplay dpy, VASurfaceID id, uint32_t type,
     CHECK(desc->width >= WIDTH && desc->height >= HEIGHT);
     CHECK(desc->num_objects == 1 && frame < FRAMES);
     if (getenv("NV_TEST_PADDED")) {
-        CHECK(desc->width == 704 && desc->height == 448);
         unsigned i = 0;
         while (i < published && early[i].id != id) {
             ++i;
         }
         CHECK(i < published);
         const VADRMPRIMESurfaceDescriptor *first = &early[i].desc;
+        CHECK(desc->width == first->width && desc->height == first->height);
+        seen_sizes |= desc->width == 704 ? 1u : 2u;
         CHECK(first->objects[0].fd != desc->objects[0].fd);
         CHECK(fcntl(desc->objects[0].fd, F_GETFD) == FD_CLOEXEC);
         struct stat before, after;
@@ -290,6 +298,7 @@ VAStatus vaExportSurfaceHandle(VADisplay dpy, VASurfaceID id, uint32_t type,
     check_plane(desc, 1);
     CHECK(eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT));
     if (++frame == FRAMES) {
+        CHECK(!mixed_sizes() || seen_sizes == 3);
         CHECK(fgetc(reference) == EOF && feof(reference));
         fclose(reference);
         for (unsigned i = 0; i < published; ++i) {
@@ -324,6 +333,7 @@ VAStatus vaCreateSurfaces(VADisplay dpy, unsigned format, unsigned width,
         unsigned capacity = sizeof pool / sizeof *pool;
         CHECK(real(dpy, format, 704, 448, pool, 1, attrs, num_attrs) == VA_STATUS_SUCCESS);
         publish_target(dpy, pool[0]);
+        CHECK(early[0].desc.width == 704 && early[0].desc.height == 448);
 
         /* Use the first export to learn the device's native modifier. The
          * remaining targets must find it after an unsupported candidate. */
@@ -343,12 +353,16 @@ VAStatus vaCreateSurfaces(VADisplay dpy, unsigned format, unsigned width,
             .flags = VA_SURFACE_ATTRIB_SETTABLE,
             .value = { .type = VAGenericValueTypePointer, .value.p = lists },
         };
-        CHECK(real(dpy, format, 704, 448, pool + 1, capacity - 1, extended, num_attrs + 1)
+        /* Both sizes have a 704-byte pitch and 448 padded luma rows. */
+        unsigned w = mixed_sizes() ? 672 : 704;
+        unsigned h = mixed_sizes() ? 416 : 448;
+        CHECK(real(dpy, format, w, h, pool + 1, capacity - 1, extended, num_attrs + 1)
               == VA_STATUS_SUCCESS);
         free(extended);
         memset(modifiers, 0xff, sizeof modifiers);
         for (unsigned i = 1; i < capacity; ++i) {
             publish_target(dpy, pool[i]);
+            CHECK(early[i].desc.width == w && early[i].desc.height == h);
             CHECK(early[i].desc.objects[0].drm_format_modifier == native);
         }
     }

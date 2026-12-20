@@ -91,6 +91,7 @@ bool surface_spec_matches(const nv_surface_alloc *spec, const nv_surface_alloc *
            spec->memory_flags == req->memory_flags &&
            spec->exportable == req->exportable && (!req->cpu_map || spec->cpu_map) &&
            spec->layout.modifier == req->layout.modifier &&
+           nv_layout_covers(&spec->layout, req->layout.width, req->layout.height) &&
            nv_layout_same_geometry(&spec->layout, &req->layout);
 }
 

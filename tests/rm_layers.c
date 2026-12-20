@@ -959,6 +959,24 @@ static int test_decode_plans(void)
     bad.layout.planes[1].offset += 256;
     CHECK(dec.ops->plan(&dec, &pic, &bad, &plan) == -ENOTSUP);
     CHECK(!dec.ops->reference_compatible(&tiled, &bad));
+    nv_surface_storage larger = { .spec = tiled };
+    nv_surface view = {
+        .width = 672, .height = 416, .fourcc = desc.fourcc, .usage = desc.usage,
+        .decode = &larger, .lock = PTHREAD_MUTEX_INITIALIZER,
+    };
+    pthread_mutex_lock(&view.lock);
+    CHECK_RC(nv_surface_plan_export(&policy, &view, false, &export_plan));
+    CHECK(export_plan.presentation_action == NV_STORAGE_SHARE);
+    CHECK(export_plan.presentation.layout.width == 672 && export_plan.presentation.layout.height == 416);
+    view.presentation = &larger;
+    CHECK_RC(nv_surface_plan_export(&policy, &view, false, &export_plan));
+    CHECK(export_plan.presentation_action == NV_STORAGE_KEEP);
+    CHECK(export_plan.presentation.layout.width == 672 && export_plan.presentation.layout.height == 416);
+    CHECK(larger.spec.layout.width == 704 && larger.spec.layout.height == 448);
+    view.width = 705;
+    CHECK(nv_surface_plan_export(&policy, &view, false, &export_plan) == -ENOTSUP);
+    pthread_mutex_unlock(&view.lock);
+    pthread_mutex_destroy(&view.lock);
     uint32_t allocations = fake.alloc_count;
     nv_surface_storage wrong = { .spec = bad };
     nv_surface ref = { .decode = &wrong, .lock = PTHREAD_MUTEX_INITIALIZER };
@@ -966,6 +984,21 @@ static int test_decode_plans(void)
     pic.refs[0] = &ref;
     CHECK(prepare_and_commit(&policy, &dec, &pic, &bindings) == -EINVAL);
     CHECK(!pic.target->decode && !pic.target->presentation && fake.alloc_count == allocations);
+    /* Different logical sizes can share the same physical plane geometry. */
+    wrong.spec = tiled;
+    wrong.spec.layout.width = 672;
+    wrong.spec.layout.height = 416;
+    CHECK(surface_spec_matches(&tiled, &wrong.spec));
+    CHECK(!surface_spec_matches(&wrong.spec, &tiled));
+    CHECK_RC(nv_surface_plan_decode(&policy, &dec, &pic, &export_plan));
+    wrong.spec.layout.planes[0].pitch += 64;
+    CHECK(nv_surface_plan_decode(&policy, &dec, &pic, &export_plan) == -EINVAL);
+    wrong.spec.layout.planes[0].pitch -= 64;
+    wrong.spec.layout.width = pic.coded.width - 1;
+    CHECK(nv_surface_plan_decode(&policy, &dec, &pic, &export_plan) == -EINVAL);
+    wrong.spec.layout.width = pic.coded.width;
+    wrong.spec.layout.height = pic.coded.height - 1;
+    CHECK(nv_surface_plan_decode(&policy, &dec, &pic, &export_plan) == -EINVAL);
     pic.refs[0] = NULL;
     pthread_mutex_unlock(&ref.lock);
     pthread_mutex_destroy(&ref.lock);

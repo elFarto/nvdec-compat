@@ -29,6 +29,8 @@ int mspdec_plan_nv12(const nv_decoder *dec, const nv_picture *pic,
     /* Each plane contains two independently aligned fields of 16x16 tiles.
      * MSPPP uses the same pitch, but its UV plane can start further down. */
     nv_surface_alloc fields = nv_decode_private_image(layout, NV_IMAGE_MSPDEC_FIELDS);
+    fields.layout.width = pic->coded.width;
+    fields.layout.height = pic->coded.height;
     nv_plane *y = &fields.layout.planes[0], *uv = &fields.layout.planes[1];
     y->padded_rows = (pic->coded.height + 31u) & ~31u;
     uv->padded_rows = ((pic->coded.height + 63u) / 64u) * 32u;

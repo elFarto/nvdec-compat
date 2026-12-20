@@ -197,7 +197,7 @@ int nv_layout_select(const nv_layout_caps *caps, uint32_t width, uint32_t height
 /* Compare plane geometry independently of tiling for detile copies. */
 bool nv_layout_same_geometry(const nv_layout *a, const nv_layout *b)
 {
-    if (a->width != b->width || a->height != b->height || a->fourcc != b->fourcc ||
+    if (a->fourcc != b->fourcc ||
         a->object_count != b->object_count || a->plane_count != b->plane_count ||
         a->image_size != b->image_size || a->allocation_size != b->allocation_size) {
         return false;

@@ -24,4 +24,5 @@ for name in mpeg2-ip mpeg2-ipb; do
     unset NV_TEST_PADDED
     check_stream "$name" normal
     NV_TEST_PADDED=1 check_stream "$name" padded
+    NV_TEST_PADDED=mixed check_stream "$name" mixed
 done

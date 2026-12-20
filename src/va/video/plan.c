@@ -10,10 +10,15 @@ static int plan_presentation(const nv_presentation_policy *policy,
     *plan = (nv_surface_plan){0};
     if (surface->presentation) {
         const nv_surface_alloc *spec = &surface->presentation->spec;
-        if (!spec->exportable || !surface_allows_modifier(surface, spec->layout.modifier)) {
+        if (!spec->exportable || spec->layout.fourcc != surface->fourcc ||
+            !nv_layout_covers(&spec->layout, surface->width, surface->height) ||
+            !surface_allows_modifier(surface, spec->layout.modifier)) {
             return -ENOTSUP;
         }
+        /* Export the VA surface extent even if the backing image is larger. */
         plan->presentation = *spec;
+        plan->presentation.layout.width = surface->width;
+        plan->presentation.layout.height = surface->height;
         return 0;
     }
     int rc = nv_presentation_default(policy, surface, &plan->presentation);
@@ -21,7 +26,6 @@ static int plan_presentation(const nv_presentation_policy *policy,
         return rc;
     }
     if (surface->decode && surface_spec_matches(&surface->decode->spec, &plan->presentation)) {
-        plan->presentation = surface->decode->spec;
         plan->presentation_action = NV_STORAGE_SHARE;
     } else {
         plan->presentation_action = NV_STORAGE_ALLOCATE;
@@ -64,8 +68,7 @@ int nv_surface_plan_decode(const nv_presentation_policy *policy, const nv_decode
     }
 
     const nv_surface_alloc *reconstruction = &plan->decode.reconstruction;
-    if (reconstruction->layout.width != target->width ||
-        reconstruction->layout.height != target->height ||
+    if (!nv_layout_covers(&reconstruction->layout, pic->coded.width, pic->coded.height) ||
         reconstruction->layout.fourcc != target->fourcc) {
         return -EINVAL;
     }
@@ -86,6 +89,7 @@ int nv_surface_plan_decode(const nv_presentation_policy *policy, const nv_decode
     for (unsigned i = 0; i < NV_MAX_REFERENCES; ++i) {
         const nv_surface *ref = pic->refs[i];
         if (ref && (!ref->decode ||
+                    !nv_layout_covers(&ref->decode->spec.layout, pic->coded.width, pic->coded.height) ||
                     !dec->ops->reference_compatible(reconstruction, &ref->decode->spec))) {
             return -EINVAL;
         }
