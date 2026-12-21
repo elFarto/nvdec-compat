@@ -24,9 +24,17 @@ static VAStatus parameters(nv_va_context *ctx, const VAPictureParameterBufferVC1
 {
     nv_picture_vc1 *pic = (nv_picture_vc1 *)ctx->picture;
     const typeof(va->sequence_fields.bits) seq = va->sequence_fields.bits;
+    VAProfile profile = ctx->config.desc.profile;
+    bool advanced = profile == VAProfileVC1Advanced;
+    /* A Main context can also carry a Simple sequence. */
+    if ((advanced && seq.profile != 3) ||
+        (profile == VAProfileVC1Main && seq.profile > 1) ||
+        (profile == VAProfileVC1Simple && seq.profile != 0)) {
+        return VA_STATUS_ERROR_INVALID_PARAMETER;
+    }
     uint32_t width = va->coded_width, height = va->coded_height;
     if (pic->base.coded.width || !width || !height ||
-        width > ctx->width || height > ctx->height || seq.profile != 3) {
+        width > ctx->width || height > ctx->height) {
         return VA_STATUS_ERROR_INVALID_PARAMETER;
     }
     if (width > pic->base.target->width || height > pic->base.target->height) {
@@ -58,8 +66,8 @@ static VAStatus parameters(nv_va_context *ctx, const VAPictureParameterBufferVC1
     pic->setup = (nvdec_vc1_pic_s){
         .FrameWidth = width, .FrameHeight = height,
         .CodedWidth = width, .CodedHeight = height,
-        .profile = 2, /* NVIDIA Advanced Profile */
-        .maxbframes = 7,
+        .profile = advanced ? 2 : 1, /* NVDEC groups Simple and Main together. */
+        .maxbframes = advanced ? 7 : seq.max_b_frames,
         .postprocflag = va->post_processing != 0,
         .pulldown = seq.pulldown,
         .tfcntrflag = seq.tfcntrflag,
@@ -76,11 +84,22 @@ static VAStatus parameters(nv_va_context *ctx, const VAPictureParameterBufferVC1
         .loopfilter = va->entrypoint_fields.bits.loopfilter,
         .fastuvmc = va->fast_uvmc_flag,
     };
+    if (!advanced) {
+        /* CUVID supplies the WMV3 markers separately from the raw packet. */
+        static const uint8_t prefix[4] = { 0, 0, 1, 0x0d };
+        static const uint8_t eos[16] = { 0, 0, 1, 0x0a, 0, 0, 0, 0, 0, 0, 1, 0x0a };
+        memcpy(pic->setup.prefixStartCode, prefix, sizeof prefix);
+        memcpy(pic->setup.eos, eos, sizeof eos);
+        pic->setup.multires = seq.multires;
+        pic->setup.syncmarker = seq.syncmarker;
+        pic->setup.rangered = seq.rangered;
+    }
     return VA_STATUS_SUCCESS;
 }
 
-static VAStatus slice_data(vc1_picture *pic, const uint8_t *data, size_t size)
+static VAStatus slice_data(nv_va_context *ctx, const uint8_t *data, size_t size)
 {
+    vc1_picture *pic = (vc1_picture *)ctx->picture;
     nv_bitstream *stream = &pic->hw.base.stream;
     if (!pic->count) {
         return VA_STATUS_ERROR_INVALID_PARAMETER;
@@ -94,6 +113,14 @@ static VAStatus slice_data(vc1_picture *pic, const uint8_t *data, size_t size)
         }
         if (s->slice_data_flag != VA_SLICE_DATA_FLAG_ALL) {
             return VA_STATUS_ERROR_UNIMPLEMENTED;
+        }
+        /* WMV3 carries a single unescaped picture without start codes. */
+        if (ctx->config.desc.profile != VAProfileVC1Advanced) {
+            if (stream->count || pic->count != 1) {
+                return VA_STATUS_ERROR_INVALID_PARAMETER;
+            }
+            pic->count = 0;
+            return nv_va_bitstream_slice(stream, data + offset, len, VA_SLICE_DATA_FLAG_ALL);
         }
         /* FFmpeg can omit the Advanced Profile frame and slice markers.
          * Retain the escaped payload, including the picture header. */
@@ -146,7 +173,7 @@ static VAStatus process_buffer(nv_va_context *ctx, const nv_va_buffer *buffer)
         return VA_STATUS_SUCCESS;
     }
     case VASliceDataBufferType:
-        return slice_data(pic, buffer->data, (size_t)buffer->size * buffer->count);
+        return slice_data(ctx, buffer->data, (size_t)buffer->size * buffer->count);
     default:
         return VA_STATUS_ERROR_UNSUPPORTED_BUFFERTYPE;
     }
@@ -161,7 +188,8 @@ static VAStatus finish(nv_va_context *ctx)
         stream->count > (ctx->picture->coded.height + 15) / 16) {
         return VA_STATUS_ERROR_INVALID_PARAMETER;
     }
-    VAStatus status = nv_va_bitstream_finish(stream, padding, sizeof padding);
+    size_t trailer = ctx->config.desc.profile == VAProfileVC1Advanced ? sizeof padding : 0;
+    VAStatus status = nv_va_bitstream_finish(stream, padding, trailer);
     if (status == VA_STATUS_SUCCESS) {
         pic->hw.setup.explicitEOSPresentFlag = 1;
         pic->hw.setup.stream_len = stream->size;

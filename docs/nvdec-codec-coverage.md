@@ -14,7 +14,7 @@ A separate [284×160 native EGL sweep](nvdec-small-surfaces.md) tests shared lum
 | MPEG-1 Video | 8-bit 4:2:0 MPEG-1 | MPEG-1 from feature set C | Historical. Progressive I/P/B and native NV12 EGL import verified |
 | MPEG-2 Video | Simple and Main, 8-bit 4:2:0 | Simple and Main from C | Partial. Progressive Main-style I/P and I/P/B fixtures |
 | MPEG-4 Part 2 | Simple and Advanced Simple, 8-bit 4:2:0 | Simple, Advanced Simple and DivX 4/5 QMobile, Mobile, Home Theater and HD 1080p from C | Partial. Progressive Simple I/P and Advanced Simple I/P/B with native NV12 EGL import |
-| VC-1 | Simple, Main and Advanced, 8-bit 4:2:0. Include WMV3 and Advanced Profile framing in the test plan | Simple, Main and Advanced from C | Partial. Progressive Advanced Profile I/P and native NV12 EGL import verified |
+| VC-1 | Simple, Main and Advanced, 8-bit 4:2:0. Include WMV3 and Advanced Profile framing in the test plan | Simple, Main and Advanced from C | Partial. VA-API verified progressive Simple/Main I/P and Advanced Profile through EGL. Main streams with B pictures show differences |
 | H.264 / AVC | Baseline, Main and High at 8-bit 4:2:0. Blackwell adds High 10 and High 4:2:2, with MBAFF excluded for those added profiles | Main, High, Constrained Baseline, Progressive High and Constrained High from C. Baseline and Extended have partial acceleration and documented syntax exclusions | Partial. Progressive Constrained Baseline I/P and native NV12 EGL import verified |
 | H.265 / HEVC | Main/Main 10/Main 12 at 4:2:0, 4:4:4 at 8/10/12 on supporting GPUs, and 4:2:2 on Blackwell. SDK profile table names Main 4:2:2 10/12 and excludes YUV400. Probe 8-bit 4:2:2 separately | Main/Main 10 from F, Main 12 from G, Main 4:4:4, Main 4:4:4 10 and Main 4:4:4 12 from J | Partial. Progressive Main I/P and native NV12 EGL import verified |
 | VP8 | 8-bit 4:2:0 VP8 | No profile listed | Partial. Version 0 key/inter decode and native NV12 EGL import verified |
@@ -94,7 +94,8 @@ The direct suite uses two moving 640×360 elementary streams and imports the ori
 The [VA-API driver](vc1-nvdec.md#va-api-on-rtx-5070) on GB205 with
 620.85.02 passed 135 frames across four progressive Advanced Profile
 FATE streams and 72 frames in the generated B/BI stream, including
-direct B prediction across intervening BI pictures. Both normal and split-plane
+direct B prediction across intervening BI pictures. Three Simple/Main WMV3
+streams passed all 409 displayed I/P pictures. Both normal and split-plane
 DMA-BUF exports matched software NV12 byte for byte through native EGL.
 The compatibility suite below uses a shorter, single-slice fixture.
 
@@ -102,7 +103,7 @@ GP106 on 580.196.11 and GB205 on 615.78.08 matched VDPAU on all 12 progressive A
 
 | Feature to cover | Support and fixture notes |
 | --- | --- |
-| Simple/Main WMV3 and Advanced Profile VC-1 | Advanced Profile elementary sequence and entry-point headers verified. Simple/Main WMV3 with codec extradata remains open |
+| Simple/Main WMV3 and Advanced Profile VC-1 | Advanced Profile elementary sequence and entry-point headers verified. VA-API verified WMV3 framing from AVI and RCV. [Main Profile differences](vc1-nvdec.md#additional-main-profile-comparisons) remain on streams with B pictures |
 | I, P, B, BI and skipped pictures | I, coded P and skipped pictures verified with one past reference. VA-API verified 35 B and 7 BI pictures in display order. B pictures with coded residuals remain open |
 | Progressive, frame-interlace and field-interlace | Progressive NV12 verified through native EGL. Field orders, mixed coding, field references and pull-down remain open |
 | Motion precision and modes, multi-vector blocks, intensity compensation and reference distances | Cover quarter-sample, mixed and direct motion, past/future reference selection and per-field state |

@@ -57,7 +57,8 @@ static void check_references(void)
     nv_surface *future = nv_va_surface_pool_get(&drv.surfaces, ids[1]);
     nv_surface *target = nv_va_surface_pool_get(&drv.surfaces, ids[2]);
     CHECK(past && future && target);
-    nv_va_context ctx = { .drv = &drv, .codec = &nv_va_vc1_ops, .width = 320, .height = 240 };
+    nv_va_context ctx = { .config.desc.profile = VAProfileVC1Advanced,
+                          .drv = &drv, .codec = &nv_va_vc1_ops, .width = 320, .height = 240 };
     const struct {
         syntax_vc1_ptype_e type;
         VASurfaceID forward, backward;
@@ -99,12 +100,60 @@ static void check_references(void)
     nv_va_surface_pool_fini(&drv.surfaces);
 }
 
+static void check_wmv3(VAProfile profile, unsigned sequence)
+{
+    nv_surface target = { .width = 320, .height = 240, .fourcc = DRM_FORMAT_NV12 };
+    nv_va_context ctx = { .config.desc.profile = profile, .codec = &nv_va_vc1_ops,
+                          .width = 320, .height = 240 };
+    ctx.picture = calloc(1, ctx.codec->picture_size);
+    CHECK(ctx.picture);
+    ctx.picture->target = &target;
+    CHECK(!ctx.codec->begin(&ctx));
+    VAPictureParameterBufferVC1 params = {
+        .coded_width = 320, .coded_height = 240,
+        .sequence_fields.bits.profile = 3,
+        .picture_fields.bits.picture_type = PTYPE_I,
+    };
+    CHECK(send_buffer(&ctx, VAPictureParameterBufferType, &params, sizeof params, 1)
+          == VA_STATUS_ERROR_INVALID_PARAMETER);
+    params.sequence_fields.bits.profile = sequence;
+    params.sequence_fields.bits.max_b_frames = sequence;
+    params.sequence_fields.bits.multires = sequence;
+    CHECK(!send_buffer(&ctx, VAPictureParameterBufferType, &params, sizeof params, 1));
+
+    /* A start-code lookalike is still part of the raw packet. */
+    uint8_t data[] = { 0xff, 0, 0, 1, 0x0b, 7, 8 };
+    VASliceParameterBufferVC1 slice = { .slice_data_offset = 1, .slice_data_size = 6 };
+    CHECK(!send_buffer(&ctx, VASliceParameterBufferType, &slice, sizeof slice, 1));
+    CHECK(!send_buffer(&ctx, VASliceDataBufferType, data, sizeof data, 1));
+    CHECK(!ctx.codec->finish(&ctx));
+    const nv_picture_vc1 *pic = (const nv_picture_vc1 *)ctx.picture;
+    const nv_bitstream *stream = &ctx.picture->stream;
+    CHECK(pic->setup.profile == 1 && pic->setup.maxbframes == sequence);
+    CHECK(pic->setup.multires == sequence && pic->setup.explicitEOSPresentFlag);
+    const uint8_t prefix[] = { 0, 0, 1, 0x0d };
+    const uint8_t eos[16] = { [2] = 1, [3] = 0x0a, [10] = 1, [11] = 0x0a };
+    CHECK(!memcmp(pic->setup.prefixStartCode, prefix, sizeof prefix));
+    CHECK(!memcmp(pic->setup.eos, eos, sizeof eos));
+    CHECK(pic->setup.stream_len == 6 && pic->setup.slice_count == 1);
+    CHECK(stream->offsets[0] == 0 && stream->offsets[1] == 6);
+    CHECK(!memcmp(stream->data, data + 1, 6));
+    ctx.codec->release(&ctx, false);
+    free(stream->data);
+    free(stream->offsets);
+    free(ctx.picture);
+}
+
 int main(void)
 {
+    check_wmv3(VAProfileVC1Simple, 0);
+    check_wmv3(VAProfileVC1Main, 0);
+    check_wmv3(VAProfileVC1Main, 1);
     check_workspace();
     check_references();
     nv_surface target = { .width = 768, .height = 512, .fourcc = DRM_FORMAT_NV12 };
-    nv_va_context ctx = { .codec = &nv_va_vc1_ops, .width = 720, .height = 480 };
+    nv_va_context ctx = { .config.desc.profile = VAProfileVC1Advanced,
+                          .codec = &nv_va_vc1_ops, .width = 720, .height = 480 };
     ctx.picture = calloc(1, ctx.codec->picture_size);
     CHECK(ctx.picture);
     ctx.picture->target = &target;

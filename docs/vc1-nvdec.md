@@ -40,7 +40,7 @@ The [channel layer](../src/compat/channel.c) handles the FIFO differences. The c
 2. Select VC-1 application 2. Bind the picture setup, compressed stream, slice offsets, picture scratch, history, co-located data and status. For each P or skipped picture, bind the preceding reconstruction as the forward reference. The current picture and reference occupy separate slots. The decode fence and firmware status gate presentation. [NVDEC methods](../open-gpu-doc/classes/video/clc9b0.h)
 3. Use KBL with two GOBs per block and `output_memory_layout=0` for progressive NV12. The luma and chroma methods receive the same slot base, and the descriptor provides the UV offset. Export both VRAM slots through NVIDIA DRM PRIME and import them as NV12 with the device-specific modifier above, a 320-byte pitch on both planes, and UV at `0x14000`. The synchronous EGL comparison finishes before a slot is reused. [DMA-BUF export](../src/compat/dmabuf.c) [EGL comparison](../src/compat/dmabuf_display.c)
 
-Both GPUs matched their own VDPAU reference on all 12 displayed frames with zero RGB pixel differences. The VDPAU NV12 downloads also matched the software reference byte for byte. The two original VRAM allocations serve as decode targets, references and EGL images. The implemented subset covers progressive Advanced Profile I/P and skipped pictures. WMV3 framing, B/BI pictures, interlacing, range remapping, multiple slices and other dimensions need separate work.
+Both GPUs matched their own VDPAU reference on all 12 displayed frames with zero RGB pixel differences. The VDPAU NV12 downloads also matched the software reference byte for byte. The two original VRAM allocations serve as decode targets, references and EGL images. The compatibility tool covers progressive Advanced Profile I/P and skipped pictures. WMV3 framing, B/BI pictures, interlacing, range remapping, multiple slices and other dimensions need separate work.
 
 ## Kepler on R470
 
@@ -60,6 +60,21 @@ The [backend](../src/va/nvdec/vc1_nvdec.c) uses the compatibility decoder's
 control word and combined NV12 slot bases, with pitches and field offsets
 from the planned allocation. The same VRAM surfaces back prediction,
 reconstruction and native EGL export.
+
+### WMV3 framing
+
+Simple and Main use VA sequence profiles 0 and 1 respectively. Both select
+NVDEC profile 1. FFmpeg supplies sequence metadata from the container through
+the VA picture parameters, including MULTIRES, SYNCMARKER, RANGERED and
+MAXBFRAMES. A Main context can also accept Simple sequences.
+
+The R620 CUVID trace for each WMV3 stream shows one raw packet at offset
+zero. Preserve the full picture header and payload without scanning for
+start codes or appending padding. Set `stream_len` to the packet length,
+`prefixStartCode` to `00 00 01 0d` and `explicitEOSPresentFlag` to one.
+The 16-byte `eos` field contains two copies of `00 00 01 0a 00 00 00 00`.
+Surface binding, workspace sizing and submission use the same backend
+as Advanced Profile.
 
 ### Workspace measurements
 
@@ -118,14 +133,40 @@ bash tests/check-va-vc1.sh build /dev/dri/renderD128
 NVD_SPLIT_PLANES=1 bash tests/check-va-vc1.sh build /dev/dri/renderD128
 ```
 
-The [test](../tests/check-va-vc1.sh) downloads and checksums missing FATE
+The [test](../tests/check-va-vc1.sh) downloads and checksums missing FFmpeg
 files in the build directory. Pass a third argument to use an existing
 sample directory. FFmpeg decodes once in software and once through VA-API.
 The test imports both DMA-BUF layers into EGL and reads back the visible
 pixels in display order. Only the test performs readback. On the RTX 5070
-both modes matched all 207 NV12 frames (135 original and 72 generated)
-exactly using modifier `0x0300000000606011`. The two larger streams
-exercise multiple slices per picture.
+both modes matched all 616 NV12 frames exactly using modifier
+`0x0300000000606011`. This includes 207 Advanced Profile pictures
+(135 original and 72 generated) and the following 409 WMV3 pictures.
+
+| Source | Profile | Size | Displayed frames |
+| --- | --- | --- | ---: |
+| [sb-spl-q80.avi](https://samples.ffmpeg.org/V-codecs/WMV9/sb_wmv9_samples/sb-spl-q80.avi) | Simple | 640×480 | 192 |
+| [sb-main-q80.avi](https://samples.ffmpeg.org/V-codecs/WMV9/sb_wmv9_samples/sb-main-q80.avi) | Main | 640×480 | 192 |
+| [SMM0015.rcv](https://fate-suite.ffmpeg.org/vc1/SMM0015.rcv) | Main | 720×576 | 25 |
+
+### Additional Main Profile comparisons
+
+Three more streams with B pictures were checked in display order with
+normal DMA-BUF export on the same RTX 5070. These remain outside the
+passing regression set. Each count requires exact equality on both planes.
+
+| Stream | Frames matching FFmpeg software | Frames matching FFmpeg CUDA/CUVID |
+| --- | ---: | ---: |
+| [SMM0005.rcv](https://fate-suite.ffmpeg.org/vc1/SMM0005.rcv) | 17/24 | 24/24 |
+| [bloodyback.wmv](https://samples.ffmpeg.org/V-codecs/WMV9/B-frames/bloodyback.wmv) | 74/1769 | 1766/1769 |
+| [guitar.wmv](https://samples.ffmpeg.org/V-codecs/WMV9/B-frames/guitar.wmv) | 163/4886 | 4886/4886 |
+
+FFmpeg reports a demux error on SMM0005, but emits all 24 declared
+pictures without `-xerror`. Zero-based frames 9, 11, 13, 15, 17, 19 and 21
+differ from software, all B pictures. Both WMV files also show P-picture
+differences. The three differences from CUVID on bloodyback occur on
+B pictures 1289, 1307 and 1331. The cause remains open.
+
+### Advanced Profile limitations
 
 A separate FFmpeg CUDA/CUVID download matched the four original streams
 and 65 of 72 generated pictures. All seven BI pictures differed from
@@ -133,7 +174,7 @@ software, which reconstructed the original I image as expected. The
 direct VA path matched software on those pictures too. The cause of
 the CUDA/CUVID difference remains undetermined.
 
-Simple/Main (WMV3), interlaced sequences, range mapping and
+Interlaced sequences, range mapping and
 fragmented slices are outside this implementation. VA reports picture
 post-processing but lacks a separate sequence POSTPROCFLAG. Inferring the
 flag from nonzero picture post-processing is unverified for streams that
