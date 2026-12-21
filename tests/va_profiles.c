@@ -105,18 +105,20 @@ int main(void)
     CHECK(rm_profile_select(&kepler, &dev.profile) == 0);
     CHECK(dev.profile.presentation_class == GF100_MSPPP);
     CHECK(nv_va_profiles_resolve(&profiles, &dev.profile, &caps, true) == 0);
-    CHECK(profiles.count == 5);
+    CHECK(profiles.count == 8);
     CHECK(has_profile(&profiles, VAProfileVC1Advanced));
     CHECK(has_profile(&profiles, VAProfileVC1Simple));
     CHECK(has_profile(&profiles, VAProfileVC1Main));
     CHECK(profiles.hardware.codecs[NV_DECODE_CODEC_MPEG2].max_width == 4032);
     CHECK(profiles.hardware.codecs[NV_DECODE_CODEC_MPEG2].max_height == 4048);
     CHECK(nv_va_profiles_resolve(&profiles, &dev.profile, &caps, false) == 0);
-    CHECK(profiles.count == 5);
+    CHECK(profiles.count == 8);
     CHECK(has_profile(&profiles, VAProfileVC1Advanced));
     CHECK(has_profile(&profiles, VAProfileMPEG2Simple));
     CHECK(has_profile(&profiles, VAProfileMPEG2Main));
-    CHECK(!has_profile(&profiles, VAProfileH264High));
+    CHECK(has_profile(&profiles, VAProfileH264ConstrainedBaseline));
+    CHECK(has_profile(&profiles, VAProfileH264Main));
+    CHECK(has_profile(&profiles, VAProfileH264High));
     check_no_duplicates(&profiles);
 
     {

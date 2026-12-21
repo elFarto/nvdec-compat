@@ -5,8 +5,9 @@
 
 #include "decode/h264.h"
 #include "driver.h"
-#include "nvdec/h264_nvdec.h"
+#include "nvdec/h264.h"
 #include "video/h264.h"
+#include "../src/common/msvld_h264.h"
 
 #define CHECK(cond)                                                        \
     do {                                                                   \
@@ -25,13 +26,15 @@ static VAStatus send_buffer(nv_va_context *ctx, VABufferType type,
 
 static void check_workspace(void)
 {
-    h264_workspace w = h264_nvdec_workspace(40, 23, 2);
+    h264_workspace w = h264_get_workspace(40, 23, 2);
     CHECK(w.history_units == 0x78 && w.mbhist_bytes == 0x1100);
-    CHECK(w.coloc_offset == 0x8900);
+    CHECK(w.coloc_offset == 0x8900 && w.coloc_stride == 0xf0 * 256);
+    CHECK(msvld_h264_ring_bytes(40, 23) == 0xffb00);
+    CHECK(4 * H264_INTER_BYTES_PER_SLICE == 0x800);
     CHECK(w.bytes == w.coloc_offset + 2 * 61440);
-    w = h264_nvdec_workspace(25, 17, 17);
+    w = h264_get_workspace(25, 17, 17);
     CHECK(w.bytes == w.coloc_offset + 17 * 28928);
-    w = h264_nvdec_workspace(120, 68, 5);
+    w = h264_get_workspace(120, 68, 5);
     CHECK(w.bytes == w.coloc_offset + 5 * 522240);
 }
 
@@ -58,6 +61,7 @@ static void check_fields(nv_driver *drv, VASurfaceID target)
     ctx.picture->target = surface;
     CHECK(!send_buffer(&ctx, VAPictureParameterBufferType, &params, sizeof params, 1));
     CHECK(pic->base.part == NV_FRAME && pic->setup.MbaffFrameFlag);
+    CHECK(msvld_h264_header(&pic->setup).mbaff);
     ctx.codec->release(&ctx, true);
 
     /* A bottom-first pair still uses one target. Reject duplicate parity
@@ -72,6 +76,8 @@ static void check_fields(nv_driver *drv, VASurfaceID target)
         CHECK(!send_buffer(&ctx, VAPictureParameterBufferType, &params, sizeof params, 1));
         CHECK(pic->base.part == NV_FIRST_FIELD && !pic->setup.MbaffFrameFlag);
         CHECK(pic->setup.bottom_field_flag == bottom && !pic->setup.second_field);
+        struct h264_bsp header = msvld_h264_header(&pic->setup);
+        CHECK(!header.mbaff && header.field_pic_flag && header.bottom_field_flag == bottom);
         ctx.codec->release(&ctx, true);
 
         memset(ctx.picture, 0, ctx.codec->picture_size);

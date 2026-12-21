@@ -50,7 +50,7 @@ GTX 760 matched both references. An additional moving testsrc2 run used
 70 frames and a fixed 35-frame GOP with the same Baseline settings.
 It matched FFmpeg software across four frame number wraps and a second
 IDR. These tests cover one reference and one slice per progressive I/P
-picture. B pictures, multiple references and other profiles remain untested.
+picture. See the [VA-API suite](#va-api-on-gtx-760) for broader coverage.
 
 ## Pascal and Blackwell traces
 
@@ -270,3 +270,51 @@ frame/field flags for every output, including both field orders.
 | GTX 1060, split planes | `0x03000000004fe011` | 260/260 | 499/499 | 216/216 |
 | Intel HD Graphics 4600 | Linear | 260/260 | 499/499 | 216/216 |
 | GTX 760 | Linear | 260/260 | 499/499 | 216/216 |
+
+## VA-API on GTX 760
+
+The [MSPDEC backend](../src/va/nvdec/h264_mspdec.c) uses the same VA
+adapter and [reference tracking](../src/va/nvdec/h264.c) as NVDEC.
+MSVLD parses the Annex B slices. MSPDEC reconstructs into private,
+field-separated VRAM. [MSPPP](msppp.md) weaves the fields into the
+linear NV12 DMA-BUF on the GPU. References retain their original
+reconstruction and co-located motion data. Only the verification probe
+reads back the exported pixels.
+
+The four-slice Main fixture exposed a problem hidden by the single-slice
+compatibility test. R470 CUVID writes `0x800` to MSVLD method `0x408`
+for four slices. At `0x1fdf0` in libnvcuvid 470.256.02 it shifts the
+slice count left by nine. The intermediate buffer needs 512 bytes per
+slice, and the method takes its size in bytes. The compatibility
+allocation of `0x20000` divided by 256 happened to give the correct value
+for one slice only. Both paths now use the [same definition](../src/common/msvld_h264.h).
+The MSVLD slice table starts 128 bytes after the stream parameters.
+The compressed stream ends with two padded end-of-stream NALs.
+
+For a coded width of W macroblocks and a macroblock height rounded up
+to an even number H, R470 at `0x1db50` sizes the ring as
+`align256(948 * W * H + 0x21800)`. The motion stride is
+`align256(64 * W * H)` bytes per slot. MSPDEC takes both sizes in
+256-byte units. The 17 addresses at `0x72c…0x734` and `0x400…0x434`
+follow the picture slot indices. Each complementary field pair uses
+one slot. Method `0x438` carries the slice count.
+
+On the same machine as the [GTX 1060 tests](#va-api-on-gtx-1060),
+`NVD_GPU=1` selects the GTX 760. FFmpeg 8.1.4 and NVIDIA 470.256.02
+matched every visible NV12 byte and frame/field flag against software
+decoding in display order across all 23 fixtures per renderer.
+
+| EGL renderer | Linear storage | Progressive | PAFF and field streams | MBAFF |
+| --- | --- | ---: | ---: | ---: |
+| GTX 760 | Local VRAM | 260/260 | 499/499 | 216/216 |
+| Intel HD Graphics 4600 | Shared system memory | 260/260 | 499/499 | 216/216 |
+| GTX 1060 | RM system memory | 260/260 | 499/499 | 216/216 |
+
+With matching libavutil headers available, run the following for these
+device assignments. The probe requires DRM modifier zero on all three.
+
+```sh
+for node in /dev/dri/renderD{130,128,129}; do
+    NVD_GPU=1 NV_TEST_LINEAR=1 tests/check-va-h264.sh build "$node" || exit 1
+done
+```

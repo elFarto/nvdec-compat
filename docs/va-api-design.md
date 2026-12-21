@@ -61,7 +61,7 @@ src/
 │   ├── mpeg2_nvdec.{c,h}     single-engine NVDEC
 │   ├── mpeg2_mspdec.{c,h}    split MSVLD/MSPDEC
 │   ├── vc1_nvdec.{c,h}  vc1_mspdec.{c,h}
-│   ├── h264_nvdec.{c,h}
+│   ├── h264.{c,h}  h264_nvdec.{c,h}  h264_mspdec.{c,h}
 │   └── <codec>_<identifier>.{c,h}
 ├── rm/
 │   ├── device.c  profile.c  memory.c

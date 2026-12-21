@@ -144,7 +144,13 @@ renderers. The GTX 1060 sampled tiled NV12 directly. Intel HD Graphics
 byte on the 12-frame I/P fixture against FFmpeg software, VDPAU and the
 GTX 760 hardware reference. A separate 70-frame run also verified frame
 number wrap and IDR reset against FFmpeg software. Both tests used
-system memory readback. EGL and DMA-BUF remain untested on GK104.
+system memory readback.
+
+The [GTX 760 VA-API backend](h264-nvdec.md#va-api-on-gtx-760) passed all
+975 frames and field flags per EGL renderer on 470.256.02. MSPPP wrote
+linear NV12 DMA-BUFs for the GTX 760, Intel HD Graphics 4600 and GTX 1060.
+Coverage includes four-slice pictures, 16 references, PAFF and MBAFF
+with both field orders.
 
 GP106 on 580.196.11 and GB205 on 615.78.08 passed all 12 progressive Constrained Baseline pictures (one IDR and eleven P) against VDPAU with zero differing RGB pixels. Native NV12 EGL sampling reused both VRAM surfaces used for decode and prediction. Both VDPAU reference files matched the FFmpeg software reference byte for byte. [H.264 decode and EGL notes](h264-nvdec.md)
 

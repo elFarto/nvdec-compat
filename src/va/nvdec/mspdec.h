@@ -6,6 +6,13 @@
 /* GK104 MSVLD/MSPDEC and GF100 MSPPP methods from R470 submissions.
  * The published NVDEC class headers only cover the common methods. */
 enum {
+    MSVLD_H264_SETUP = 0x400,
+    MSVLD_H264_INTER = 0x404,
+    MSVLD_H264_INTER_BYTES = 0x408,
+    MSVLD_H264_RING = 0x40c,
+    MSVLD_H264_RING_BYTES = 0x410,
+    MSVLD_H264_MBHIST = 0x414,
+    MSVLD_H264_MBHIST_BYTES = 0x418,
     MSVLD_VC1_SETUP = 0x500,
     MSVLD_VC1_INTER = 0x504,
     MSVLD_VC1_RING = 0x508,
@@ -24,6 +31,8 @@ enum {
 };
 
 enum {
+    MSPDEC_H264_SLOT3 = 0x400,
+    MSPDEC_H264_SLICES = 0x438,
     MSPDEC_CONTROL = 0x700,
     MSPDEC_INDEX = 0x704,
     MSPDEC_STATUS = 0x708,
@@ -73,6 +82,8 @@ typedef struct mspdec_job {
     uint32_t setup, params, stream, comm, vp, inter, status;
     uint32_t ring, ring_bytes, bucket, parse_bucket_bytes;
     uint64_t temp, forward, backward;
+    const uint64_t *slots; /* H.264 only, current picture and 16 references */
+    uint32_t inter_bytes, slices;
 } mspdec_job;
 
 uint32_t mspdec_ring_bytes(uint32_t width_mb, uint32_t height_mb);

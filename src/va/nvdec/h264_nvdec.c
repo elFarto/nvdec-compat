@@ -1,144 +1,23 @@
 #include "h264_nvdec.h"
 #include "layout.h"
 #include "nvdec.h"
-#include "video/h264.h"
+#include "h264.h"
 
 #include <errno.h>
-#include <stdlib.h>
 #include <string.h>
 #include <classes/video/clc9b0.h>
 
-enum { UNIT = 256, SLOTS = NV_MAX_REFERENCES + 1 };
-
-typedef struct h264_state {
-    uint32_t sequence[SLOTS];
-    bool valid[SLOTS];
-    bool field[SLOTS];
-    unsigned field_slot;
-    unsigned dpb_position[SLOTS];
-} h264_state;
+enum { UNIT = 256 };
 
 static uint64_t align_unit(uint64_t bytes)
 {
     return (bytes + UNIT - 1) & ~(uint64_t)(UNIT - 1);
 }
 
-h264_workspace h264_nvdec_workspace(unsigned width, unsigned height, unsigned slots)
+static int h264_nvdec_open(nv_decoder *dec)
 {
-    /* CUVID 620.85.02 at 0x3aed7 allocates 104 bytes per column for
-     * MBHIST and three address units per column for history. NVDEC
-     * indexes motion data in 256-byte aligned, even-row picture slots. */
-    uint32_t history = 3 * width;
-    uint32_t mbhist = align_unit(104 * width);
-    uint64_t coloc = history * UNIT + mbhist;
-    uint64_t stride = align_unit(64ull * width * ((height + 1) & ~1u));
-    return (h264_workspace){
-        .history_units = history, .mbhist_bytes = mbhist,
-        .coloc_offset = coloc, .bytes = coloc + slots * stride,
-    };
-}
-
-static int h264_open(nv_decoder *dec)
-{
-    dec->private_data = calloc(1, sizeof(h264_state));
-    if (!dec->private_data) {
-        return -ENOMEM;
-    }
-    return nvdec_open(dec, NVC9B0_SET_APPLICATION_ID_ID_H264);
-}
-
-static void h264_close(nv_decoder *dec)
-{
-    free(dec->private_data);
-    nv_decoder_release(dec);
-}
-
-static unsigned free_dpb_position(const nvdec_h264_pic_s *p)
-{
-    unsigned pos = 0;
-    while (pos < NV_MAX_REFERENCES && p->dpb[pos].state) {
-        ++pos;
-    }
-    return pos;
-}
-
-/* Temporal direct prediction needs a stable DPB position independently
- * of both VA array order and the 17 picture/motion slots. An anchor only
- * joins the 16-entry DPB when the client first uses it as a reference. */
-static int bind_slots(const h264_state *state, const nv_picture_h264 *pic,
-                      const nv_bindings *bindings, nvdec_h264_pic_s *p,
-                      uint64_t *bases, h264_state *next)
-{
-    unsigned slots = pic->max_refs + 1;
-    memset(p->dpb, 0, sizeof p->dpb);
-    for (unsigned i = 0; i < slots; ++i) {
-        bases[i] = bindings->target.va;
-    }
-    unsigned indices[NV_MAX_REFERENCES];
-    unsigned count = 0;
-    for (; count < NV_MAX_REFERENCES && pic->base.refs[count]; ++count) {
-        const nv_surface *ref = pic->base.refs[count];
-        unsigned slot = 0;
-        while (slot < slots &&
-               (!state->valid[slot] || state->sequence[slot] != ref->writer_sequence)) {
-            ++slot;
-        }
-        if (slot == slots || next->valid[slot] || !bindings->refs[count].size) {
-            return -EINVAL;
-        }
-        next->valid[slot] = true;
-        next->field[slot] = state->field[slot];
-        next->sequence[slot] = ref->writer_sequence;
-        bases[slot] = bindings->refs[count].va;
-        indices[count] = slot;
-        unsigned pos = state->dpb_position[slot];
-        next->dpb_position[slot] = pos;
-        if (pos < NV_MAX_REFERENCES) {
-            p->dpb[pos] = pic->setup.dpb[count];
-        }
-    }
-    for (unsigned i = 0; i < count; ++i) {
-        unsigned slot = indices[i];
-        unsigned pos = next->dpb_position[slot];
-        if (pos == NV_MAX_REFERENCES) {
-            pos = free_dpb_position(p);
-            if (pos == NV_MAX_REFERENCES) {
-                return -EINVAL;
-            }
-            next->dpb_position[slot] = pos;
-            p->dpb[pos] = pic->setup.dpb[i];
-        }
-        p->dpb[pos].is_field |= state->field[slot];
-        p->dpb[pos].index = slot;
-        p->dpb[pos].col_idx = slot;
-    }
-    /* A complementary pair shares the target slot even when the first
-     * field is absent from the DPB (e.g. a non-reference B picture). */
-    unsigned slot = 0;
-    if (pic->base.part == NV_SECOND_FIELD) {
-        slot = state->field_slot;
-    } else {
-        while (slot < slots && next->valid[slot]) {
-            ++slot;
-        }
-    }
-    if (slot >= slots || next->valid[slot]) {
-        return -EINVAL;
-    }
-    p->CurrPicIdx = slot;
-    p->CurrColIdx = slot;
-    next->dpb_position[slot] = NV_MAX_REFERENCES;
-    if (pic->first_field.state) {
-        unsigned pos = free_dpb_position(p);
-        if (pos == NV_MAX_REFERENCES || !state->valid[slot]) {
-            return -EINVAL;
-        }
-        p->dpb[pos] = pic->first_field;
-        p->dpb[pos].index = slot;
-        p->dpb[pos].col_idx = slot;
-        next->dpb_position[slot] = pos;
-    }
-    return 0;
+    int rc = h264_open(dec);
+    return rc ? rc : nvdec_open(dec, NVC9B0_SET_APPLICATION_ID_ID_H264);
 }
 
 static int h264_decode(nv_decoder *dec, const nv_picture *picture,
@@ -148,7 +27,7 @@ static int h264_decode(nv_decoder *dec, const nv_picture *picture,
     const nv_bitstream *stream = &picture->stream;
     unsigned width = pic->setup.PicWidthInMbs, height = pic->setup.FrameHeightInMbs;
     unsigned slots = pic->max_refs + 1;
-    if (!slots || slots > SLOTS) {
+    if (!slots || slots > H264_SLOTS) {
         return -EINVAL;
     }
     uint64_t table = align_unit(sizeof pic->setup);
@@ -161,14 +40,14 @@ static int h264_decode(nv_decoder *dec, const nv_picture *picture,
     }
     nvdec_h264_pic_s *p = dec->cpu.ptr;
     *p = pic->setup;
-    uint64_t bases[SLOTS];
+    uint64_t bases[H264_SLOTS];
     h264_state next = {0};
-    rc = bind_slots(dec->private_data, pic, bindings, p, bases, &next);
+    rc = h264_bind_slots(dec->private_data, pic, bindings, p, bases, &next);
     if (rc) {
         return rc;
     }
 
-    h264_workspace w = h264_nvdec_workspace(width, height, slots);
+    h264_workspace w = h264_get_workspace(width, height, slots);
     /* Growing the contiguous motion array discards its old contents.
      * A new sequence can change the required capacity at an IDR. */
     if ((picture->refs[0] || picture->part == NV_SECOND_FIELD) && dec->aux.region.size < w.bytes) {
@@ -217,7 +96,7 @@ static int h264_decode(nv_decoder *dec, const nv_picture *picture,
         { NVC9B0_SET_NVDEC_STATUS_OFFSET, (base + status_offset) / UNIT },
     };
     enum { count = sizeof commands / sizeof *commands };
-    uint32_t words[2 * (count + 2 * SLOTS + 1)];
+    uint32_t words[2 * (count + 2 * H264_SLOTS + 1)];
     nv_cmd_writer writer;
     channel_writer_init(&writer, words, sizeof words / sizeof *words);
     for (unsigned i = 0; i < count && !rc; ++i) {
@@ -241,20 +120,13 @@ static int h264_decode(nv_decoder *dec, const nv_picture *picture,
     if (rc) {
         return rc;
     }
-    h264_state *state = dec->private_data;
-    *state = next;
     /* PAFF submits half the frame at a time. MBAFF submits all rows. */
     unsigned expected = p->field_pic_flag ? width * height / 2 : width * height;
     if (status->mbs_in_error || status->error_status || status->slice_header_error_code ||
         status->mbs_correctly_decoded != expected) {
         return -EIO;
     }
-    state->field_slot = p->CurrColIdx;
-    state->field[p->CurrColIdx] = p->field_pic_flag;
-    if (p->ref_pic_flag) {
-        state->sequence[p->CurrColIdx] = dec->sequence;
-        state->valid[p->CurrColIdx] = true;
-    }
+    h264_commit(dec, p, &next);
     return 0;
 }
 
@@ -262,7 +134,7 @@ const nv_decoder_ops nv_h264_nvdec_ops = {
     .name = "h264_nvdec",
     .codec = NV_DECODE_CODEC_H264,
     .probe = nvdec_probe_nv12,
-    .open = h264_open,
+    .open = h264_nvdec_open,
     .plan = nvdec_plan_nv12,
     .reference_compatible = nv_decode_matching_reference,
     .decode = h264_decode,
