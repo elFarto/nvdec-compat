@@ -135,6 +135,11 @@ and frame/field flags in each of the normal and split-plane EGL export
 modes. This includes 260 progressive frames and 715 frames from
 the interlaced suite.
 
+[GTX 1060 decoding on 470.256.02](h264-nvdec.md#va-api-on-gtx-1060)
+matched the same 975 frames and field flags on each of three EGL
+renderers. The GTX 1060 sampled tiled NV12 directly. Intel HD Graphics
+4600 and GTX 760 sampled linear DMA-BUFs produced by the 1060 copy engine.
+
 [GK104 on R470.256.02](h264-nvdec.md#kepler-on-r470) matched every NV12
 byte on the 12-frame I/P fixture against FFmpeg software, VDPAU and the
 GTX 760 hardware reference. A separate 70-frame run also verified frame

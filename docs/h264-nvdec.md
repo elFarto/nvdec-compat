@@ -137,8 +137,11 @@ count before reporting success.
 
 ### Display verification
 
-Run after generating the compatibility samples. FFmpeg needs libx264,
-VA-API and DRM PRIME support. The script downloads checksum-pinned
+Run after generating the compatibility samples. FFmpeg needs the native
+`h264` decoder with VA-API support, libx264 and DRM PRIME. Check with
+`ffmpeg -h decoder=h264` before running the suite. The Fedora 45
+`ffmpeg-free` build on the test machine listed only `libopenh264` for
+H.264 decoding. The script downloads checksum-pinned
 [FFmpeg conformance streams](https://fate-suite.ffmpeg.org/h264-conformance/)
 and [twofields_packet.mp4](https://fate-suite.ffmpeg.org/h264/twofields_packet.mp4)
 on first use. The cache defaults to `build/h264-samples` and can be overridden
@@ -236,3 +239,34 @@ both the metadata check and native EGL sampling in each export mode.
 Higher bit depths, non-4:2:0 chroma, fragmented slices and slice groups
 are outside this implementation. Long-term reference marking still needs
 a dedicated fixture.
+
+## VA-API on GTX 1060
+
+The three-GPU test machine ran NVIDIA 470.256.02 and FFmpeg 8.1.4.
+`NVD_GPU=0` selected the GTX 1060 (GP106) for decoding throughout.
+The DRM render node selected the presentation device and EGL renderer.
+Check the NVIDIA minor numbers and DRM nodes before reusing these commands.
+
+```sh
+NVD_GPU=0 tests/check-va-h264.sh build /dev/dri/renderD129
+NVD_GPU=0 NVD_SPLIT_PLANES=1 tests/check-va-h264.sh build /dev/dri/renderD129
+NVD_GPU=0 NV_TEST_LINEAR=1 tests/check-va-h264.sh build /dev/dri/renderD128
+NVD_GPU=0 NV_TEST_LINEAR=1 tests/check-va-h264.sh build /dev/dri/renderD130
+```
+
+The 1060 sampled the original tiled NV12 reconstruction. For cross-GPU
+display the C1B5 copy engine detiled to linear system memory while
+reference pictures stayed in VRAM. `NV_TEST_LINEAR=1` tells the EGL
+probe to require modifier zero and sample the planes through GLES.
+The driver chooses the presentation layout from the DRM device.
+
+All 23 fixtures matched FFmpeg software decoding byte for byte in
+display order on each renderer. The cadence probe also matched the
+frame/field flags for every output, including both field orders.
+
+| EGL renderer | NV12 modifier | Progressive | PAFF and field streams | MBAFF |
+| --- | --- | ---: | ---: | ---: |
+| GTX 1060, single DMA-BUF | `0x03000000004fe011` | 260/260 | 499/499 | 216/216 |
+| GTX 1060, split planes | `0x03000000004fe011` | 260/260 | 499/499 | 216/216 |
+| Intel HD Graphics 4600 | Linear | 260/260 | 499/499 | 216/216 |
+| GTX 760 | Linear | 260/260 | 499/499 | 216/216 |
