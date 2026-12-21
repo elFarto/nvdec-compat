@@ -163,8 +163,125 @@ passing regression set. Each count requires exact equality on both planes.
 FFmpeg reports a demux error on SMM0005, but emits all 24 declared
 pictures without `-xerror`. Zero-based frames 9, 11, 13, 15, 17, 19 and 21
 differ from software, all B pictures. Both WMV files also show P-picture
-differences. The three differences from CUVID on bloodyback occur on
-B pictures 1289, 1307 and 1331. The cause remains open.
+differences.
+
+The only BI pictures in `bloodyback.wmv` are display frames 1289, 1307
+and 1331 (zero-based). FFprobe reports them as B. Matching the displayed
+frames to packets by position and size gives headers starting with
+`8f e0`, `0f e0` and `0f e0` respectively. After the two frame counter
+bits, each has PTYPE `00` and BFRACTION `1111111` (index 22, BI).
+These are exactly the three frames where VA and CUVID disagree.
+Both EGL planes match FFmpeg software byte for byte on all three.
+The cause of the CUVID discrepancy remains open.
+
+### Main Profile conformance check
+
+For the observed differences, the RTX 5070 VA/EGL output agrees with
+[SMPTE ST 421:2013](https://pub.smpte.org/doc/st421/20131008-pub/).
+An isolated FFmpeg 8.1.4 software build with the following Main Profile
+rules applied matched **6,679/6,679** displayed frames in the three original
+streams above. Both NV12 planes matched byte for byte, without injecting
+hardware references or disabling filtering. The stock software decoder
+omits these cases. This comparison is specific to the streams tested.
+
+[Section 8.4.5.4, Figure 68](https://pub.smpte.org/doc/st421/20131008-pub/st0421-2013.pdf#page=191)
+requires a Main Profile adjustment to the future P anchor's co-located
+vector before buffering for B prediction. It preserves the fractional
+bits. The experimental build applied the equivalent adjustment on read,
+before temporal scaling in `ff_vc1_pred_b_mv`. FFmpeg's existing limits
+after scaling serve a different purpose.
+
+[Section 8.6.4.1, pp. 186–191](https://pub.smpte.org/doc/st421/20131008-pub/st0421-2013.pdf#page=206)
+specifies exceptions to generic P-picture deblocking. The experiment
+changed the boundary decisions in `vc1_p_h_loop_filter` and
+`vc1_p_v_loop_filter`, retaining the original pixel filter.
+
+1. An intra-coded first macroblock or intra-coded first luma block
+   triggers full top and left edge filtering for blocks of single-vector
+   inter macroblocks throughout the picture. Internal subblock edges
+   retain their usual rules.
+2. At the left edge of lower-right luma block 3, compare motion using
+   blocks 2 and 3 but use coding and subblock information from **1 and 3**.
+   This explains the concentration of errors at that edge. The standard
+   also specifies an AC coefficient test for intra block 1 with inter block 2.
+3. A coded 4×4 transform on either side selects the full edge. For the
+   special edge in item 2, test blocks 1 and 3. An uncoded block in a
+   macroblock signalling 4×4 transforms counts as 8×8 here.
+4. Chroma boundary decisions use range-limited chroma vectors
+   ([Figure 62](https://pub.smpte.org/doc/st421/20131008-pub/st0421-2013.pdf#page=182)).
+   Explicitly applying this limit made no additional difference here.
+
+With motion-vector adjustment and items 2 and 3, all of SMM0005 and
+guitar matched. In bloodyback, comparing P pictures with identical
+incoming references isolated exactly 119 mismatches among 846 P pictures.
+These were precisely the 119 with an intra-coded first luma block.
+Adding item 1 removed the remaining differences in an independent
+full decode. Neither the mixed intra/inter special case in item 2 nor
+the chroma limit has dedicated fixture coverage.
+
+### Main Profile error analysis
+
+On the RTX 5070 with R620.85.02 and FFmpeg 8.1.4, all I pictures matched.
+The table counts differences over both visible NV12 planes in display order.
+A level is one step in an 8-bit component. The peak is the largest absolute
+component difference anywhere in that picture type.
+
+| Stream | P peak | B peak | B pictures with peak >16 | Samples differing by >16 |
+| --- | ---: | ---: | ---: | ---: |
+| SMM0005 | 0 | 158 | 6 of 11 | 4,144 |
+| bloodyback | 15 | 206 | 74 of 884 | 40,495 |
+| guitar | 16 | 185 | 49 of 2,442 | 3,565 |
+
+Two independent effects account for the discrepancies. The experiments
+below used a separate software decoder build. Its unmodified WMV3 output
+first matched the installed FFmpeg software decoder byte for byte.
+
+**B-picture motion prediction.** In `libavcodec/vc1_pred.c`, just before
+the four calls to `scale_mv` in `ff_vc1_pred_b_mv`, apply the following
+Figure 68 rule to the co-located vector from the future anchor. Use the
+result for both prediction directions, including predictors retained for
+neighbouring macroblocks. Leave the subsequent vector limits in place.
+
+```c
+// mv is in quarter-pixel units. Use the corresponding axis for each call.
+// mb is the zero-based macroblock coordinate, count is the axis length in MBs.
+int integer = mv >> 2;
+int limited = av_clip(integer, -8 * (mb + 1), 8 * (count - mb));
+int input_to_scale_mv = 4 * limited + (mv & 3);
+```
+
+For example, on the top row a vertical vector of −47 becomes −31.
+At half temporal distance with quarter-pixel precision this changes the
+forward predictor from −23 to −15. The difference can propagate to
+neighbouring blocks. Preserving the fractional bits matters. With this
+change alone all 24 SMM0005 pictures match and the WMV peaks drop to 17.
+
+**P-picture in-loop filtering.** Clear only LOOPFILTER in copies of the
+WMV3 sequence metadata (`4e291a11` → `4e211a11` in bloodyback and
+`4e391a11` → `4e311a11` in guitar). Decode the modified streams through
+both VA/EGL and software. All 3,207 P pictures now match stock software.
+199 and 212 B pictures respectively still differ. Applying the vector
+rule above to the software decoder makes all 6,655 pictures match on
+these modified streams.
+
+A second control kept the original streams and filtering enabled. After
+`ff_vc1_decode_blocks` save each software P reconstruction for comparison,
+then replace its pixels with the corresponding NVDEC reconstruction before
+using it as a reference. Leave the software motion vectors untouched.
+Without the vector change the same counts of B pictures still differ
+(199 and 212, peaks 206 and 185). With the change **every B picture
+matches**. The substituted P pictures do not count as passes.
+
+| Original stream with identical incoming references | Differing P samples before substitution | Peak | Samples differing by 1 |
+| --- | ---: | ---: | ---: |
+| bloodyback | 69,221 | 6 | 57,595 |
+| guitar | 176,184 | 8 | 133,526 |
+
+Every differing P sample touches a 4×4 block boundary. About 80% lie
+along the lower half of the internal vertical luma edge of a 16×16
+macroblock. Reusing the resulting references spreads these differences
+over subsequent pictures.
+The normal regression tests still use unmodified FFmpeg and exact comparisons.
 
 ### Advanced Profile limitations
 
