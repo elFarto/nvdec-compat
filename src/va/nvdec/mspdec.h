@@ -6,6 +6,12 @@
 /* GK104 MSVLD/MSPDEC and GF100 MSPPP methods from R470 submissions.
  * The published NVDEC class headers only cover the common methods. */
 enum {
+    MSVLD_VC1_SETUP = 0x500,
+    MSVLD_VC1_INTER = 0x504,
+    MSVLD_VC1_RING = 0x508,
+    MSVLD_VC1_RING_BYTES = 0x50c,
+    MSVLD_VC1_BUCKET = 0x510,
+    MSVLD_VC1_BUCKET_BYTES = 0x514,
     MSVLD_MPEG2_SETUP = 0x600,
     MSVLD_MPEG2_INTER = 0x604,
     MSVLD_MPEG2_RING = 0x608,
@@ -33,6 +39,8 @@ enum {
 };
 
 enum {
+    MSPPP_SETUP = 0x400,
+    MSPPP_VC1_RANGE_MAP = 0x500,
     MSPPP_OUTPUT_LAYOUT = 0x700,
     MSPPP_INPUT_LAYOUT = 0x704,
     MSPPP_IN_Y_TOP = 0x708,
@@ -45,6 +53,7 @@ enum {
     MSPPP_OUT_UV_BOTTOM = 0x724,
     MSPPP_INDEX = 0x734,
     MSPPP_FLAGS = 0x738,
+    MSPPP_COMM = 0x73c,
 };
 
 typedef struct mspdec_method {
@@ -55,9 +64,19 @@ int mspdec_plan_nv12(const nv_decoder *dec, const nv_picture *pic,
                      const nv_surface_alloc *dst, const nv_surface_alloc *display_dst,
                      nv_decode_plan *out);
 int mspdec_open(nv_decoder *dec);
-int mspdec_submit(nv_decoder *dec,
-                  const mspdec_method *parse, size_t parse_count,
-                  const mspdec_method *reconstruct, size_t reconstruct_count,
-                  const mspdec_method *present, size_t present_count);
+bool mspdec_probe(const rm_profile *profile, bool cross_gpu);
+
+/* Shared MSVLD/MSPDEC job. Offsets are bytes from the input mapping,
+ * except for the absolute GPU address of the persistent temporary data. */
+typedef struct mspdec_job {
+    uint32_t application, codec, parse_control, range_map;
+    uint32_t setup, params, stream, comm, vp, inter, status;
+    uint32_t ring, ring_bytes, bucket, parse_bucket_bytes;
+    uint64_t temp, forward, backward;
+} mspdec_job;
+
+uint32_t mspdec_ring_bytes(uint32_t width_mb, uint32_t height_mb);
+uint32_t mspdec_parse_control(uint32_t codec, uint32_t count);
+int mspdec_submit(nv_decoder *dec, const nv_bindings *bindings, const mspdec_job *job);
 
 #endif

@@ -1,23 +1,7 @@
 #include "kepler_video.h"
 #include <string.h>
 
-/* R470 GK104 VC-1 Advanced Profile. MSVLD takes the compact sequence/entry
- * header and MSPDEC shares the packed picture flags with the newer ABI. */
-struct vc1_bsp {
-    uint16_t width, height;
-    uint8_t profile, postprocflag, pulldown, interlaced;
-    uint8_t tfcntrflag, finterpflag, psf, tile;
-    uint8_t multires, syncmarker, rangered, maxbframes;
-    uint8_t dquant, panscan_flag, refdist_flag, quantizer;
-    uint8_t extended_mv, extended_dmv, overlap, vstransform;
-};
-
-struct vc1_vp {
-    uint32_t bucket_size, reserved, ring_size, stride1, stride2, ofs[6];
-    uint16_t width, height;
-    uint8_t profile, loopfilter, fastuvmc, dquant;
-    uint8_t overlap, quantizer, u36, pad2;
-};
+#include "../../common/msvld_vc1.h"
 
 _Static_assert(sizeof(struct vc1_bsp) <= K_STREAM_PARAMS, "VC-1 MSVLD header");
 _Static_assert(sizeof(struct vc1_vp) <= K_INTER_PARAMS - K_VP_SETUP,
@@ -47,7 +31,6 @@ int vc1_kepler_submit(struct kepler_video *k, struct channel *bsp, unsigned inde
         return -EOVERFLOW;
 
     unsigned width = (p->FrameWidth + 15) & ~15u;
-    unsigned height = (p->FrameHeight + 15) & ~15u;
     uint8_t *mem = k->memory.ptr;
     /* Reset per-picture state only. K_COMM and K_RING persist across frames. */
     memset(mem, 0, K_INTER_PARAMS);
@@ -57,32 +40,19 @@ int vc1_kepler_submit(struct kepler_video *k, struct channel *bsp, unsigned inde
     memset(mem + K_STREAM + bytes, 0, STREAM_PADDING);
     kepler_stream_params(k, bytes, STREAM_PADDING);
 
-    const struct vc1_bsp header = {
-        .width = width, .height = height,
-        .profile = p->profile, .postprocflag = p->postprocflag,
-        .pulldown = p->pulldown, .interlaced = p->interlace,
-        .tfcntrflag = p->tfcntrflag, .finterpflag = p->finterpflag,
-        .psf = p->psf, .tile = 0,
-        .multires = p->multires, .syncmarker = p->syncmarker,
-        .rangered = p->rangered, .maxbframes = p->maxbframes,
-        .dquant = p->dquant, .panscan_flag = p->panscan_flag,
-        .refdist_flag = p->refdist_flag, .quantizer = p->quantizer,
-        .extended_mv = p->extended_mv, .extended_dmv = p->extended_dmv,
-        .overlap = p->overlap, .vstransform = p->vstransform,
-    };
+    const struct vc1_bsp header = msvld_vc1_header(p);
     memcpy(mem + K_SETUP, &header, sizeof header);
 
     const struct vc1_vp vp = {
         .bucket_size = 3 * (width / 16),
-        /* The R470 trace populates this word with the aligned frame height. */
-        .reserved = height,
+        .coloc_size = mspdec_vc1_coloc_units(width / 16, (p->FrameHeight + 15) / 16),
         .ring_size = RING_BYTES >> 8,
         .stride1 = width, .stride2 = width,
         .ofs = {
             p->luma_top_offset, p->luma_bot_offset, p->luma_frame_offset,
             p->chroma_top_offset, p->chroma_bot_offset, p->chroma_frame_offset,
         },
-        .width = width, .height = height,
+        .width = p->FrameWidth, .height = p->FrameHeight,
         .profile = p->profile, .loopfilter = p->loopfilter,
         .fastuvmc = p->fastuvmc, .dquant = p->dquant,
         .overlap = p->overlap, .quantizer = p->quantizer,

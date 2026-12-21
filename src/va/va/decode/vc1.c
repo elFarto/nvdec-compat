@@ -45,9 +45,7 @@ static VAStatus parameters(nv_va_context *ctx, const VAPictureParameterBufferVC1
     }
     const typeof(va->picture_fields.bits) fields = va->picture_fields.bits;
     const typeof(va->range_mapping_fields.bits) map = va->range_mapping_fields.bits;
-    /* UV-only mapping fails NVDEC completion on GB205, including CUVID. */
-    if ((map.chroma_flag && !map.luma_flag) ||
-        (!advanced && (seq.interlace || map.luma_flag)) ||
+    if ((!advanced && (seq.interlace || map.luma_flag || map.chroma_flag)) ||
         (!seq.interlace && fields.frame_coding_mode) ||
         fields.frame_coding_mode > VC1_FIELD_INTERLACE) {
         return VA_STATUS_ERROR_UNIMPLEMENTED;

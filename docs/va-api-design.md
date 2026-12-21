@@ -59,7 +59,8 @@ src/
 ├── nvdec/                   engine-specific setup and submission
 │   ├── nvdec.{c,h}  mspdec.{c,h}  copy_c1b5.{c,h}  layout.{c,h}
 │   ├── mpeg2_nvdec.{c,h}     single-engine NVDEC
-│   ├── mpeg2_mspdec.{c,h}  split MSVLD/MSPDEC
+│   ├── mpeg2_mspdec.{c,h}    split MSVLD/MSPDEC
+│   ├── vc1_nvdec.{c,h}  vc1_mspdec.{c,h}
 │   └── <codec>_<identifier>.{c,h}
 ├── rm/
 │   ├── device.c  profile.c  memory.c
@@ -749,7 +750,9 @@ The protocol differences are:
   `scratch_4dc`, `vp9_extension`, `vp9_firmware_parser`, `intra_top`)
   parameterise one implementation per codec.
 - **MSPDEC family**: GK104 uses MSVLD and MSPDEC on two channels for
-  decode and a third MSPPP channel for linear presentation.
+  decode and a third MSPPP channel for linear presentation. For [VC-1 range
+  mapping](vc1-nvdec.md#va-api-on-gtx-760), MSPPP applies the display
+  transform while weaving the fields directly into presentation storage.
 
 Selection is a list of `(codec, matches, ops)` entries, specific before
 generic. A modern entry's `matches` checks the single-engine path; a Kepler

@@ -72,6 +72,9 @@ MSPPP. See *Output format*.
 The `0x240` semaphore is released by the engine when the picture completes, so it
 is a clean completion signal (nouveau uses the same method as its debug fence).
 
+These observations cover the plain weave path. [VC-1 range mapping](vc1-nvdec.md#va-api-on-gtx-760)
+uses application 2 and method `0x500` to scale samples during the weave.
+
 ### The blocker: `SET_APPLICATION_ID` (0x200) = 3
 
 Without `SET_APPLICATION_ID = 3` the engine **silently does nothing**: it consumes

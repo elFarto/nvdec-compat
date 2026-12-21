@@ -6,6 +6,28 @@
 #include <errno.h>
 
 #include <class/cl2080.h>
+#include <classes/video/clc9b0.h>
+
+enum {
+    /* R470 sets these bits independently of picture size and type.
+     * The meanings of MSVLD bit 19 and MSPDEC bit 24 are unknown. */
+    MSVLD_RESET_COMM = 1u << 16,
+    MSVLD_WATCHDOG = 1u << 17,
+    MSVLD_UNKNOWN_19 = 1u << 19,
+    MSPDEC_IRQ_RECORD = 1u << 4,
+    MSPDEC_WATCHDOG = 1u << 12,
+    MSPDEC_UNKNOWN_24 = 1u << 24,
+    MSPPP_APPLICATION = 3, MSPPP_LINEAR = 1u << 12, MSPPP_CAPS = 1u << 4,
+};
+
+bool mspdec_probe(const rm_profile *profile, bool cross_gpu)
+{
+    (void)cross_gpu;
+    return nv_layout_supports_fourcc(&profile->layout, DRM_FORMAT_NV12) &&
+           profile->decoder == GK104_MSVLD &&
+           profile->reconstruction_class == GK104_MSPDEC &&
+           profile->presentation_class == GF100_MSPPP;
+}
 
 enum { MSPDEC_SUBCHANNEL = 4 };
 
@@ -108,7 +130,7 @@ static int mspdec_execute(nv_decoder *dec, nv_channel *channel, enum mspdec_stag
                                         stage, dec->sequence);
 }
 
-int mspdec_submit(nv_decoder *dec,
+static int mspdec_run(nv_decoder *dec,
                   const mspdec_method *parse, size_t parse_count,
                   const mspdec_method *reconstruct, size_t reconstruct_count,
                   const mspdec_method *present, size_t present_count)
@@ -130,4 +152,116 @@ int mspdec_submit(nv_decoder *dec,
         dec->failed = true;
     }
     return rc;
+}
+
+uint32_t mspdec_ring_bytes(uint32_t width, uint32_t height)
+{
+    /* libnvcuvid 470.256.02, 0x1cb73 and 0x1da3c. The two fields
+     * need equally many rows, but the row overhead uses the coded height.
+     * MSVLD finishes before MSPDEC drains the ring, so size for a full
+     * picture regardless of how small the compressed stream is. */
+    enum { bytes_per_mb = 948, bytes_per_row = 520, min_ring = 64 * 1024 };
+    uint32_t macroblocks = width * ((height + 1) & ~1u);
+    uint32_t ring = bytes_per_mb * macroblocks + bytes_per_row * height;
+    return ring < min_ring ? min_ring : (ring + 255) & ~255u;
+}
+
+uint32_t mspdec_parse_control(uint32_t codec, uint32_t count)
+{
+    /* R470 0x1f3c1..0x1f3e3 skips control bits 16 through 19. */
+    uint32_t slices = ((count & 0xfff) << 4) | ((count >> 12) << 20);
+    return codec | slices | MSVLD_RESET_COMM | MSVLD_WATCHDOG | MSVLD_UNKNOWN_19;
+}
+
+int mspdec_submit(nv_decoder *dec, const nv_bindings *bindings, const mspdec_job *job)
+{
+    const nv_layout *layout = bindings->target.layout;
+    const nv_layout *dst = bindings->presentation.layout;
+    if (!dst || layout->planes[0].pitch != dst->planes[0].pitch ||
+        dst->planes[1].pitch != dst->planes[0].pitch) {
+        return -EINVAL;
+    }
+    uint64_t dest = bindings->target.va, output = bindings->presentation.va;
+    uint64_t addresses = dest | job->forward | job->backward | output | job->temp | dec->gpu.va;
+    if ((addresses >> 40) || (addresses & 255) ||
+        (output + dst->allocation_size - 1) >> 40 ||
+        (dec->gpu.va + dec->gpu.region.size - 1) >> 40) {
+        return -EOVERFLOW;
+    }
+    const nv_plane *luma = &layout->planes[0], *chroma = &layout->planes[1];
+    uint32_t stride = luma->pitch / 16;
+    uint32_t y_field = chroma->offset / 512;
+    uint32_t uv_field = chroma->pitch * chroma->padded_rows / 512;
+    uint32_t height_mb = (layout->height + 15) / 16;
+    uint32_t index = dec->sequence++;
+    const rm_channel_ops *ops = dec->channel->ops;
+#define ADDR(offset) ((dec->gpu.va + (offset)) >> 8)
+    const uint32_t vp_control = job->codec | MSPDEC_IRQ_RECORD |
+        MSPDEC_WATCHDOG | MSPDEC_UNKNOWN_24;
+    bool vc1 = job->application == NVC9B0_SET_APPLICATION_ID_ID_VC1;
+    const mspdec_method parse[] = {
+        { NVC9B0_SET_WATCHDOG_TIMER, ops->decoder_watchdog },
+        { NVC9B0_SET_APPLICATION_ID, job->application },
+        { MSVLD_CONTROL, job->parse_control },
+        { MSVLD_STREAM_PARAMS, ADDR(job->params) },
+        { MSVLD_STREAM, ADDR(job->stream) },
+        { MSVLD_COMM, ADDR(job->comm) },
+        { MSVLD_INDEX, index },
+        { vc1 ? MSVLD_VC1_SETUP : MSVLD_MPEG2_SETUP, ADDR(job->setup) },
+        { vc1 ? MSVLD_VC1_INTER : MSVLD_MPEG2_INTER, ADDR(job->inter) },
+        { vc1 ? MSVLD_VC1_RING : MSVLD_MPEG2_RING, ADDR(job->ring) },
+        { vc1 ? MSVLD_VC1_RING_BYTES : MSVLD_MPEG2_RING_BYTES, job->ring_bytes },
+        { MSVLD_VC1_BUCKET, ADDR(job->bucket) },
+        { MSVLD_VC1_BUCKET_BYTES, job->parse_bucket_bytes },
+    };
+    size_t parse_count = sizeof parse / sizeof *parse - (vc1 ? 0 : 2);
+    const mspdec_method reconstruct[] = {
+        { NVC9B0_SET_WATCHDOG_TIMER, ops->reconstruction_watchdog },
+        { NVC9B0_SET_APPLICATION_ID, job->application },
+        { MSPDEC_CONTROL, vp_control },
+        { MSPDEC_INDEX, index },
+        { MSPDEC_SETUP, ADDR(job->vp) },
+        { MSPDEC_INTER, ADDR(job->inter) },
+        { MSPDEC_RING, ADDR(job->ring) },
+        { MSPDEC_TEMP, job->temp >> 8 },
+        { MSPDEC_BUCKET, ADDR(job->bucket + job->parse_bucket_bytes) },
+        { MSPDEC_COMM, ADDR(job->comm) },
+        { MSPDEC_TARGET, dest >> 8 },
+        { MSPDEC_FORWARD, job->forward >> 8 },
+        { MSPDEC_BACKWARD, job->backward >> 8 },
+        { MSPDEC_STATUS, ADDR(job->status) },
+    };
+
+    /* MSPPP weaves the fields directly into the exported planes. Its
+     * width must cover the padded pitch, even when MSPDEC decodes fewer
+     * macroblocks. See docs/msppp.md. */
+    uint32_t y = output >> 8, uv = (output + dst->planes[1].offset) >> 8;
+    uint32_t in = dest >> 8;
+    uint32_t pitches = (stride << 24) | (stride << 16);
+    /* R470 uses the VC-1 application only for range mapping. Ordinary
+     * field weaving shares application 3 with the MPEG-2 path. */
+    const mspdec_method present[] = {
+        { NVC9B0_SET_APPLICATION_ID, job->range_map ? job->application : MSPPP_APPLICATION },
+        { NVC9B0_SET_WATCHDOG_TIMER, ops->reconstruction_watchdog },
+        { MSPPP_OUTPUT_LAYOUT, pitches | MSPPP_LINEAR | (job->range_map ? job->codec : 0) },
+        { MSPPP_INPUT_LAYOUT, pitches | (height_mb << 8) | stride },
+        { MSPPP_IN_Y_TOP, in },
+        { MSPPP_IN_Y_BOTTOM, in + y_field },
+        { MSPPP_IN_UV_TOP, in + 2 * y_field },
+        { MSPPP_IN_UV_BOTTOM, in + 2 * y_field + uv_field },
+        { MSPPP_OUT_Y_TOP, y },
+        { MSPPP_OUT_Y_BOTTOM, y + y_field },
+        { MSPPP_OUT_UV_TOP, uv },
+        { MSPPP_OUT_UV_BOTTOM, uv + uv_field },
+        { MSPPP_INDEX, index + 1 },
+        { MSPPP_FLAGS, MSPPP_CAPS },
+        { MSPPP_SETUP, ADDR(job->vp) },
+        { MSPPP_VC1_RANGE_MAP, job->range_map },
+        { MSPPP_COMM, ADDR(job->comm) },
+    };
+#undef ADDR
+    size_t present_count = sizeof present / sizeof *present - (job->range_map ? 0 : 3);
+    return mspdec_run(dec, parse, parse_count,
+                      reconstruct, sizeof reconstruct / sizeof *reconstruct,
+                      present, present_count);
 }

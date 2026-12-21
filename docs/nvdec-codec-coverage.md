@@ -76,7 +76,12 @@ The native EGL suite compares rendered RGB against dav1d. On RTX 5070 all 191 di
 
 ## MPEG-4 Part 2
 
-The direct suite uses two moving 640×360 elementary streams and imports the original NV12 VRAM into EGL. GP106 on 580.196.11 and GB205 on 615.78.08 each matched VDPAU in display order with zero differing RGB pixels across all 12 Simple and 16 Advanced Simple frames, including ten B-VOPs. [MPEG-4 Part 2 implementation and verification](mpeg4-nvdec.md) The GK104 R470 split-engine path implements the compact MSVLD/MSPDEC descriptors from the [GTX 760 trace](nvdec-compat.md#gtx-760-trace-on-r470) and compares NV12 readback; a GTX 760 run remains open.
+The direct suite uses two moving 640×360 elementary streams and imports the original NV12 VRAM into EGL. GP106 on 580.196.11 and GB205 on 615.78.08 each matched VDPAU in display order with zero differing RGB pixels across all 12 Simple and 16 Advanced Simple frames, including ten B-VOPs. [MPEG-4 Part 2 implementation and verification](mpeg4-nvdec.md) The GK104 R470 split-engine path implements the compact MSVLD/MSPDEC descriptors from the [GTX 760 trace](nvdec-compat.md#gtx-760-trace-on-r470) and compares NV12 readback.
+
+The [GTX 760 VA-API backend](vc1-nvdec.md#va-api-on-gtx-760) passed all
+1,538 frames per EGL importer on 470.256.02 with the GTX 760, GTX 1060 and
+Intel HD 4600. MSPPP supports the 566 mapped frames above and another 240
+UV-only frames. NVDEC rejects UV-only mapping before submission.
 
 | Feature to cover | Support and fixture notes |
 | --- | --- |
@@ -103,7 +108,12 @@ streams passed all 409 displayed I/P pictures. Both normal and split-plane
 DMA-BUF exports matched software NV12 byte for byte through native EGL.
 The compatibility suite below uses a shorter, single-slice fixture.
 
-GP106 on 580.196.11 and GB205 on 615.78.08 matched VDPAU on all 12 progressive Advanced Profile pictures from FFmpeg FATE through native NV12 EGL sampling. Each run displayed one I, six coded P and five skipped pictures using two shared VRAM surfaces. [VC-1 implementation and verification](vc1-nvdec.md) The GK104 R470 split-engine path implements the compact MSVLD/MSPDEC descriptors from the [GTX 760 trace](nvdec-compat.md#gtx-760-trace-on-r470) and compares NV12 readback; a GTX 760 run remains open.
+GP106 on 580.196.11 and GB205 on 615.78.08 matched VDPAU on all 12 progressive Advanced Profile pictures from FFmpeg FATE through native NV12 EGL sampling. Each run displayed one I, six coded P and five skipped pictures using two shared VRAM surfaces. [VC-1 implementation and verification](vc1-nvdec.md) The GK104 R470 split-engine path implements the compact MSVLD/MSPDEC descriptors from the [GTX 760 trace](nvdec-compat.md#gtx-760-trace-on-r470) and compares NV12 readback.
+
+The [GTX 760 VA-API backend](vc1-nvdec.md#va-api-on-gtx-760) passed all
+1,538 frames per EGL importer on 470.256.02 with the GTX 760, GTX 1060 and
+Intel HD 4600. MSPPP supports the 566 mapped frames above and another 240
+UV-only frames. NVDEC rejects UV-only mapping before submission.
 
 | Feature to cover | Support and fixture notes |
 | --- | --- |

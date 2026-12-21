@@ -3,6 +3,7 @@
 #include "nvdec/mpeg2_mspdec.h"
 #include "nvdec/mpeg2_nvdec.h"
 #include "nvdec/vc1_nvdec.h"
+#include "nvdec/vc1_mspdec.h"
 
 const nv_decoder_ops *nv_decoder_select(enum nv_decode_codec codec,
                                         const rm_profile *profile, bool cross_gpu)
@@ -11,6 +12,7 @@ const nv_decoder_ops *nv_decoder_select(enum nv_decode_codec codec,
         &nv_mpeg2_nvdec_ops,
         &nv_mpeg2_mspdec_ops,
         &nv_vc1_nvdec_ops,
+        &nv_vc1_mspdec_ops,
     };
     for (size_t i = 0; i < sizeof backends / sizeof *backends; ++i) {
         const nv_decoder_ops *ops = backends[i];

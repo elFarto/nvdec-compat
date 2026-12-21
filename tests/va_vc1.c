@@ -7,6 +7,10 @@
 #include "decode/vc1.h"
 #include "driver.h"
 #include "nvdec/vc1_nvdec.h"
+#include "nvdec/vc1_mspdec.h"
+#include "nvdec/mspdec.h"
+#include "rm/video_classes.h"
+#include "../src/common/msvld_vc1.h"
 #include "video/vc1.h"
 
 #define CHECK(cond)                                                        \
@@ -216,10 +220,34 @@ static void check_range_mapping(void)
     CHECK(!nv_vc1_nvdec_ops.plan(NULL, &pic.base, &dst, NULL, &plan));
     CHECK(plan.output == NV_OUTPUT_DIRECT && surface_spec_matches(&plan.display, &dst));
     CHECK(!plan.reconstruction.exportable);
+
+    /* Kepler can scale UV alone during the field weave. */
+    rm_device dev = { .profile.presentation_class = GF100_MSPPP };
+    nv_decoder dec = { .dev = &dev };
+    dst.image_kind = NV_IMAGE_LINEAR;
+    dst.layout.modifier = DRM_FORMAT_MOD_LINEAR;
+    dst.memory_flags = 0;
+    pic.setup.displayPara.VC1MapYFlag = 0;
+    CHECK(!nv_vc1_mspdec_ops.plan(&dec, &pic.base, &dst, NULL, &plan));
+    CHECK(plan.output == NV_OUTPUT_MSPPP && !plan.display.layout.fourcc);
+    CHECK(plan.reconstruction.image_kind == NV_IMAGE_MSPDEC_FIELDS);
+}
+
+static void check_mspdec(void)
+{
+    /* R470 CUVID descriptors for SA00050 and ilaced_twomv. */
+    CHECK(mspdec_vc1_coloc_units(20, 15) == 0xf0);
+    CHECK(mspdec_vc1_coloc_units(120, 68) == 0x17e8);
+    CHECK(mspdec_ring_bytes(20, 15) == 0x4c000);
+    CHECK(mspdec_ring_bytes(120, 68) == 0x769400);
+    nvdec_vc1_pic_s p = { .FrameWidth = 1920, .FrameHeight = 1080, .interlace = 1 };
+    struct vc1_bsp bsp = msvld_vc1_header(&p);
+    CHECK(bsp.width == 1920 && bsp.height == 1080 && bsp.interlaced);
 }
 
 int main(void)
 {
+    check_mspdec();
     check_range_mapping();
     check_interlace();
     check_wmv3(VAProfileVC1Simple, 0);
@@ -247,8 +275,6 @@ int main(void)
           == VA_STATUS_ERROR_UNIMPLEMENTED);
     params.picture_fields.bits.frame_coding_mode = 0;
     params.range_mapping_fields.bits.chroma_flag = 1;
-    CHECK(send_buffer(&ctx, VAPictureParameterBufferType, &params, sizeof params, 1)
-          == VA_STATUS_ERROR_UNIMPLEMENTED);
     params.range_mapping_fields.bits.luma_flag = 1;
     params.range_mapping_fields.bits.luma = 0;
     params.range_mapping_fields.bits.chroma = 7;

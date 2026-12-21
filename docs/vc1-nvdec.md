@@ -44,9 +44,58 @@ Both GPUs matched their own VDPAU reference on all 12 displayed frames with zero
 
 ## Kepler on R470
 
-The [GTX 760 trace](nvdec-compat.md#gtx-760-trace-on-r470) runs the same progressive Advanced Profile fixture through MSVLD and MSPDEC. The [Kepler path](../src/compat/decode/vc1_kepler.c) submits a 24-byte compact BSP header with macroblock-padded dimensions and no tile-format flags, followed by the compact MSPDEC descriptor. MSVLD uses setup methods `0x500` through `0x514` with a `0x4c000`-byte ring and a `0x100`-byte bucket. MSPDEC uses the shared `0x700`/`0x710`/`0x714`/`0x718`/`0x71c`/`0x720`/`0x724` sequence. Both reference slots at `0x730` and `0x734` point to the preceding picture; the first I picture binds both to its own destination.
+The [GTX 760 trace](nvdec-compat.md#gtx-760-trace-on-r470) runs the same progressive Advanced Profile fixture through MSVLD and MSPDEC. The [Kepler path](../src/compat/decode/vc1_kepler.c) submits a 24-byte compact BSP header with coded dimensions and no tile-format flags, followed by the compact MSPDEC descriptor. MSVLD uses setup methods `0x500` through `0x514` with a `0x4c000`-byte ring and a `0x100`-byte bucket. MSPDEC uses the shared `0x700`/`0x710`/`0x714`/`0x718`/`0x71c`/`0x720`/`0x724` sequence. Both reference slots at `0x730` and `0x734` point to the preceding picture; the first I picture binds both to its own destination.
 
-The compact descriptor carries bucket size `3 * width_mb`, ring size, strides, plane offsets, dimensions and the profile/entry-point flags. The trace populates the otherwise reserved word at `+0x04` with the aligned frame height. The path reuses the shared two-surface NV12 field-tile comparison and is awaiting hardware verification on the GTX 760.
+## VA-API on GTX 760
+
+The [Kepler VC-1 backend](../src/va/nvdec/vc1_mspdec.c) shares the
+[firmware structs](../src/common/msvld_vc1.h) with the compatibility
+decoder and the [three-engine submission](../src/va/nvdec/mspdec.c)
+with MPEG-2. Both VC-1 descriptors need coded pixel dimensions. Rounding
+1080 to 1088 in MSPDEC caused prediction differences on the second
+displayed frame of `ilaced_twomv.vc1`. Plane strides and field offsets
+come from the padded reconstruction allocation.
+
+For R470, let W and H be the coded dimensions in macroblocks, rounded up.
+N is W times H rounded to an even number of rows. MSVLD uses a 256-byte
+bucket, followed by three 256-byte units per column for MSPDEC. The ring
+holds `max(65536, 948*N + 520*H)` bytes rounded up to 256. The word at
+MSPDEC descriptor offset `+0x04` is the co-located size in 256-byte units.
+It equals `ceil(192*N / 256)`, giving 0xf0 for 320×240 and 0x17e8 for
+1920×1080 in CUVID captures. Method `0x71c` binds this persistent allocation.
+The two reference slots hold past and future reconstructions for B pictures.
+
+MSPPP applies range mapping as it weaves fields into the linear DMA-BUF.
+The clean reconstruction stays available for prediction. No additional
+display allocation is needed. For mapped pictures CUVID selects application
+2, binds the MSPDEC descriptor at `0x400` and communication area at `0x73c`,
+and sets `0x500` as follows.
+
+| Bits | Meaning |
+| --- | --- |
+| 1 | Enable UV mapping |
+| 2 | Enable Y mapping |
+| 6–4 | UV strength |
+| 10–8 | Y strength |
+
+For example Y=3 and UV=6 give `0x366`. The linear output mode uses
+`0x1002` in the low half of `0x700`. Ordinary field weaving uses
+application 3 and `0x1000`.
+
+On the R470.256.02 test machine, run the following with FFmpeg 8.1.4
+and its matching development headers. GPU 1 is the GTX 760. The importer
+is selected by render node.
+
+```sh
+NVD_GPU=1 NV_TEST_LINEAR=1 NV_TEST_VC1_UV_ONLY=1 \
+    bash tests/check-va-vc1.sh build /dev/dri/renderD130
+```
+
+The extra switch includes eight UV-only strengths on SA00050. Each
+importer matched 1,538 NV12 frames in display order, including 806 mapped
+frames, and 108 display fields. The importers were the GTX 760, Intel
+HD 4600 and GTX 1060. The mapped references use the software reconstruction
+and the ST 421 transform described below.
 
 ## VA-API on RTX 5070
 
@@ -229,7 +278,7 @@ display outputs in one submission. The presentation allocation keeps
 its normal block-linear modifier, including with split-plane export.
 Unmapped pictures retain the original direct path. For a C1B5 linear destination the planner
 allocates a separate block-linear display image and copies that image to
-presentation. This path has command-level tests only for mapped VC-1.
+presentation. GTX 1060 on R470 passed the mapped suite with both Intel HD 4600 and GTX 760 importers.
 
 #### Chroma-only status investigation
 
@@ -258,9 +307,9 @@ the output stride and field settings also failed. This isolates the
 problem to the chroma-only configuration on this stack. The status does
 not distinguish a firmware defect from a hardware limitation.
 
-The VA adapter returns `VA_STATUS_ERROR_UNIMPLEMENTED` for UV-only
-mapping before allocating or submitting a picture. The backend also
-rejects this configuration. An earlier experiment exchanged the luma
+The NVDEC backend rejects UV-only mapping during planning. `vaEndPicture`
+returns `VA_STATUS_ERROR_UNIMPLEMENTED` before submission. Kepler handles
+this mode in MSPPP. An earlier experiment exchanged the luma
 destinations to work around the error, which made prediction dependent
 on the presentation layout. The driver keeps reconstruction planes together.
 

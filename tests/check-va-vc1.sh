@@ -93,6 +93,9 @@ range_test() {
 }
 
 for value in {0..7}; do
+    if [[ ${NV_TEST_VC1_UV_ONLY:-0} == 1 ]]; then
+        range_test SA00050 320x240 30 - "$value"
+    fi
     range_test SA00050 320x240 30 "$value" -
     range_test SA00050 320x240 30 3 "$value"
 done
