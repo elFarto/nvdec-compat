@@ -53,13 +53,91 @@ The compact descriptor carries bucket size `3 * width_mb`, ring size, strides, p
 The [VA frontend](../src/va/va/decode/vc1.c) accepts progressive Advanced
 Profile I, P, B, BI and skipped pictures. It maps VA profile 3 to firmware profile 2,
 keeps the escaped picture payload, and supplies one start code per slice.
-The first uses `00 00 01 0d` and subsequent slices use `00 00 01 0b`.
+The frame starts with `00 00 01 0d` and subsequent slices use `00 00 01 0b`.
 Offsets include these markers. The VA bitplane buffer contains decoded
 flags already present in compressed form in the payload. NVDEC parses them.
 The [backend](../src/va/nvdec/vc1_nvdec.c) uses the compatibility decoder's
 control word and combined NV12 slot bases, with pitches and field offsets
 from the planned allocation. The same VRAM surfaces back prediction,
 reconstruction and native EGL export.
+
+### Interlaced Advanced Profile
+
+On the RTX 5070 with driver 620.85.02, tracing FFmpeg with CUDA hardware
+acceleration through `rmtrace-cuvid.so` gave these counts. Downloading
+the CUVID output in NV12 matched FFmpeg software decoding on both originals.
+
+| Stream | Frame submissions | Field submissions | Displayed frames |
+| --- | ---: | ---: | ---: |
+| [SA10143.vc1](https://fate-suite.ffmpeg.org/vc1/SA10143.vc1), 720×480 | 0 | 60 | 30 |
+| [ilaced_twomv.vc1](https://fate-suite.ffmpeg.org/vc1/ilaced_twomv.vc1), 1920×1080 | 7 | 12 | 13 |
+
+CUVID sets the descriptor's sequence `interlace` flag and keeps the full
+coded height, stride, history size and control word `0x52052` for each
+submission. The parser reads FCM and field order from the compressed
+header. CUVID uses layout bytes 1/1/1 for output and both references
+even on the progressive traces. The direct driver retains its existing
+0/0/0 layout and combined NV12 bases. EGL sees alternating field lines
+in both planes with the same modifier as progressive video.
+
+FFmpeg uses VA frame coding modes 0, 1 and 2 for progressive, frame
+interlace and field interlace. A frame-coded picture needs one submission.
+For a field pair, reconstruct `00 00 01 0d` for the first submission and
+`00 00 01 0c` for the second. Both use the same target. Select the active
+field from FPTYPE ([ST 421:2013](https://pub.smpte.org/doc/st421/20131008-pub/st0421-2013.pdf),
+§9.1.1.42, Table 105). FFmpeg repeats the current type in both positions.
+For example, the opening I/P pair in SA10143 arrives as I/I followed by
+P/P with no external anchor. CUVID binds all three slots to the target
+for both submissions. Later P/P and B/B pairs use the prior anchor and,
+for B, the future anchor. Each field returned the full frame macroblock
+count in NVDEC status on these samples.
+
+The submit path tracks the first field on the surface. The second must
+continue the same decoder sequence, dimensions and reconstruction storage.
+A partial pair cannot serve as a separate reference. The test also
+flips TFF in each SA10143 frame header to exercise bottom-first decoding.
+This synthetic variant covers field order with the same coded payload.
+
+#### Interlaced BI and repeat fields
+
+The [fixture generator](../tests/gen-vc1-interlace.py) produces two additional
+temporary streams from the same FATE inputs. Both use alternating two- and
+three-field display durations. A repeat uses the first field again and
+changes the starting parity of the next picture in display order (ST 421:2013
+§I.2.3). The generator maps those flags back to decode order before writing
+the stream.
+
+| Generated stream | BI coverage | Woven frames | Repeated fields | Display fields |
+| --- | --- | ---: | ---: | ---: |
+| field-bi.vc1 | Four B/BI, four BI/B and three BI/BI pairs | 30 | 15 | 75 |
+| frame-bi.vc1 | Two frame-coded BI pictures in a mixed sequence | 13 | 7 | 33 |
+
+For SA10143 the intra field body comes from the opening I/P pair.
+Tables 85–87 allow the same syntax for I and BI fields. Each replacement
+keeps the B pair's BFRACTION and changes FPTYPE. For ilaced_twomv, Table
+82 permits reusing the opening frame's I body with BI PTYPE. Neither
+replacement changes the anchor sequence.
+
+The [cadence check](../tests/va_vc1_cadence.c) observes frames passed to
+FFmpeg's output encoder after filtering. It records interlace, field order
+and `repeat_pict` as TB, TBT, BT or BTB. The script compares the software
+sequence with the generator's expected order, then compares VA-API after
+DRM PRIME mapping with software. Both export modes matched every field
+on the RTX 5070 with FFmpeg 8.1.4. EGL independently checks every woven
+NV12 frame. A repeat requires no extra decode or surface. These tests
+check presentation metadata, not physical scanout timing. The raw stream
+timestamps alone were uniform despite the alternating repeat flags.
+
+#### Deinterlacing
+
+The decoded surface preserves both temporal samples for prediction and
+export. Present a field pair after the second submission. The DMA-BUF
+describes memory layout. The player must retain interlace, field order
+and repeat information from its decoded frame metadata. A renderer can
+then deinterlace at playback time. A future VA video processing entry
+point could take the woven surface and temporal neighbours as inputs and
+write progressive output to a separate target, leaving reference pixels
+intact. The EGL checks compare the woven samples before any such filter.
 
 ### WMV3 framing
 
@@ -135,12 +213,16 @@ NVD_SPLIT_PLANES=1 bash tests/check-va-vc1.sh build /dev/dri/renderD128
 
 The [test](../tests/check-va-vc1.sh) downloads and checksums missing FFmpeg
 files in the build directory. Pass a third argument to use an existing
-sample directory. FFmpeg decodes once in software and once through VA-API.
+sample directory. For the additional cadence check install matching
+libavutil development headers or set `FFMPEG_INCLUDE` to a configured
+FFmpeg source directory containing `libavutil/frame.h`. Without headers
+the script reports a metadata skip and still checks every pixel.
+FFmpeg decodes once in software and once through VA-API.
 The test imports both DMA-BUF layers into EGL and reads back the visible
 pixels in display order. Only the test performs readback. On the RTX 5070
-both modes matched all 616 NV12 frames exactly using modifier
-`0x0300000000606011`. This includes 207 Advanced Profile pictures
-(135 original and 72 generated) and the following 409 WMV3 pictures.
+both modes matched all 732 NV12 frames exactly using modifier
+`0x0300000000606011`. This includes 323 Advanced Profile pictures
+(207 progressive and 116 interlaced) and the following 409 WMV3 pictures.
 
 | Source | Profile | Size | Displayed frames |
 | --- | --- | --- | ---: |
@@ -291,8 +373,7 @@ software, which reconstructed the original I image as expected. The
 direct VA path matched software on those pictures too. The cause of
 the CUDA/CUVID difference remains undetermined.
 
-Interlaced sequences, range mapping and
-fragmented slices are outside this implementation. VA reports picture
+Range mapping and fragmented slices are outside this implementation. VA reports picture
 post-processing but lacks a separate sequence POSTPROCFLAG. Inferring the
 flag from nonzero picture post-processing is unverified for streams that
 signal the flag and use a zero picture value.

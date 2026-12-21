@@ -144,8 +144,56 @@ static void check_wmv3(VAProfile profile, unsigned sequence)
     free(ctx.picture);
 }
 
+static void check_interlace(void)
+{
+    nv_surface target = { .width = 720, .height = 480, .fourcc = DRM_FORMAT_NV12 };
+    nv_va_context ctx = { .config.desc.profile = VAProfileVC1Advanced,
+                          .codec = &nv_va_vc1_ops, .width = 720, .height = 480 };
+    const struct {
+        unsigned mode, type;
+        enum nv_picture_part part;
+        syntax_vc1_ptype_e expected;
+    } cases[] = {
+        { 0, PTYPE_I, NV_FRAME, PTYPE_I },
+        { 1, PTYPE_I, NV_FRAME, PTYPE_I },
+        { 2, FPTYPE_I_P, NV_FIRST_FIELD, PTYPE_I },
+        { 2, FPTYPE_I_P, NV_SECOND_FIELD, PTYPE_P },
+        { 2, FPTYPE_P_P, NV_SECOND_FIELD, PTYPE_P }, /* FFmpeg's opening I/P */
+        { 2, FPTYPE_BI_B, NV_FIRST_FIELD, PTYPE_BI },
+        { 2, FPTYPE_B_BI, NV_SECOND_FIELD, PTYPE_BI },
+    };
+    for (unsigned i = 0; i < sizeof cases / sizeof *cases; ++i) {
+        ctx.picture = calloc(1, ctx.codec->picture_size);
+        CHECK(ctx.picture);
+        ctx.picture->target = &target;
+        VAPictureParameterBufferVC1 params = {
+            .coded_width = 720, .coded_height = 480,
+            .sequence_fields.bits = { .profile = 3, .interlace = 1 },
+            .picture_fields.bits = { .frame_coding_mode = cases[i].mode,
+                                     .picture_type = cases[i].type,
+                                     .is_first_field = cases[i].part != NV_SECOND_FIELD },
+            .forward_reference_picture = VA_INVALID_SURFACE,
+        };
+        CHECK(!send_buffer(&ctx, VAPictureParameterBufferType, &params, sizeof params, 1));
+        nv_picture_vc1 *pic = (nv_picture_vc1 *)ctx.picture;
+        CHECK(pic->setup.interlace && pic->type == cases[i].expected);
+        CHECK(ctx.picture->part == cases[i].part);
+        uint8_t data[] = { 0xff, 0x80 };
+        VASliceParameterBufferVC1 slice = { .slice_data_size = sizeof data };
+        CHECK(!send_buffer(&ctx, VASliceParameterBufferType, &slice, sizeof slice, 1));
+        CHECK(!send_buffer(&ctx, VASliceDataBufferType, data, sizeof data, 1));
+        CHECK(!ctx.codec->finish(&ctx));
+        CHECK(ctx.picture->stream.data[3] == (cases[i].part == NV_SECOND_FIELD ? 0x0c : 0x0d));
+        ctx.codec->release(&ctx, false);
+        free(ctx.picture->stream.data);
+        free(ctx.picture->stream.offsets);
+        free(ctx.picture);
+    }
+}
+
 int main(void)
 {
+    check_interlace();
     check_wmv3(VAProfileVC1Simple, 0);
     check_wmv3(VAProfileVC1Main, 0);
     check_wmv3(VAProfileVC1Main, 1);
@@ -166,10 +214,10 @@ int main(void)
     CHECK(send_buffer(&ctx, VAPictureParameterBufferType, &params, sizeof params, 1)
           == VA_STATUS_ERROR_UNIMPLEMENTED);
     params.picture_fields.bits.picture_type = PTYPE_I;
-    params.sequence_fields.bits.interlace = 1;
+    params.picture_fields.bits.frame_coding_mode = 2;
     CHECK(send_buffer(&ctx, VAPictureParameterBufferType, &params, sizeof params, 1)
           == VA_STATUS_ERROR_UNIMPLEMENTED);
-    params.sequence_fields.bits.interlace = 0;
+    params.picture_fields.bits.frame_coding_mode = 0;
     CHECK(!send_buffer(&ctx, VAPictureParameterBufferType, &params, sizeof params, 1));
     CHECK(ctx.codec->finish(&ctx) == VA_STATUS_ERROR_INVALID_PARAMETER);
     VASliceParameterBufferVC1 slices[] = {

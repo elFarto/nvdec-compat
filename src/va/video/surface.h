@@ -67,6 +67,8 @@ typedef struct nv_surface {
     uint32_t writer_id;
     uint32_t coded_width, coded_height; /* last reconstruction */
     bool decode_failed;
+    bool first_field;
+    uint32_t writer_sequence;
     atomic_uint refs;
     pthread_mutex_t lock;
 } nv_surface;

@@ -132,6 +132,7 @@ static int vc1_nvdec_decode(nv_decoder *dec, const nv_picture *picture,
     if (rc) {
         return rc;
     }
+    /* NVDEC reports the full frame macroblock count on each field. */
     if (status->mbs_in_error || status->error_status || status->slice_header_error_code ||
         (pic->type != PTYPE_SKIPPED && status->mbs_correctly_decoded != width * height)) {
         return -EIO;

@@ -86,6 +86,10 @@ int nv_surface_plan_decode(const nv_presentation_policy *policy, const nv_decode
         plan->decode_action = NV_STORAGE_ALLOCATE;
     }
 
+    if (pic->part == NV_SECOND_FIELD && (!target->decode || plan->decode_action != NV_STORAGE_KEEP)) {
+        return -EINVAL;
+    }
+
     for (unsigned i = 0; i < NV_MAX_REFERENCES; ++i) {
         const nv_surface *ref = pic->refs[i];
         if (ref && (!ref->decode ||

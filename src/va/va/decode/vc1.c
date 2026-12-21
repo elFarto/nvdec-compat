@@ -8,6 +8,9 @@
 #include "driver.h"
 #include "video/vc1.h"
 
+/* FFmpeg's VA adapter supplies FCM as an ordinal, not the wire VLC. */
+enum { VC1_PROGRESSIVE, VC1_FRAME_INTERLACE, VC1_FIELD_INTERLACE };
+
 typedef struct vc1_picture {
     nv_picture_vc1 hw;
     VASliceParameterBufferVC1 *slices;
@@ -40,15 +43,32 @@ static VAStatus parameters(nv_va_context *ctx, const VAPictureParameterBufferVC1
     if (width > pic->base.target->width || height > pic->base.target->height) {
         return VA_STATUS_ERROR_INVALID_SURFACE;
     }
-    pic->type = va->picture_fields.bits.picture_type;
-    if (seq.interlace || va->picture_fields.bits.frame_coding_mode ||
-        va->range_mapping_fields.bits.luma_flag || va->range_mapping_fields.bits.chroma_flag ||
-        pic->type > PTYPE_SKIPPED) {
+    const typeof(va->picture_fields.bits) fields = va->picture_fields.bits;
+    if ((!advanced && seq.interlace) || (!seq.interlace && fields.frame_coding_mode) ||
+        fields.frame_coding_mode > VC1_FIELD_INTERLACE ||
+        va->range_mapping_fields.bits.luma_flag || va->range_mapping_fields.bits.chroma_flag) {
+        return VA_STATUS_ERROR_UNIMPLEMENTED;
+    }
+    pic->type = fields.picture_type;
+    if (fields.frame_coding_mode == VC1_FIELD_INTERLACE) {
+        /* ST 421 Table 105. FFmpeg repeats the current type in both
+         * halves of FPTYPE, so select only the field being submitted. */
+        pic->base.part = fields.is_first_field ? NV_FIRST_FIELD : NV_SECOND_FIELD;
+        unsigned flag = fields.is_first_field ? 2 : 1;
+        if (fields.picture_type < FPTYPE_B_B) {
+            pic->type = fields.picture_type & flag ? PTYPE_P : PTYPE_I;
+        } else {
+            pic->type = fields.picture_type & flag ? PTYPE_BI : PTYPE_B;
+        }
+    } else if (pic->type > PTYPE_SKIPPED) {
         return VA_STATUS_ERROR_UNIMPLEMENTED;
     }
     pic->base.coded = (nv_dimensions){ width, height };
-    /* BI is intra-coded even when the client supplies both anchor IDs. */
-    if (pic->type != PTYPE_I && pic->type != PTYPE_BI) {
+    /* The opening I/P pair has no past frame. Slot 1 defaults to
+     * the target, which already contains the first field. */
+    bool local = pic->base.part == NV_SECOND_FIELD && pic->type == PTYPE_P &&
+                 va->forward_reference_picture == VA_INVALID_SURFACE;
+    if (pic->type != PTYPE_I && pic->type != PTYPE_BI && !local) {
         pic->base.refs[VC1_FORWARD] = nv_va_nv12_reference(ctx, va->forward_reference_picture);
         if (!pic->base.refs[VC1_FORWARD]) {
             return VA_STATUS_ERROR_INVALID_SURFACE;
@@ -69,6 +89,7 @@ static VAStatus parameters(nv_va_context *ctx, const VAPictureParameterBufferVC1
         .profile = advanced ? 2 : 1, /* NVDEC groups Simple and Main together. */
         .maxbframes = advanced ? 7 : seq.max_b_frames,
         .postprocflag = va->post_processing != 0,
+        .interlace = seq.interlace,
         .pulldown = seq.pulldown,
         .tfcntrflag = seq.tfcntrflag,
         .finterpflag = seq.finterpflag,
@@ -124,7 +145,8 @@ static VAStatus slice_data(nv_va_context *ctx, const uint8_t *data, size_t size)
         }
         /* FFmpeg can omit the Advanced Profile frame and slice markers.
          * Retain the escaped payload, including the picture header. */
-        uint8_t marker[] = { 0, 0, 1, stream->count ? 0x0b : 0x0d };
+        uint8_t start = pic->hw.base.part == NV_SECOND_FIELD ? 0x0c : 0x0d;
+        uint8_t marker[] = { 0, 0, 1, stream->count ? 0x0b : start };
         if (len >= sizeof marker && !memcmp(data + offset, marker, 3)) {
             if (data[offset + 3] != marker[3] || len == sizeof marker) {
                 return VA_STATUS_ERROR_INVALID_PARAMETER;
@@ -184,8 +206,9 @@ static VAStatus finish(nv_va_context *ctx)
     static const uint8_t padding[16] = {0};
     vc1_picture *pic = (vc1_picture *)ctx->picture;
     nv_bitstream *stream = &ctx->picture->stream;
+    unsigned rows = ctx->picture->part == NV_FRAME ? 16 : 32;
     if (!ctx->picture->coded.width || pic->count ||
-        stream->count > (ctx->picture->coded.height + 15) / 16) {
+        stream->count > (ctx->picture->coded.height + rows - 1) / rows) {
         return VA_STATUS_ERROR_INVALID_PARAMETER;
     }
     size_t trailer = ctx->config.desc.profile == VAProfileVC1Advanced ? sizeof padding : 0;

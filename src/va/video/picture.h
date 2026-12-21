@@ -21,7 +21,11 @@ typedef struct nv_dimensions {
 
 enum { NV_MAX_REFERENCES = 16 };
 
+/* Submission order, independent of which field is displayed first. */
+enum nv_picture_part { NV_FRAME, NV_FIRST_FIELD, NV_SECOND_FIELD };
+
 typedef struct nv_picture {
+    enum nv_picture_part part;
     nv_dimensions coded;
     nv_surface *target;
     nv_surface *refs[NV_MAX_REFERENCES];
