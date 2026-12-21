@@ -10,6 +10,13 @@
 #include <classes/video/clc9b0.h>
 
 enum {
+    MSVLD_MPEG2_SETUP = 0x600,
+    MSVLD_MPEG2_INTER = 0x604,
+    MSVLD_MPEG2_RING = 0x608,
+    MSVLD_MPEG2_RING_BYTES = 0x60c,
+};
+
+enum {
     MB_SIZE = 16,
     ADDRESS_UNIT = 256,
     MSVLD_MAX_SLICES = (1u << 13) - 1,
@@ -151,20 +158,31 @@ static int mpeg2_mspdec_decode(nv_decoder *dec, const nv_picture *picture,
     memcpy(vp.nonintra_matrix, p->quant_mat_8x8nonintra, sizeof vp.nonintra_matrix);
     shared->vp = vp;
 
-    const mspdec_job job = {
+    const mspdec_config config = {
+        .presentation_app = MSPPP_APPLICATION,
         .application = NVC9B0_SET_APPLICATION_ID_ID_MPEG12,
         .codec = MPEG2_CODEC, .parse_control = w.parse_control,
-        .setup = w.setup, .params = w.setup + offsetof(struct mpeg2_input, params),
-        .stream = w.stream, .ring = w.ring, .ring_bytes = w.ring_bytes,
+        .params = w.setup + offsetof(struct mpeg2_input, params),
+        .stream = w.stream, .ring = w.ring,
         .comm = offsetof(struct mpeg2_shared, comm),
         .vp = offsetof(struct mpeg2_shared, vp),
         .inter = offsetof(struct mpeg2_shared, inter),
         .status = offsetof(struct mpeg2_shared, status),
         .bucket = offsetof(struct mpeg2_shared, bucket),
         .temp = dec->gpu.va + offsetof(struct mpeg2_shared, temp),
-        .forward = forward, .backward = backward,
     };
-    return mspdec_submit(dec, bindings, &job);
+    mspdec_job job;
+    rc = mspdec_begin(dec, bindings, &config, &job);
+    if (rc) {
+        return rc;
+    }
+    uint64_t base = dec->gpu.va;
+    mspdec_address(&job.parse, MSVLD_MPEG2_SETUP, base + w.setup);
+    mspdec_address(&job.parse, MSVLD_MPEG2_INTER, base + config.inter);
+    mspdec_address(&job.parse, MSVLD_MPEG2_RING, base + w.ring);
+    mspdec_write(&job.parse, MSVLD_MPEG2_RING_BYTES, w.ring_bytes);
+    mspdec_bind_pictures(&job.reconstruct, dest, forward, backward);
+    return mspdec_submit(dec, &job);
 }
 
 const nv_decoder_ops nv_mpeg2_mspdec_ops = {

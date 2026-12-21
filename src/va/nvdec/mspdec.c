@@ -4,7 +4,6 @@
 
 #include <drm_fourcc.h>
 #include <errno.h>
-#include <string.h>
 
 #include <class/cl2080.h>
 #include <classes/video/clc9b0.h>
@@ -18,7 +17,7 @@ enum {
     MSPDEC_IRQ_RECORD = 1u << 4,
     MSPDEC_WATCHDOG = 1u << 12,
     MSPDEC_UNKNOWN_24 = 1u << 24,
-    MSPPP_APPLICATION = 3, MSPPP_LINEAR = 1u << 12, MSPPP_CAPS = 1u << 4,
+    MSPPP_LINEAR = 1u << 12, MSPPP_CAPS = 1u << 4,
 };
 
 bool mspdec_probe(const rm_profile *profile, bool cross_gpu)
@@ -100,50 +99,73 @@ int mspdec_open(nv_decoder *dec)
     return rc;
 }
 
-static int mspdec_execute(nv_decoder *dec, nv_channel *channel, enum mspdec_stage stage,
-                          const mspdec_method *commands, size_t count)
+static int begin_batch(nv_decoder *dec, nv_channel *channel, enum mspdec_stage stage,
+                       mspdec_batch *batch)
 {
-    /* The longest job binds all 17 H.264 pictures after a FIFO wait. */
-    uint32_t words[64];
-    nv_cmd_writer writer;
-    channel_writer_init(&writer, words, sizeof words / sizeof *words);
-    /* The host FIFO waits for the previous engine before dispatching
-     * video commands. Only the final release needs a CPU wait. */
-    if (stage != MSPDEC_PARSED) {
-        uint64_t address;
-        int rc = rm_semaphore_address(dec->done, stage - 1, &address);
-        if (!rc) {
-            rc = channel_encode_semaphore(channel, &writer, 0, channel->ops->host_semaphore,
-                                          NV_SEM_ACQUIRE, address, dec->sequence);
-        }
-        if (rc) {
-            return rc;
-        }
+    batch->error = 0;
+    channel_writer_init(&batch->writer, batch->words, sizeof batch->words / sizeof *batch->words);
+    if (stage == MSPDEC_PARSED) {
+        return 0;
     }
-    for (size_t i = 0; i < count; ++i) {
-        int rc = channel_write_packet(&writer, MSPDEC_SUBCHANNEL, commands[i].offset,
-                                      &commands[i].value, 1);
-        if (rc) {
-            return rc;
-        }
+    /* Wait for the preceding engine at the sequence this job will release. */
+    uint64_t address;
+    int rc = rm_semaphore_address(dec->done, stage - 1, &address);
+    if (rc) {
+        return rc;
     }
-    return channel_submit_with_release(channel, words, writer.count, MSPDEC_SUBCHANNEL,
-                                        NV_SEM_METHOD_VIDEO_EXECUTE, dec->done,
-                                        stage, dec->sequence);
+    return channel_encode_semaphore(channel, &batch->writer, 0, channel->ops->host_semaphore,
+                                    NV_SEM_ACQUIRE, address, dec->sequence + 1);
 }
 
-static int mspdec_run(nv_decoder *dec,
-                  const mspdec_method *parse, size_t parse_count,
-                  const mspdec_method *reconstruct, size_t reconstruct_count,
-                  const mspdec_method *present, size_t present_count)
+void mspdec_write(mspdec_batch *batch, uint32_t method, uint32_t value)
 {
-    int rc = mspdec_execute(dec, dec->channel, MSPDEC_PARSED, parse, parse_count);
+    if (!batch->error) {
+        batch->error = channel_write_packet(&batch->writer, MSPDEC_SUBCHANNEL, method, &value, 1);
+    }
+}
+
+void mspdec_address(mspdec_batch *batch, uint32_t method, uint64_t va)
+{
+    if (!batch->error && ((va >> 40) || (va & 255))) {
+        batch->error = -EOVERFLOW;
+    }
+    mspdec_write(batch, method, va >> 8);
+}
+
+void mspdec_bind_pictures(mspdec_batch *batch, uint64_t target, uint64_t forward,
+                           uint64_t backward)
+{
+    mspdec_address(batch, MSPDEC_TARGET, target);
+    mspdec_address(batch, MSPDEC_FORWARD, forward);
+    mspdec_address(batch, MSPDEC_BACKWARD, backward);
+}
+
+static int mspdec_execute(nv_decoder *dec, nv_channel *channel, enum mspdec_stage stage,
+                          const mspdec_batch *batch)
+{
+    return channel_submit_with_release(channel, batch->words, batch->writer.count,
+                                        MSPDEC_SUBCHANNEL, NV_SEM_METHOD_VIDEO_EXECUTE,
+                                        dec->done, stage, dec->sequence);
+}
+
+int mspdec_submit(nv_decoder *dec, const mspdec_job *job)
+{
+    if (job->parse.error) {
+        return job->parse.error;
+    }
+    if (job->reconstruct.error) {
+        return job->reconstruct.error;
+    }
+    if (job->present.error) {
+        return job->present.error;
+    }
+    ++dec->sequence;
+    int rc = mspdec_execute(dec, dec->channel, MSPDEC_PARSED, &job->parse);
     if (!rc) {
-        rc = mspdec_execute(dec, dec->reconstruct, MSPDEC_RECONSTRUCTED,
-                            reconstruct, reconstruct_count);
+        rc = mspdec_execute(dec, dec->reconstruct, MSPDEC_RECONSTRUCTED, &job->reconstruct);
     }
     if (!rc) {
-        rc = mspdec_execute(dec, dec->present, MSPDEC_PRESENTED, present, present_count);
+        rc = mspdec_execute(dec, dec->present, MSPDEC_PRESENTED, &job->present);
     }
     if (!rc) {
         rc = rm_semaphore_wait(dec->done, MSPDEC_PRESENTED, dec->sequence, 2000);
@@ -175,7 +197,73 @@ uint32_t mspdec_parse_control(uint32_t codec, uint32_t count)
     return codec | slices | MSVLD_RESET_COMM | MSVLD_WATCHDOG | MSVLD_UNKNOWN_19;
 }
 
-int mspdec_submit(nv_decoder *dec, const nv_bindings *bindings, const mspdec_job *job)
+static void setup_parse(const nv_decoder *dec, const mspdec_config *config, mspdec_batch *parse)
+{
+    uint64_t base = dec->gpu.va;
+    const rm_channel_ops *ops = dec->channel->ops;
+    mspdec_write(parse, NVC9B0_SET_WATCHDOG_TIMER, ops->decoder_watchdog);
+    mspdec_write(parse, NVC9B0_SET_APPLICATION_ID, config->application);
+    mspdec_write(parse, MSVLD_CONTROL, config->parse_control);
+    mspdec_address(parse, MSVLD_STREAM_PARAMS, base + config->params);
+    mspdec_address(parse, MSVLD_STREAM, base + config->stream);
+    mspdec_address(parse, MSVLD_COMM, base + config->comm);
+    mspdec_write(parse, MSVLD_INDEX, dec->sequence);
+}
+
+static void setup_reconstruct(const nv_decoder *dec, const mspdec_config *config, mspdec_batch *vp)
+{
+    uint64_t base = dec->gpu.va;
+    const rm_channel_ops *ops = dec->channel->ops;
+    uint32_t control = config->codec | MSPDEC_IRQ_RECORD | MSPDEC_WATCHDOG | MSPDEC_UNKNOWN_24;
+    mspdec_write(vp, NVC9B0_SET_WATCHDOG_TIMER, ops->reconstruction_watchdog);
+    mspdec_write(vp, NVC9B0_SET_APPLICATION_ID, config->application);
+    mspdec_write(vp, MSPDEC_CONTROL, control);
+    mspdec_write(vp, MSPDEC_INDEX, dec->sequence);
+    mspdec_address(vp, MSPDEC_SETUP, base + config->vp);
+    mspdec_address(vp, MSPDEC_INTER, base + config->inter);
+    mspdec_address(vp, MSPDEC_RING, base + config->ring);
+    mspdec_address(vp, MSPDEC_TEMP, config->temp);
+    mspdec_address(vp, MSPDEC_BUCKET, base + config->bucket);
+    mspdec_address(vp, MSPDEC_COMM, base + config->comm);
+    mspdec_address(vp, MSPDEC_STATUS, base + config->status);
+}
+
+static void setup_present(const nv_decoder *dec, const nv_bindings *bindings,
+                          const mspdec_config *config, mspdec_batch *ppp)
+{
+    const rm_channel_ops *ops = dec->channel->ops;
+    const nv_layout *layout = bindings->target.layout;
+    const nv_layout *dst = bindings->presentation.layout;
+    uint64_t dest = bindings->target.va, output = bindings->presentation.va;
+    /* MSPPP weaves the fields directly into the exported planes. Its
+     * width must cover the padded pitch, even when MSPDEC decodes fewer
+     * macroblocks. See docs/msppp.md. */
+    const nv_plane *luma = &layout->planes[0], *chroma = &layout->planes[1];
+    uint32_t stride = luma->pitch / 16;
+    uint32_t y_field = chroma->offset / 512;
+    uint32_t uv_field = chroma->pitch * chroma->padded_rows / 512;
+    uint32_t height_mb = (layout->height + 15) / 16;
+    uint32_t y = output >> 8, uv = (output + dst->planes[1].offset) >> 8;
+    uint32_t in = dest >> 8;
+    uint32_t pitches = (stride << 24) | (stride << 16);
+    mspdec_write(ppp, NVC9B0_SET_APPLICATION_ID, config->presentation_app);
+    mspdec_write(ppp, NVC9B0_SET_WATCHDOG_TIMER, ops->reconstruction_watchdog);
+    mspdec_write(ppp, MSPPP_OUTPUT_LAYOUT, pitches | MSPPP_LINEAR | config->presentation_flags);
+    mspdec_write(ppp, MSPPP_INPUT_LAYOUT, pitches | (height_mb << 8) | stride);
+    mspdec_write(ppp, MSPPP_IN_Y_TOP, in);
+    mspdec_write(ppp, MSPPP_IN_Y_BOTTOM, in + y_field);
+    mspdec_write(ppp, MSPPP_IN_UV_TOP, in + 2 * y_field);
+    mspdec_write(ppp, MSPPP_IN_UV_BOTTOM, in + 2 * y_field + uv_field);
+    mspdec_write(ppp, MSPPP_OUT_Y_TOP, y);
+    mspdec_write(ppp, MSPPP_OUT_Y_BOTTOM, y + y_field);
+    mspdec_write(ppp, MSPPP_OUT_UV_TOP, uv);
+    mspdec_write(ppp, MSPPP_OUT_UV_BOTTOM, uv + uv_field);
+    mspdec_write(ppp, MSPPP_INDEX, dec->sequence + 1);
+    mspdec_write(ppp, MSPPP_FLAGS, MSPPP_CAPS);
+}
+
+int mspdec_begin(nv_decoder *dec, const nv_bindings *bindings,
+                 const mspdec_config *config, mspdec_job *job)
 {
     const nv_layout *layout = bindings->target.layout;
     const nv_layout *dst = bindings->presentation.layout;
@@ -184,122 +272,24 @@ int mspdec_submit(nv_decoder *dec, const nv_bindings *bindings, const mspdec_job
         return -EINVAL;
     }
     uint64_t dest = bindings->target.va, output = bindings->presentation.va;
-    uint64_t addresses = dest | job->forward | job->backward | output | job->temp | dec->gpu.va;
+    uint64_t addresses = dest | output | dec->gpu.va;
     if ((addresses >> 40) || (addresses & 255) ||
         (output + dst->allocation_size - 1) >> 40 ||
         (dec->gpu.va + dec->gpu.region.size - 1) >> 40) {
         return -EOVERFLOW;
     }
-    const nv_plane *luma = &layout->planes[0], *chroma = &layout->planes[1];
-    uint32_t stride = luma->pitch / 16;
-    uint32_t y_field = chroma->offset / 512;
-    uint32_t uv_field = chroma->pitch * chroma->padded_rows / 512;
-    uint32_t height_mb = (layout->height + 15) / 16;
-    uint32_t index = dec->sequence;
-    const rm_channel_ops *ops = dec->channel->ops;
-#define ADDR(offset) ((dec->gpu.va + (offset)) >> 8)
-    const uint32_t vp_control = job->codec | MSPDEC_IRQ_RECORD |
-        MSPDEC_WATCHDOG | MSPDEC_UNKNOWN_24;
-    bool vc1 = job->application == NVC9B0_SET_APPLICATION_ID_ID_VC1;
-    bool h264 = job->application == NVC9B0_SET_APPLICATION_ID_ID_H264;
-    const mspdec_method parse[] = {
-        { NVC9B0_SET_WATCHDOG_TIMER, ops->decoder_watchdog },
-        { NVC9B0_SET_APPLICATION_ID, job->application },
-        { MSVLD_CONTROL, job->parse_control },
-        { MSVLD_STREAM_PARAMS, ADDR(job->params) },
-        { MSVLD_STREAM, ADDR(job->stream) },
-        { MSVLD_COMM, ADDR(job->comm) },
-        { MSVLD_INDEX, index },
-    };
-    const mspdec_method h264_parse[] = {
-        { MSVLD_H264_SETUP, ADDR(job->setup) },
-        { MSVLD_H264_INTER, ADDR(job->inter) },
-        { MSVLD_H264_INTER_BYTES, job->inter_bytes },
-        { MSVLD_H264_RING, ADDR(job->ring) },
-        { MSVLD_H264_RING_BYTES, job->ring_bytes },
-        { MSVLD_H264_MBHIST, ADDR(job->bucket) },
-        { MSVLD_H264_MBHIST_BYTES, job->parse_bucket_bytes },
-    };
-    const mspdec_method mpeg2_vc1_parse[] = {
-        { vc1 ? MSVLD_VC1_SETUP : MSVLD_MPEG2_SETUP, ADDR(job->setup) },
-        { vc1 ? MSVLD_VC1_INTER : MSVLD_MPEG2_INTER, ADDR(job->inter) },
-        { vc1 ? MSVLD_VC1_RING : MSVLD_MPEG2_RING, ADDR(job->ring) },
-        { vc1 ? MSVLD_VC1_RING_BYTES : MSVLD_MPEG2_RING_BYTES, job->ring_bytes },
-        { MSVLD_VC1_BUCKET, ADDR(job->bucket) },
-        { MSVLD_VC1_BUCKET_BYTES, job->parse_bucket_bytes },
-    };
-    mspdec_method commands[(sizeof parse + sizeof h264_parse) / sizeof *parse];
-    size_t parse_count = sizeof parse / sizeof *parse;
-    memcpy(commands, parse, sizeof parse);
-    size_t extra = h264 ? sizeof h264_parse : sizeof mpeg2_vc1_parse;
-    if (!h264 && !vc1) {
-        extra -= 2 * sizeof *parse;
+    int rc = begin_batch(dec, dec->channel, MSPDEC_PARSED, &job->parse);
+    if (!rc) {
+        rc = begin_batch(dec, dec->reconstruct, MSPDEC_RECONSTRUCTED, &job->reconstruct);
     }
-    memcpy(commands + parse_count, h264 ? h264_parse : mpeg2_vc1_parse, extra);
-    parse_count += extra / sizeof *parse;
-    const mspdec_method vp[] = {
-        { NVC9B0_SET_WATCHDOG_TIMER, ops->reconstruction_watchdog },
-        { NVC9B0_SET_APPLICATION_ID, job->application },
-        { MSPDEC_CONTROL, vp_control },
-        { MSPDEC_INDEX, index },
-        { MSPDEC_SETUP, ADDR(job->vp) },
-        { MSPDEC_INTER, ADDR(job->inter) },
-        { MSPDEC_RING, ADDR(job->ring) },
-        { MSPDEC_TEMP, job->temp >> 8 },
-        { MSPDEC_BUCKET, ADDR(job->bucket + job->parse_bucket_bytes) },
-        { MSPDEC_COMM, ADDR(job->comm) },
-        { MSPDEC_STATUS, ADDR(job->status) },
-    };
-    size_t reconstruct_count = sizeof vp / sizeof *vp;
-    mspdec_method reconstruct[sizeof vp / sizeof *vp + 2 + NV_MAX_REFERENCES];
-    memcpy(reconstruct, vp, sizeof vp);
-    if (h264) {
-        reconstruct[reconstruct_count++] = (mspdec_method){ MSPDEC_H264_SLICES, job->slices };
-        for (unsigned i = 0; i <= NV_MAX_REFERENCES; i++) {
-            uint64_t va = job->slots[i];
-            if ((va >> 40) || (va & 255)) {
-                return -EOVERFLOW;
-            }
-            uint32_t method = i < 3 ? MSPDEC_TARGET + i * 4 : MSPDEC_H264_SLOT3 + (i - 3) * 4;
-            reconstruct[reconstruct_count++] = (mspdec_method){ method, va >> 8 };
-        }
-    } else {
-        reconstruct[reconstruct_count++] = (mspdec_method){ MSPDEC_TARGET, dest >> 8 };
-        reconstruct[reconstruct_count++] = (mspdec_method){ MSPDEC_FORWARD, job->forward >> 8 };
-        reconstruct[reconstruct_count++] = (mspdec_method){ MSPDEC_BACKWARD, job->backward >> 8 };
+    if (!rc) {
+        rc = begin_batch(dec, dec->present, MSPDEC_PRESENTED, &job->present);
     }
-
-    /* MSPPP weaves the fields directly into the exported planes. Its
-     * width must cover the padded pitch, even when MSPDEC decodes fewer
-     * macroblocks. See docs/msppp.md. */
-    uint32_t y = output >> 8, uv = (output + dst->planes[1].offset) >> 8;
-    uint32_t in = dest >> 8;
-    uint32_t pitches = (stride << 24) | (stride << 16);
-    /* R470 uses the VC-1 application only for range mapping. Ordinary
-     * field weaving shares application 3 with the MPEG-2 path. */
-    const mspdec_method present[] = {
-        { NVC9B0_SET_APPLICATION_ID, job->range_map ? job->application : MSPPP_APPLICATION },
-        { NVC9B0_SET_WATCHDOG_TIMER, ops->reconstruction_watchdog },
-        { MSPPP_OUTPUT_LAYOUT, pitches | MSPPP_LINEAR | (job->range_map ? job->codec : 0) },
-        { MSPPP_INPUT_LAYOUT, pitches | (height_mb << 8) | stride },
-        { MSPPP_IN_Y_TOP, in },
-        { MSPPP_IN_Y_BOTTOM, in + y_field },
-        { MSPPP_IN_UV_TOP, in + 2 * y_field },
-        { MSPPP_IN_UV_BOTTOM, in + 2 * y_field + uv_field },
-        { MSPPP_OUT_Y_TOP, y },
-        { MSPPP_OUT_Y_BOTTOM, y + y_field },
-        { MSPPP_OUT_UV_TOP, uv },
-        { MSPPP_OUT_UV_BOTTOM, uv + uv_field },
-        { MSPPP_INDEX, index + 1 },
-        { MSPPP_FLAGS, MSPPP_CAPS },
-        { MSPPP_SETUP, ADDR(job->vp) },
-        { MSPPP_VC1_RANGE_MAP, job->range_map },
-        { MSPPP_COMM, ADDR(job->comm) },
-    };
-#undef ADDR
-    size_t present_count = sizeof present / sizeof *present - (job->range_map ? 0 : 3);
-    ++dec->sequence;
-    return mspdec_run(dec, commands, parse_count,
-                      reconstruct, reconstruct_count,
-                      present, present_count);
+    if (rc) {
+        return rc;
+    }
+    setup_parse(dec, config, &job->parse);
+    setup_reconstruct(dec, config, &job->reconstruct);
+    setup_present(dec, bindings, config, &job->present);
+    return 0;
 }

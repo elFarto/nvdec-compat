@@ -9,6 +9,18 @@
 #include <errno.h>
 #include <string.h>
 
+enum {
+    MSVLD_VC1_SETUP = 0x500,
+    MSVLD_VC1_INTER = 0x504,
+    MSVLD_VC1_RING = 0x508,
+    MSVLD_VC1_RING_BYTES = 0x50c,
+    MSVLD_VC1_BUCKET = 0x510,
+    MSVLD_VC1_BUCKET_BYTES = 0x514,
+    MSPPP_SETUP = 0x400,
+    MSPPP_VC1_RANGE_MAP = 0x500,
+    MSPPP_COMM = 0x73c,
+};
+
 enum { UNIT = 256, VC1_CODEC = 2 };
 
 /* The slice table starts 128 bytes after MSVLD_STREAM_PARAMS. */
@@ -93,23 +105,42 @@ static int vc1_mspdec_decode(nv_decoder *dec, const nv_picture *picture,
     /* MSPPP 0x500 enables Y and UV independently. A zero strength
      * still transforms samples when the corresponding flag is set. */
     const nvdec_display_param_s *map = &p->displayPara;
-    const mspdec_job job = {
-        .range_map = (map->VC1MapYFlag << 2) | (map->VC1MapUVFlag << 1) |
-                     (map->MapYValue << 8) | (map->MapUVValue << 4),
+    uint32_t range_map = (map->VC1MapYFlag << 2) | (map->VC1MapUVFlag << 1) |
+                         (map->MapYValue << 8) | (map->MapUVValue << 4);
+    const mspdec_config config = {
+        .presentation_app = range_map ? NVC9B0_SET_APPLICATION_ID_ID_VC1 : MSPPP_APPLICATION,
+        .presentation_flags = range_map ? VC1_CODEC : 0,
         .application = NVC9B0_SET_APPLICATION_ID_ID_VC1, .codec = VC1_CODEC,
         .parse_control = mspdec_parse_control(VC1_CODEC, stream->count),
-        .setup = offsetof(struct vc1_input, header),
         .params = offsetof(struct vc1_input, params),
-        .stream = input, .ring = ring, .ring_bytes = ring_bytes,
+        .stream = input, .ring = ring,
         .comm = offsetof(struct vc1_input, comm),
         .vp = offsetof(struct vc1_input, vp),
         .inter = offsetof(struct vc1_input, inter),
         .status = offsetof(struct vc1_input, status),
-        .bucket = bucket, .parse_bucket_bytes = UNIT,
-        .temp = dec->aux.va, .forward = forward,
-        .backward = future.size ? future.va : forward,
+        .bucket = bucket + UNIT,
+        .temp = dec->aux.va,
     };
-    return mspdec_submit(dec, bindings, &job);
+    mspdec_job job;
+    rc = mspdec_begin(dec, bindings, &config, &job);
+    if (rc) {
+        return rc;
+    }
+    uint64_t base = dec->gpu.va;
+    mspdec_address(&job.parse, MSVLD_VC1_SETUP, base + offsetof(struct vc1_input, header));
+    mspdec_address(&job.parse, MSVLD_VC1_INTER, base + config.inter);
+    mspdec_address(&job.parse, MSVLD_VC1_RING, base + ring);
+    mspdec_write(&job.parse, MSVLD_VC1_RING_BYTES, ring_bytes);
+    mspdec_address(&job.parse, MSVLD_VC1_BUCKET, base + bucket);
+    mspdec_write(&job.parse, MSVLD_VC1_BUCKET_BYTES, UNIT);
+    mspdec_bind_pictures(&job.reconstruct, bindings->target.va, forward,
+                          future.size ? future.va : forward);
+    if (range_map) {
+        mspdec_address(&job.present, MSPPP_SETUP, base + config.vp);
+        mspdec_write(&job.present, MSPPP_VC1_RANGE_MAP, range_map);
+        mspdec_address(&job.present, MSPPP_COMM, base + config.comm);
+    }
+    return mspdec_submit(dec, &job);
 }
 
 const nv_decoder_ops nv_vc1_mspdec_ops = {

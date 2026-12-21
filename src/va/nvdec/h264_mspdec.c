@@ -9,6 +9,18 @@
 #include <errno.h>
 #include <string.h>
 
+enum {
+    MSVLD_H264_SETUP = 0x400,
+    MSVLD_H264_INTER = 0x404,
+    MSVLD_H264_INTER_BYTES = 0x408,
+    MSVLD_H264_RING = 0x40c,
+    MSVLD_H264_RING_BYTES = 0x410,
+    MSVLD_H264_MBHIST = 0x414,
+    MSVLD_H264_MBHIST_BYTES = 0x418,
+    MSPDEC_H264_SLOT3 = 0x400,
+    MSPDEC_H264_SLICES = 0x438,
+};
+
 enum { UNIT = 256, H264_CODEC = 3 };
 
 struct h264_input {
@@ -92,20 +104,40 @@ static int h264_mspdec_decode(nv_decoder *dec, const nv_picture *picture,
         .bucket_size = w.history_units, .ring_size = ring_bytes / UNIT,
     };
     memcpy(data->vp.packed, (const uint8_t *)&p + VP_FLAGS, sizeof data->vp.packed);
-    const mspdec_job job = {
+    const mspdec_config config = {
+        .presentation_app = MSPPP_APPLICATION,
         .application = NVC9B0_SET_APPLICATION_ID_ID_H264, .codec = H264_CODEC,
         .parse_control = mspdec_parse_control(H264_CODEC, stream->count),
-        .setup = offsetof(struct h264_input, header),
         .params = offsetof(struct h264_input, params),
-        .stream = input, .ring = ring, .ring_bytes = ring_bytes,
+        .stream = input, .ring = ring,
         .comm = offsetof(struct h264_input, comm),
         .vp = offsetof(struct h264_input, vp),
-        .inter = inter, .inter_bytes = inter_bytes,
+        .inter = inter,
         .status = offsetof(struct h264_input, status),
-        .bucket = bucket, .parse_bucket_bytes = w.mbhist_bytes,
-        .temp = dec->aux.va, .slots = bases, .slices = stream->count,
+        .bucket = bucket + w.mbhist_bytes,
+        .temp = dec->aux.va,
     };
-    rc = mspdec_submit(dec, bindings, &job);
+    mspdec_job job;
+    rc = mspdec_begin(dec, bindings, &config, &job);
+    if (rc) {
+        return rc;
+    }
+    uint64_t base = dec->gpu.va;
+    mspdec_address(&job.parse, MSVLD_H264_SETUP, base + offsetof(struct h264_input, header));
+    mspdec_address(&job.parse, MSVLD_H264_INTER, base + inter);
+    mspdec_write(&job.parse, MSVLD_H264_INTER_BYTES, inter_bytes);
+    mspdec_address(&job.parse, MSVLD_H264_RING, base + ring);
+    mspdec_write(&job.parse, MSVLD_H264_RING_BYTES, ring_bytes);
+    mspdec_address(&job.parse, MSVLD_H264_MBHIST, base + bucket);
+    mspdec_write(&job.parse, MSVLD_H264_MBHIST_BYTES, w.mbhist_bytes);
+
+    /* Slots 0..2 share the ordinary target and reference methods. */
+    mspdec_write(&job.reconstruct, MSPDEC_H264_SLICES, stream->count);
+    for (unsigned i = 0; i < H264_SLOTS; ++i) {
+        uint32_t method = i < 3 ? MSPDEC_TARGET + i * 4 : MSPDEC_H264_SLOT3 + (i - 3) * 4;
+        mspdec_address(&job.reconstruct, method, bases[i]);
+    }
+    rc = mspdec_submit(dec, &job);
     if (!rc) {
         h264_commit(dec, &p, &next);
     }

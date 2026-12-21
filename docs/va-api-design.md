@@ -626,6 +626,14 @@ cover MSVLD parsing, MSPDEC reconstruction and MSPPP presentation.
 [Generic decoder code](../src/va/video/decoder.c) owns selection and lifetime.
 [NVDEC](../src/va/nvdec/nvdec.c) and [MSPDEC](../src/va/nvdec/mspdec.c)
 own channel setup and submission for their respective protocols.
+
+For the split engines, `mspdec_begin` prepares three command buffers with
+the common setup and GPU waits. Each codec appends its MSVLD parser
+methods, binds its MSPDEC picture slots and adds any MSPPP processing
+such as VC-1 range mapping. `mspdec_submit` checks all three buffers
+before advancing the sequence and dispatching the first engine. Adding
+a codec with the same protocol requires no dispatch branch in `mspdec.c`.
+
 The copy path uses the RM class identifier C1B5. Keep class differences handled
 by `rm_profile.video` in the same implementation. Both paths share the
 hardware-independent VA adapter `va/decode/mpeg2.c`.
