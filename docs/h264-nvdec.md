@@ -194,7 +194,7 @@ presentation surface or conversion was needed.
   weave adjacent 50 Hz samples. x264 reported field-coded inter macroblocks
   for both top-first and bottom-first encodes.
 
-The [regression suite](../tests/check-va-h264.sh) compared another 488
+The [regression suite](../tests/check-va-h264.sh) compared another 715
 displayed NV12 frames in each export mode. Each row passed through EGL
 on the RTX 5070 with the same modifier as progressive decoding.
 
@@ -204,15 +204,34 @@ on the RTX 5070 with the same modifier as progressive decoding.
 | Sharp MP Field 1–3 | 720×480 | 90 | 45 |
 | Aurora two-slice field pictures | 352×288 | 100 | 50 |
 | Two fields per MP4 packet | 1920×1080 | 294 | 147 |
+| Bottom-first Sharp PAFF 1r2 and 2, mixed frame/field | 720×480 | 46 | 30 |
+| Bottom-first Aurora, two slices per field | 352×288 | 100 | 50 |
+| Bottom-first variant of twofields_packet, Annex B | 1920×1080 | 294 | 147 |
 | Four Motorola MBAFF streams including CABAC and CAVLC | 720×480 | 120 | 120 |
 | Generated top-first and bottom-first MBAFF, three slices | 640×360 | 96 | 96 |
 
 The [cadence probe](../tests/va_cadence.c) checked FFmpeg's frame
 classification and field order after DRM PRIME mapping against the
 software path. The exported NV12 contains both fields in alternating
-lines. Deinterlacing remains a downstream playback decision. The
-bottom-first PAFF pairing logic has unit coverage. The field-coded
-hardware fixtures used top-first ordering.
+lines. Deinterlacing remains a downstream playback decision.
+
+#### Bottom-first PAFF
+
+The [fixture generator](../tests/gen-h264-bff.py) creates temporary Annex B
+variants of four checksum-pinned streams. It removes the original timing
+SEI and inverts `bottom_field_flag` in every field slice, including both
+slices of each Aurora field. The POC type 0 clips keep the earlier POC on
+the first coded field. For the Sharp POC type 1 clips the generator also
+changes `offset_for_top_to_bottom_field` from +1 to −1 in the SPS.
+Frame-coded slices keep their original payloads.
+
+FFmpeg `trace_headers` confirmed 213 bottom-then-top pairs and 14 frame
+pictures. With the cadence probe enabled, the test requires 50 and 147
+consecutive `BT` pairs for Aurora and the 1080i clip respectively. Each
+Sharp clip must alternate `BT` and `P`, starting and ending with `BT`.
+The test checks this pattern against FFmpeg software decode, then compares
+the VA output with that reference in display order. All 227 frames passed
+both the metadata check and native EGL sampling in each export mode.
 
 Higher bit depths, non-4:2:0 chroma, fragmented slices and slice groups
 are outside this implementation. Long-term reference marking still needs

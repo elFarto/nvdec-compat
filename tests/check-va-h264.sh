@@ -39,6 +39,9 @@ compare() {
     grep -qx "Matched $frames NV12 frames" <<<"$output"
     if [[ -n $cadence ]]; then
         [[ $(wc -l <"$tmp/sw.fields") == "$frames" ]]
+        if [[ -n ${4:-} ]]; then
+            diff -u "$4" "$tmp/sw.fields"
+        fi
         diff -u "$tmp/sw.fields" "$tmp/va.fields"
         echo "Matched $frames frame/field flags"
     fi
@@ -95,6 +98,26 @@ check_stream camp_mot_mbaff0_full.26l 720x480 30 9c6ba659900a635da5a93e0bb68325f
 check_stream cvmp_mot_mbaff0_full_B.26l 720x480 30 91d8e29a16e7cab22797d384dbdbd30643e4f8284866c3a81e2aabdb45f5c97b
 check_stream slice2_field_aurora4.264 352x288 50 e38d4b7812401babc5f413dda83bc666cfeac9501d07f586eb950d2fbd7f2777
 check_stream twofields_packet.mp4 1920x1080 147 96033a51958f07033a3742ba63b05931ac61f125433d863df8431a846a764843 h264
+
+# Check the expected cadence as well as equality between decoders.
+# Sharp alternates a bottom-first pair and a frame, ending on a pair.
+bottom_first() {
+    local output="$tmp/$1-bff.h264"
+    python3 tests/gen-h264-bff.py "$samples/$1" "$output"
+    for ((i = 0; i < $3; ++i)); do
+        if [[ ${4:-} == mixed ]] && ((i % 2)); then
+            echo P
+        else
+            echo BT
+        fi
+    done >"$tmp/bff.expected"
+    compare "$output" "$2" "$3" "$tmp/bff.expected"
+}
+
+bottom_first Sharp_MP_PAFF_1r2.jvt 720x480 15 mixed
+bottom_first Sharp_MP_PAFF_2.jvt 720x480 15 mixed
+bottom_first slice2_field_aurora4.264 352x288 50
+bottom_first twofields_packet.mp4 1920x1080 147
 
 # Weave adjacent 50 Hz testsrc2 samples before encoding. This gives
 # x264 actual motion between fields in both display orders.

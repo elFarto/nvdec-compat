@@ -130,9 +130,9 @@ UV-only frames. NVDEC rejects UV-only mapping before submission.
 ## H.264 / AVC
 
 The [VA-API suite](h264-nvdec.md#va-api-on-rtx-5070) on GB205 with
-620.85.02 matched all 748 displayed frames against FFmpeg software NV12
+620.85.02 matched all 975 displayed frames against FFmpeg software NV12
 and frame/field flags in each of the normal and split-plane EGL export
-modes. This includes 260 progressive frames and 488 frames from
+modes. This includes 260 progressive frames and 715 frames from
 the interlaced suite.
 
 [GK104 on R470.256.02](h264-nvdec.md#kepler-on-r470) matched every NV12
@@ -150,7 +150,7 @@ GP106 on 580.196.11 and GB205 on 615.78.08 passed all 12 progressive Constrained
 | I/P/B, CAVLC/CABAC, 4×4/8×8 transforms, scaling lists, I_PCM and weighted prediction | I/P/B with CAVLC or CABAC, spatial and temporal direct, 8×8 transform mode and explicit scaling lists verified. I_PCM and explicit weight combinations need targeted tests |
 | POC types 0/1/2, frame-number wrap and gaps, P/B list reordering | POC types 0, 1 and 2, B-picture display order and frame-number wrap verified. Gaps and reference-list modification need dedicated fixtures |
 | Short/long-term references, MMCO, sliding window, non-reference pictures | Verified up to 16 reference pictures, non-reference B pictures and DPB eviction. Long-term references, individual MMCO operations and asynchronous display retention remain open |
-| Progressive, PAFF and MBAFF | [PAFF and MBAFF](h264-nvdec.md#paff-and-mbaff) verified at 8-bit 4:2:0, including mixed frame/field pictures, first-field prediction and both MBAFF field orders. Bottom-first PAFF has unit coverage only |
+| Progressive, PAFF and MBAFF | [PAFF and MBAFF](h264-nvdec.md#paff-and-mbaff) verified at 8-bit 4:2:0, including mixed frame/field pictures, first-field prediction and both field orders for PAFF and MBAFF. [Bottom-first PAFF](h264-nvdec.md#bottom-first-paff) covers 213 field pairs and 14 frame pictures |
 | In-loop deblocking, QP offsets, per-slice controls, slice boundaries | Cover each filter mode and edge behavior, mixed slice types, monochrome as a separate support probe, format and resolution reconfiguration |
 | FMO, ASO, redundant slices, data partitioning and SI/SP | Explicitly unsupported by NVIDIA VDPAU, with possible corruption on those streams. Baseline/Extended VDPAU partial acceleration includes CPU bitstream processing. Direct hardware-only support for the excluded tools is unknown |
 
