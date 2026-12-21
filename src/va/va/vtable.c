@@ -645,7 +645,8 @@ static VAStatus nv_va_query_surface_attributes(VADriverContextP dpy,
         return status;
     }
     const nv_va_codec_ops *ops = drv->profiles.frontend[cfg.desc.codec];
-    return ops->surface_attributes(drv, attrib_list, num_attribs);
+    return ops->surface_attributes(&drv->profiles.hardware.codecs[cfg.desc.codec],
+                                   attrib_list, num_attribs);
 }
 
 static VAStatus nv_va_acquire_buffer_handle(VADriverContextP ctx,

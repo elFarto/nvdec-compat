@@ -1,12 +1,34 @@
 #include "nvdec.h"
 #include "copy_c1b5.h"
 #include "layout.h"
+#include "rm/video_classes.h"
 
 #include <drm_fourcc.h>
 #include <errno.h>
 
 #include <class/cl2080.h>
+#include <classes/dma-copy/clc1b5.h>
 #include <classes/video/clc9b0.h>
+
+bool nvdec_probe_nv12(const rm_profile *profile, bool cross_gpu)
+{
+    if (!nv_layout_supports_fourcc(&profile->layout, DRM_FORMAT_NV12) ||
+        profile->reconstruction_class ||
+        (cross_gpu && profile->copy_class != PASCAL_DMA_COPY_B)) {
+        return false;
+    }
+    switch (profile->decoder) {
+    case NVC2B0_VIDEO_DECODER:
+    case NVC6B0_VIDEO_DECODER:
+    case NVC7B0_VIDEO_DECODER:
+    case NVC9B0_VIDEO_DECODER:
+    case NVB8B0_VIDEO_DECODER:
+    case NVCFB0_VIDEO_DECODER:
+        return true;
+    default:
+        return false;
+    }
+}
 
 int nvdec_plan_nv12(const nv_decoder *dec, const nv_picture *pic,
                     const nv_surface_alloc *dst, nv_decode_plan *out)

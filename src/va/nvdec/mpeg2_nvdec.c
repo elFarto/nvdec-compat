@@ -3,35 +3,12 @@
 
 #include "layout.h"
 #include "video/mpeg2.h"
-#include "rm/video_classes.h"
-#include <classes/dma-copy/clc1b5.h>
-#include <drm_fourcc.h>
 #include <errno.h>
 #include <string.h>
 
 #include <classes/video/clc9b0.h>
 
 _Static_assert(sizeof(nvdec_mpeg2_pic_s) == 0x158, "MPEG-2 descriptor ABI");
-
-static bool mpeg2_nvdec_probe(const rm_profile *profile, bool cross_gpu)
-{
-    if (!nv_layout_supports_fourcc(&profile->layout, DRM_FORMAT_NV12) ||
-        profile->reconstruction_class ||
-        (cross_gpu && profile->copy_class != PASCAL_DMA_COPY_B)) {
-        return false;
-    }
-    switch (profile->decoder) {
-    case NVC2B0_VIDEO_DECODER:
-    case NVC6B0_VIDEO_DECODER:
-    case NVC7B0_VIDEO_DECODER:
-    case NVC9B0_VIDEO_DECODER:
-    case NVB8B0_VIDEO_DECODER:
-    case NVCFB0_VIDEO_DECODER:
-        return true;
-    default:
-        return false;
-    }
-}
 
 static int mpeg2_nvdec_open(nv_decoder *dec)
 {
@@ -115,7 +92,7 @@ static int mpeg2_nvdec_decode(nv_decoder *dec, const nv_picture *picture,
 const nv_decoder_ops nv_mpeg2_nvdec_ops = {
     .name = "mpeg2_nvdec",
     .codec = NV_DECODE_CODEC_MPEG2,
-    .probe = mpeg2_nvdec_probe,
+    .probe = nvdec_probe_nv12,
     .open = mpeg2_nvdec_open,
     .plan = nvdec_plan_nv12,
     .reference_compatible = nv_decode_matching_reference,

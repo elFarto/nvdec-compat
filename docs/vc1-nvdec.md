@@ -47,3 +47,62 @@ Both GPUs matched their own VDPAU reference on all 12 displayed frames with zero
 The [GTX 760 trace](nvdec-compat.md#gtx-760-trace-on-r470) runs the same progressive Advanced Profile fixture through MSVLD and MSPDEC. The [Kepler path](../src/compat/decode/vc1_kepler.c) submits a 24-byte compact BSP header with macroblock-padded dimensions and no tile-format flags, followed by the compact MSPDEC descriptor. MSVLD uses setup methods `0x500` through `0x514` with a `0x4c000`-byte ring and a `0x100`-byte bucket. MSPDEC uses the shared `0x700`/`0x710`/`0x714`/`0x718`/`0x71c`/`0x720`/`0x724` sequence. Both reference slots at `0x730` and `0x734` point to the preceding picture; the first I picture binds both to its own destination.
 
 The compact descriptor carries bucket size `3 * width_mb`, ring size, strides, plane offsets, dimensions and the profile/entry-point flags. The trace populates the otherwise reserved word at `+0x04` with the aligned frame height. The path reuses the shared two-surface NV12 field-tile comparison and is awaiting hardware verification on the GTX 760.
+
+## VA-API on RTX 5070
+
+The [VA frontend](../src/va/va/decode/vc1.c) accepts progressive Advanced
+Profile I, P and skipped pictures. It maps VA profile 3 to firmware profile 2,
+keeps the escaped picture payload, and supplies one start code per slice.
+The first uses `00 00 01 0d` and subsequent slices use `00 00 01 0b`.
+Offsets include these markers. The VA bitplane buffer contains decoded
+flags already present in compressed form in the payload. NVDEC parses them.
+The [backend](../src/va/nvdec/vc1_nvdec.c) uses the compatibility decoder's
+control word and combined NV12 slot bases, with pitches and field offsets
+from the planned allocation. The same VRAM surfaces back prediction,
+reconstruction and native EGL export.
+
+### Workspace measurements
+
+On x86-64 libnvcuvid.so.620.85.02 the sizing code at `0x3ad44–0x3ad8c`
+sets picture scratch to 768 bytes, history to 768 bytes per macroblock
+column, and co-located data to 192 bytes per macroblock rounded up to
+a 256-byte boundary. The macroblock count includes an even number of
+rows. The earlier VDPAU capture used 512 bytes of picture scratch.
+The following sizes were checked in the running CUVID process before
+allocation rounding and against the setup and method traces.
+
+| FATE stream | Coded pixels | History units of 256 bytes | Co-located bytes | Frames matched |
+|---|---|---:|---:|---:|
+| SA00040 | 176×144 | 33 | 21,248 | 15 |
+| SA00050 | 320×240 | 60 | 61,440 | 30 |
+| SA10091 | 720×480 | 135 | 259,328 | 30 |
+| SA20021 | 704×480 | 132 | 253,440 | 60 |
+
+The driver packs these regions into one decoder-owned VRAM allocation.
+It stays mapped across pictures independently of the growable input
+mapping. This lifetime is tested for the single forward reference path.
+B pictures may require different ownership.
+
+### Hardware regression
+
+Run from the repository root with a configured Meson build directory.
+
+```sh
+bash tests/check-va-vc1.sh build /dev/dri/renderD128
+NVD_SPLIT_PLANES=1 bash tests/check-va-vc1.sh build /dev/dri/renderD128
+```
+
+The [test](../tests/check-va-vc1.sh) downloads and checksums missing FATE
+files in the build directory. Pass a third argument to use an existing
+sample directory. FFmpeg decodes once in software and once through VA-API.
+The test imports both DMA-BUF layers into EGL and reads back the visible
+pixels in display order. Only the test performs readback. On the RTX 5070
+both modes matched all 135 NV12 frames exactly using modifier
+`0x0300000000606011`. A separate CUVID download also matched the software
+reference. The two larger streams exercise multiple slices per picture.
+
+Simple/Main (WMV3), B/BI pictures, interlaced sequences, range mapping and
+fragmented slices are outside this implementation. VA reports picture
+post-processing but lacks a separate sequence POSTPROCFLAG. Inferring the
+flag from nonzero picture post-processing is unverified for streams that
+signal the flag and use a zero picture value.

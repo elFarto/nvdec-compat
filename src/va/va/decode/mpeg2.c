@@ -96,18 +96,6 @@ static VAStatus matrices(nvdec_mpeg2_pic_s *p, const VAIQMatrixBufferMPEG2 *iq)
     return VA_STATUS_SUCCESS;
 }
 
-static nv_surface *reference(nv_va_context *ctx, VASurfaceID id)
-{
-    nv_surface *ref = nv_va_surface_pool_get(&ctx->drv->surfaces, id);
-    if (!ref || ref == ctx->picture->target || ref->fourcc != DRM_FORMAT_NV12 ||
-        ref->width < ctx->picture->coded.width ||
-        ref->height < ctx->picture->coded.height) {
-        surface_unref(ref);
-        return NULL;
-    }
-    return ref;
-}
-
 static VAStatus parameters(nv_va_context *ctx,
                            const VAPictureParameterBufferMPEG2 *params)
 {
@@ -148,13 +136,13 @@ static VAStatus parameters(nv_va_context *ctx,
     }
 
     if (p->picture_coding_type != MPEG2_I) {
-        pic->hw.base.refs[MPEG2_FORWARD] = reference(ctx, params->forward_reference_picture);
+        pic->hw.base.refs[MPEG2_FORWARD] = nv_va_nv12_reference(ctx, params->forward_reference_picture);
         if (!pic->hw.base.refs[MPEG2_FORWARD]) {
             return VA_STATUS_ERROR_INVALID_SURFACE;
         }
     }
     if (p->picture_coding_type == MPEG2_B) {
-        pic->hw.base.refs[MPEG2_BACKWARD] = reference(ctx, params->backward_reference_picture);
+        pic->hw.base.refs[MPEG2_BACKWARD] = nv_va_nv12_reference(ctx, params->backward_reference_picture);
         if (!pic->hw.base.refs[MPEG2_BACKWARD]) {
             return VA_STATUS_ERROR_INVALID_SURFACE;
         }
@@ -261,36 +249,10 @@ static void release(nv_va_context *ctx, bool submitted)
     free(pic->slices);
 }
 
-static VAStatus surface_attributes(nv_driver *drv, VASurfaceAttrib *attrs,
-                                   unsigned *count)
-{
-    const nv_decode_codec_caps *caps =
-        &drv->profiles.hardware.codecs[NV_DECODE_CODEC_MPEG2];
-    const VASurfaceAttrib supported[] = {
-        { VASurfaceAttribPixelFormat,
-          VA_SURFACE_ATTRIB_GETTABLE | VA_SURFACE_ATTRIB_SETTABLE,
-          { VAGenericValueTypeInteger, { .i = VA_FOURCC_NV12 } } },
-        { VASurfaceAttribMaxWidth, VA_SURFACE_ATTRIB_GETTABLE,
-          { VAGenericValueTypeInteger, { .i = caps->max_width } } },
-        { VASurfaceAttribMaxHeight, VA_SURFACE_ATTRIB_GETTABLE,
-          { VAGenericValueTypeInteger, { .i = caps->max_height } } },
-    };
-    unsigned required = sizeof supported / sizeof *supported;
-    if (attrs && *count < required) {
-        *count = required;
-        return VA_STATUS_ERROR_MAX_NUM_EXCEEDED;
-    }
-    if (attrs) {
-        memcpy(attrs, supported, sizeof supported);
-    }
-    *count = required;
-    return VA_STATUS_SUCCESS;
-}
-
 const nv_va_codec_ops nv_va_mpeg2_ops = {
     .state_size = sizeof(mpeg2_state),
     .picture_size = sizeof(mpeg2_picture),
-    .surface_attributes = surface_attributes,
+    .surface_attributes = nv_va_nv12_attributes,
     .begin = begin,
     .process_buffer = process_buffer,
     .finish = finish,

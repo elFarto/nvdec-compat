@@ -74,6 +74,7 @@ VAStatus nv_va_submit_picture(nv_va_context *ctx, const nv_picture *pic)
         goto done;
     }
 
+    uint32_t sequence = dec->sequence;
     rc = dec->ops->decode(dec, pic, &bindings);
     nv_surface_finish_locked(&update, !rc);
     if (rc) {
@@ -82,7 +83,9 @@ VAStatus nv_va_submit_picture(nv_va_context *ctx, const nv_picture *pic)
     } else {
         dec->coded = pic->coded;
     }
-    if (!rc || dec->failed) {
+    /* Firmware can report a bad picture after the engine completed.
+     * A reused target may already have been overwritten in that case. */
+    if (!rc || dec->failed || dec->sequence != sequence) {
         target->writer_id = ctx->id;
         target->coded_width = pic->coded.width;
         target->coded_height = pic->coded.height;

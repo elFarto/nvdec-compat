@@ -5,6 +5,7 @@
 
 #include "driver.h"
 #include "decode/mpeg2.h"
+#include "decode/vc1.h"
 
 #include "drm/layout.h"
 
@@ -19,8 +20,6 @@ static const nv_va_profile_desc profile_descs[] = {
     PROFILE_DESC(VAProfileMPEG4Main,               NV_DECODE_CODEC_MPEG4, 8, NV_DECODE_CHROMA_420, VA_RT_FORMAT_YUV420),
     PROFILE_DESC(VAProfileH264Main,                NV_DECODE_CODEC_H264,  8, NV_DECODE_CHROMA_420, VA_RT_FORMAT_YUV420),
     PROFILE_DESC(VAProfileH264High,                NV_DECODE_CODEC_H264,  8, NV_DECODE_CHROMA_420, VA_RT_FORMAT_YUV420),
-    PROFILE_DESC(VAProfileVC1Simple,               NV_DECODE_CODEC_VC1,   8, NV_DECODE_CHROMA_420, VA_RT_FORMAT_YUV420),
-    PROFILE_DESC(VAProfileVC1Main,                 NV_DECODE_CODEC_VC1,   8, NV_DECODE_CHROMA_420, VA_RT_FORMAT_YUV420),
     PROFILE_DESC(VAProfileVC1Advanced,             NV_DECODE_CODEC_VC1,   8, NV_DECODE_CHROMA_420, VA_RT_FORMAT_YUV420),
     PROFILE_DESC(VAProfileH264ConstrainedBaseline, NV_DECODE_CODEC_H264,  8, NV_DECODE_CHROMA_420, VA_RT_FORMAT_YUV420),
     PROFILE_DESC(VAProfileVP8Version0_3,           NV_DECODE_CODEC_VP8,   8, NV_DECODE_CHROMA_420, VA_RT_FORMAT_YUV420),
@@ -138,6 +137,7 @@ int nv_va_profiles_resolve(nv_va_profiles *out, const rm_profile *profile,
     *out = (nv_va_profiles){ .hardware = *decode_caps };
     static const nv_va_codec_ops *const adapters[NV_DECODE_CODEC_COUNT] = {
         [NV_DECODE_CODEC_MPEG2] = &nv_va_mpeg2_ops,
+        [NV_DECODE_CODEC_VC1] = &nv_va_vc1_ops,
     };
     for (unsigned i = 0; i < NV_DECODE_CODEC_COUNT; ++i) {
         if (!adapters[i] || !decode_caps->codecs[i].supported) {

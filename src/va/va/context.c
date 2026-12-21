@@ -1,10 +1,48 @@
 #include "context.h"
 
 #include <stdlib.h>
+#include <string.h>
+#include <drm_fourcc.h>
 
 #include "submit.h"
 #include "driver.h"
 #include "log.h"
+
+nv_surface *nv_va_nv12_reference(nv_va_context *ctx, VASurfaceID id)
+{
+    nv_surface *ref = nv_va_surface_pool_get(&ctx->drv->surfaces, id);
+    if (!ref || ref == ctx->picture->target || ref->fourcc != DRM_FORMAT_NV12 ||
+        ref->width < ctx->picture->coded.width ||
+        ref->height < ctx->picture->coded.height) {
+        surface_unref(ref);
+        return NULL;
+    }
+    return ref;
+}
+
+VAStatus nv_va_nv12_attributes(const nv_decode_codec_caps *caps,
+                                VASurfaceAttrib *attrs, unsigned *count)
+{
+    const VASurfaceAttrib supported[] = {
+        { VASurfaceAttribPixelFormat,
+          VA_SURFACE_ATTRIB_GETTABLE | VA_SURFACE_ATTRIB_SETTABLE,
+          { VAGenericValueTypeInteger, { .i = VA_FOURCC_NV12 } } },
+        { VASurfaceAttribMaxWidth, VA_SURFACE_ATTRIB_GETTABLE,
+          { VAGenericValueTypeInteger, { .i = caps->max_width } } },
+        { VASurfaceAttribMaxHeight, VA_SURFACE_ATTRIB_GETTABLE,
+          { VAGenericValueTypeInteger, { .i = caps->max_height } } },
+    };
+    unsigned required = sizeof supported / sizeof *supported;
+    if (attrs && *count < required) {
+        *count = required;
+        return VA_STATUS_ERROR_MAX_NUM_EXCEEDED;
+    }
+    if (attrs) {
+        memcpy(attrs, supported, sizeof supported);
+    }
+    *count = required;
+    return VA_STATUS_SUCCESS;
+}
 
 static void release_picture(nv_va_context *ctx, bool submitted)
 {

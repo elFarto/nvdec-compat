@@ -57,6 +57,7 @@ struct nv_decoder {
     nv_channel *present;     /* MSPPP or copy engine */
     rm_semaphore *done;
     uint32_t sequence;
+    rm_gpu_mapping aux; /* decoder-owned VRAM, survives input growth */
     rm_memory *memory;
     rm_cpu_mapping cpu;
     rm_gpu_mapping gpu;
@@ -69,6 +70,7 @@ int nv_decoder_start(nv_decoder *dec);
 void nv_decoder_close(nv_decoder *dec);
 
 void nv_decoder_release(nv_decoder *dec);
+int nv_decoder_reserve_aux(nv_decoder *dec, uint64_t bytes);
 int nv_decoder_reserve(nv_decoder *dec, uint64_t bytes);
 
 #endif

@@ -1,5 +1,5 @@
 /* Test-only interposer for FFmpeg's VAAPI -> DRM PRIME hwmap filter.
- * The supplied fixtures are progressive, visible 640x360, 36 frames.
+ * Default to the MPEG-2 fixtures. VC-1 supplies visible size and frame count.
  * No GL readback or reference handling belongs in the driver. */
 #include <dlfcn.h>
 #include <fcntl.h>
@@ -21,7 +21,7 @@
 #include <va/va_drmcommon.h>
 #include <xf86drm.h>
 
-enum { WIDTH = 640, HEIGHT = 360, FRAMES = 36 };
+static unsigned visible_width = 640, visible_height = 360, frames = 36;
 
 static EGLDisplay display;
 static EGLContext context;
@@ -131,19 +131,21 @@ static void sample_linear(EGLImage image, unsigned plane, unsigned width,
     glBindFramebuffer(GL_FRAMEBUFFER, fb);
     glGenRenderbuffers(1, &rb);
     glBindRenderbuffer(GL_RENDERBUFFER, rb);
-    glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8, WIDTH >> plane, HEIGHT >> plane);
+    glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8, visible_width >> plane, visible_height >> plane);
     glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, rb);
     CHECK(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
-    glViewport(0, 0, WIDTH >> plane, HEIGHT >> plane);
+    glViewport(0, 0, visible_width >> plane, visible_height >> plane);
     glDrawArrays(GL_TRIANGLES, 0, 3);
-    static uint8_t rgba[WIDTH * HEIGHT * 4];
-    glReadPixels(0, 0, WIDTH >> plane, HEIGHT >> plane, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    uint8_t *rgba = malloc(visible_width * visible_height * 4);
+    CHECK(rgba);
+    glReadPixels(0, 0, visible_width >> plane, visible_height >> plane, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
     CHECK(glGetError() == GL_NO_ERROR);
     unsigned channels = plane ? 2 : 1;
-    size_t pixels = (WIDTH >> plane) * (HEIGHT >> plane);
+    size_t pixels = (visible_width >> plane) * (visible_height >> plane);
     for (size_t i = 0; i < pixels; ++i) {
         memcpy(actual + i * channels, rgba + i * 4, channels);
     }
+    free(rgba);
     glDeleteRenderbuffers(1, &rb);
     glDeleteFramebuffers(1, &fb);
     glDeleteTextures(1, &texture);
@@ -186,8 +188,10 @@ static void check_plane(const VADRMPRIMESurfaceDescriptor *desc, unsigned plane)
         fprintf(stderr, "plane %u EGL error %#x\n", plane, eglGetError());
     }
     CHECK(image);
-    static uint8_t actual[WIDTH * HEIGHT], expected[WIDTH * HEIGHT];
-    size_t bytes = sizeof expected >> plane;
+    size_t bytes = (visible_width * visible_height) >> plane;
+    uint8_t *actual = malloc(bytes), *expected = malloc(bytes);
+    CHECK(actual && expected);
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
     if (modifier == DRM_FORMAT_MOD_LINEAR) {
         sample_linear(image, plane, desc->width >> plane, desc->height >> plane, actual);
     } else {
@@ -206,7 +210,7 @@ static void check_plane(const VADRMPRIMESurfaceDescriptor *desc, unsigned plane)
                                GL_TEXTURE_2D, texture, 0);
         CHECK(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
 
-        glReadPixels(0, 0, WIDTH >> plane, HEIGHT >> plane,
+        glReadPixels(0, 0, visible_width >> plane, visible_height >> plane,
                      plane ? GL_RG : GL_RED, GL_UNSIGNED_BYTE, actual);
         CHECK(glGetError() == GL_NO_ERROR);
         glDeleteFramebuffers(1, &framebuffer);
@@ -222,6 +226,8 @@ static void check_plane(const VADRMPRIMESurfaceDescriptor *desc, unsigned plane)
             exit(EXIT_FAILURE);
         }
     }
+    free(actual);
+    free(expected);
 }
 
 /* Hold the original composed exports across context creation and decode.
@@ -268,8 +274,14 @@ VAStatus vaExportSurfaceHandle(VADisplay dpy, VASurfaceID id, uint32_t type,
     VADRMPRIMESurfaceDescriptor view = *(VADRMPRIMESurfaceDescriptor *)descriptor;
     const VADRMPRIMESurfaceDescriptor *desc = &view;
     CHECK(desc->fourcc == VA_FOURCC_NV12 && desc->num_layers == 2);
-    CHECK(desc->width >= WIDTH && desc->height >= HEIGHT);
-    CHECK(desc->num_objects == expected_objects() && frame < FRAMES);
+    if (!frame && getenv("NV_TEST_VIDEO")) {
+        CHECK(sscanf(getenv("NV_TEST_VIDEO"), "%ux%ux%u", &visible_width,
+                     &visible_height, &frames) == 3);
+        CHECK(visible_width && visible_width <= 4096 && !(visible_width & 1));
+        CHECK(visible_height && visible_height <= 4096 && !(visible_height & 1) && frames);
+    }
+    CHECK(desc->width >= visible_width && desc->height >= visible_height);
+    CHECK(desc->num_objects == expected_objects() && frame < frames);
     if (getenv("NV_TEST_PADDED")) {
         unsigned i = 0;
         while (i < published && early[i].id != id) {
@@ -313,7 +325,7 @@ VAStatus vaExportSurfaceHandle(VADisplay dpy, VASurfaceID id, uint32_t type,
     check_plane(desc, 0);
     check_plane(desc, 1);
     CHECK(eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT));
-    if (++frame == FRAMES) {
+    if (++frame == frames) {
         CHECK(!mixed_sizes() || seen_sizes == 3);
         CHECK(fgetc(reference) == EOF && feof(reference));
         fclose(reference);
@@ -345,7 +357,7 @@ VAStatus vaCreateSurfaces(VADisplay dpy, unsigned format, unsigned width,
     }
     /* FFmpeg can request additional targets lazily. Supply them from a
      * fixed pool to exercise clients that publish every surface up front. */
-    CHECK(format == VA_RT_FORMAT_YUV420 && width == WIDTH && height >= HEIGHT);
+    CHECK(format == VA_RT_FORMAT_YUV420 && width == visible_width && height >= visible_height);
     if (!published) {
         CHECK(!created_context);
         unsigned capacity = sizeof pool / sizeof *pool;

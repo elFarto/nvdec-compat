@@ -2,7 +2,7 @@
 
 #include <drm_fourcc.h>
 
-/* Both MPEG-2 engines currently use one pitch for a contiguous NV12 pair.
+/* The NV12 backends currently use one pitch for a contiguous NV12 pair.
  * Validate the candidate before deriving private offsets or allocating memory. */
 bool nv_decode_nv12_layout(const nv_picture *pic, const nv_surface_alloc *dst)
 {
@@ -38,7 +38,7 @@ nv_surface_alloc nv_decode_private_image(const nv_layout *layout, enum nv_image_
     return req;
 }
 
-/* The MPEG-2 packets program one set of pitches and field offsets for
+/* The NV12 packets program one set of pitches and field offsets for
  * the reconstruction and every prediction slot. */
 bool nv_decode_matching_reference(const nv_surface_alloc *target, const nv_surface_alloc *ref)
 {

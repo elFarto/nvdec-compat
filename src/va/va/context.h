@@ -15,7 +15,8 @@ typedef struct nv_va_context nv_va_context;
 typedef struct nv_va_codec_ops {
     size_t state_size;
     size_t picture_size;
-    VAStatus (*surface_attributes)(nv_driver *drv, VASurfaceAttrib *attrs,
+    VAStatus (*surface_attributes)(const nv_decode_codec_caps *caps,
+                                   VASurfaceAttrib *attrs,
                                    unsigned *count);
     VAStatus (*begin)(nv_va_context *ctx);
     VAStatus (*process_buffer)(nv_va_context *ctx, const nv_va_buffer *buffer);
@@ -36,6 +37,10 @@ struct nv_va_context {
     uint32_t width, height;
     int flags;
 };
+
+nv_surface *nv_va_nv12_reference(nv_va_context *ctx, VASurfaceID id);
+VAStatus nv_va_nv12_attributes(const nv_decode_codec_caps *caps,
+                                VASurfaceAttrib *attrs, unsigned *count);
 
 void nv_va_context_free(void *object);
 VAStatus nv_va_context_begin(nv_driver *drv, VAContextID id, VASurfaceID target);

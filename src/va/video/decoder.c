@@ -2,6 +2,7 @@
 
 #include "nvdec/mpeg2_mspdec.h"
 #include "nvdec/mpeg2_nvdec.h"
+#include "nvdec/vc1_nvdec.h"
 
 const nv_decoder_ops *nv_decoder_select(enum nv_decode_codec codec,
                                         const rm_profile *profile, bool cross_gpu)
@@ -9,6 +10,7 @@ const nv_decoder_ops *nv_decoder_select(enum nv_decode_codec codec,
     static const nv_decoder_ops *const backends[] = {
         &nv_mpeg2_nvdec_ops,
         &nv_mpeg2_mspdec_ops,
+        &nv_vc1_nvdec_ops,
     };
     for (size_t i = 0; i < sizeof backends / sizeof *backends; ++i) {
         const nv_decoder_ops *ops = backends[i];
@@ -55,6 +57,38 @@ static void release_input(nv_decoder *dec)
     }
 }
 
+static void release_aux(nv_decoder *dec)
+{
+    if (dec->aux.va) {
+        rm_memory *memory = dec->aux.region.memory;
+        rm_memory_gpu_unmap(dec->dev, &dec->aux);
+        rm_memory_unref(memory);
+    }
+}
+
+int nv_decoder_reserve_aux(nv_decoder *dec, uint64_t bytes)
+{
+    if (dec->aux.region.size >= bytes) {
+        return 0;
+    }
+    release_aux(dec);
+    bytes = (bytes + 0xffff) & ~0xffffull;
+    rm_memory *memory;
+    int rc = rm_memory_alloc(dec->dev, RM_MEMORY_KIND_LOCAL, bytes, 65536,
+                             RM_MEMORY_CONTIGUOUS | RM_MEMORY_PERSISTENT |
+                             RM_MEMORY_IGNORE_BANK, &memory);
+    if (rc) {
+        return rc;
+    }
+    rm_region region = { .memory = memory, .size = bytes };
+    rc = rm_memory_gpu_map(dec->dev, region, RM_GPU_MAP_4KB | RM_GPU_MAP_DEFER_TLB,
+                           &dec->aux);
+    if (rc) {
+        rm_memory_unref(memory);
+    }
+    return rc;
+}
+
 void nv_decoder_release(nv_decoder *dec)
 {
     if (dec->present) {
@@ -69,6 +103,7 @@ void nv_decoder_release(nv_decoder *dec)
     if (dec->done) {
         rm_semaphore_destroy(dec->done);
     }
+    release_aux(dec);
     release_input(dec);
     *dec = (nv_decoder){
         .ops = dec->ops, .dev = dec->dev,

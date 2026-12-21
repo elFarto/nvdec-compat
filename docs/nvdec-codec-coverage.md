@@ -91,6 +91,12 @@ The direct suite uses two moving 640×360 elementary streams and imports the ori
 
 ## VC-1
 
+The [VA-API driver](vc1-nvdec.md#va-api-on-rtx-5070) on GB205 with
+620.85.02 passed all 135 frames across four progressive Advanced Profile
+FATE streams, including multi-slice pictures. Both normal and split-plane
+DMA-BUF exports matched software NV12 byte for byte through native EGL.
+The compatibility suite below uses a shorter, single-slice fixture.
+
 GP106 on 580.196.11 and GB205 on 615.78.08 matched VDPAU on all 12 progressive Advanced Profile pictures from FFmpeg FATE through native NV12 EGL sampling. Each run displayed one I, six coded P and five skipped pictures using two shared VRAM surfaces. [VC-1 implementation and verification](vc1-nvdec.md) The GK104 R470 split-engine path implements the compact MSVLD/MSPDEC descriptors from the [GTX 760 trace](nvdec-compat.md#gtx-760-trace-on-r470) and compares NV12 readback; a GTX 760 run remains open.
 
 | Feature to cover | Support and fixture notes |

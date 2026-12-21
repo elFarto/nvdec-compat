@@ -170,11 +170,13 @@ decoder_sources = files(
   'src/va/nvdec/mspdec.c',
   'src/va/nvdec/copy_c1b5.c',
   'src/va/nvdec/mpeg2_nvdec.c',
+  'src/va/nvdec/vc1_nvdec.c',
   'src/va/nvdec/mpeg2_mspdec.c',
 )
 va_sources = files(
   'src/va/va/decode/bitstream.c',
   'src/va/va/decode/mpeg2.c',
+  'src/va/va/decode/vc1.c',
   'src/va/va/buffer.c',
   'src/va/va/context.c',
   'src/va/va/submit.c',
@@ -218,6 +220,16 @@ test('rm-layers', executable('rm-layers',
 ))
 test('va-profiles', executable('va-profiles',
   'tests/va_profiles.c', va_sources,
+  include_directories: [include_directories('src/va', 'src/va/va'), nv_headers],
+  c_args: ['-D_GNU_SOURCE'],
+  dependencies: [
+    dependency('libva'),
+    dependency('threads'),
+    dependency('libdrm'),
+  ],
+))
+test('va-vc1', executable('va-vc1',
+  'tests/va_vc1.c', va_sources,
   include_directories: [include_directories('src/va', 'src/va/va'), nv_headers],
   c_args: ['-D_GNU_SOURCE'],
   dependencies: [
