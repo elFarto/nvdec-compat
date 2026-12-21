@@ -1,0 +1,107 @@
+#!/usr/bin/env bash
+# Compare native VA-API exports to FFmpeg software output in display order.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+build=$(realpath "${1:-build}")
+node=${2:-/dev/dri/renderD128}
+meson compile -C "$build" va va-mpeg2-egl
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+samples=${3:-$build/h264-samples}
+mkdir -p "$samples"
+cadence=
+if [[ -n ${FFMPEG_INCLUDE:-} ]] || pkg-config --exists libavutil; then
+    include=${FFMPEG_INCLUDE:-$(pkg-config --variable=includedir libavutil)}
+    cadence=$tmp/cadence.so
+    "${CC:-cc}" -I"$include" -shared -fPIC tests/va_cadence.c -ldl -o "$cadence"
+else
+    echo "Skipping field metadata checks (install libavutil headers or set FFMPEG_INCLUDE)" >&2
+fi
+
+compare() {
+    local input=$1 size=$2 frames=$3 output
+    echo "$input"
+    : >"$tmp/sw.fields"
+    : >"$tmp/va.fields"
+    NV_TEST_CADENCE="$tmp/sw.fields" LD_PRELOAD="$cadence" \
+        ffmpeg -nostdin -v error -xerror -hwaccel none -i "$input" -map 0:v:0 \
+            -pix_fmt nv12 -fps_mode passthrough -f rawvideo -y "$tmp/ref.nv12"
+    output=$(LIBVA_DRIVER_NAME=nvidia LIBVA_DRIVERS_PATH="$build" \
+        NV_TEST_DRM="$node" NV_TEST_REFERENCE="$tmp/ref.nv12" NV_TEST_VIDEO="${size}x$frames" \
+        NV_TEST_CADENCE="$tmp/va.fields" LD_PRELOAD="$build/libva-mpeg2-egl.so${cadence:+:$cadence}" \
+        ffmpeg -nostdin -v error -xerror -filter_threads 1 \
+        -init_hw_device "drm=out:$node" -filter_hw_device out \
+        -hwaccel vaapi -hwaccel_device "$node" -hwaccel_output_format vaapi \
+        -i "$input" -map 0:v:0 -vf hwmap=mode=read,format=drm_prime -fps_mode passthrough \
+        -f null - 2>&1) || { echo "$output" >&2; exit 1; }
+    echo "$output"
+    grep -qx "Matched $frames NV12 frames" <<<"$output"
+    if [[ -n $cadence ]]; then
+        [[ $(wc -l <"$tmp/sw.fields") == "$frames" ]]
+        diff -u "$tmp/sw.fields" "$tmp/va.fields"
+        echo "Matched $frames frame/field flags"
+    fi
+}
+
+compare samples/compat/h264-ip.h264 640x360 12
+for profile in main high; do
+    ffmpeg -nostdin -v error -f lavfi -i testsrc2=size=640x360:rate=24 \
+        -frames:v 48 -c:v libx264 -profile:v "$profile" -threads 1 \
+        -x264-params 'bframes=3:b-adapt=0:ref=4:slices=4:keyint=24:scenecut=0' \
+        "$tmp/$profile.mp4"
+    compare "$tmp/$profile.mp4" 640x360 48
+done
+
+# Non-macroblock crop, odd macroblock width, all 16 DPB entries and
+# temporal direct prediction exercise motion-slot reuse.
+ffmpeg -nostdin -v error -f lavfi -i testsrc2=size=398x258:rate=24 \
+    -frames:v 96 -c:v libx264 -profile:v high -threads 1 \
+    -x264-params 'ref=16:bframes=3:b-adapt=0:direct=temporal:keyint=96:scenecut=0' \
+    "$tmp/temporal.mp4"
+compare "$tmp/temporal.mp4" 398x258 96
+
+# No B pictures and one reference make frame_num wrap within the GOP.
+ffmpeg -nostdin -v error -f lavfi -i testsrc2=size=284x160:rate=24 \
+    -frames:v 40 -c:v libx264 -profile:v baseline -threads 1 \
+    -x264-params 'ref=1:bframes=0:keyint=48:scenecut=0' "$tmp/wrap.h264"
+compare "$tmp/wrap.h264" 284x160 40
+
+ffmpeg -nostdin -v error -f lavfi -i testsrc2=size=1920x1080:rate=24 \
+    -frames:v 16 -c:v libx264 -profile:v high -threads 2 \
+    -x264-params 'cqm=jvt:ref=3:bframes=2:b-adapt=0' "$tmp/scaling.mp4"
+compare "$tmp/scaling.mp4" 1920x1080 16
+
+# PAFF mixes frame and field pictures. Keep the original conformance
+# streams in the build tree so rerunning the suite works offline.
+check_stream() {
+    local input="$samples/$1"
+    if [[ ! -f $input ]]; then
+        curl -fsSL --max-time 60 "https://fate-suite.ffmpeg.org/${5:-h264-conformance}/$1" -o "$tmp/sample"
+        printf '%s  %s\n' "$4" "$tmp/sample" | sha256sum --check --status
+        mv "$tmp/sample" "$input"
+    fi
+    printf '%s  %s\n' "$4" "$input" | sha256sum --check --status
+    compare "$input" "$2" "$3"
+}
+check_stream CAMP_MOT_MBAFF_L30.26l 720x480 30 8b53b14b28c52dc0b9c5a61ad3bf9e38a857750233873868ea336cfe48cc7161
+check_stream CAMP_MOT_MBAFF_L31.26l 720x480 30 ecf283ed5c6b60a80fcabbf33f8c8b107eadd991890a3e44fd22bad3e88f5889
+check_stream Sharp_MP_Field_1_B.jvt 720x480 15 19f22b627c6da7d075efc552c0b0d04429375f4ac7317b357175684d7c91ca19
+check_stream Sharp_MP_Field_2_B.jvt 720x480 15 0800f039c62966dfe89c07c0e3a0f250918e0a7d7a6731f267b9cb3031e41470
+check_stream Sharp_MP_Field_3_B.jvt 720x480 15 27e7e304c8298481270087b67c22e2ed8abd07d406b63c061e85ae50b1f570e6
+check_stream Sharp_MP_PAFF_1r2.jvt 720x480 15 541df810a033d64a2706d25cc335b80d562041af586f3f622d2d1d79566bd588
+check_stream Sharp_MP_PAFF_2.jvt 720x480 15 930856ab505cff7680353601c02b0fbf4e55800974065f7e90cebb9d8adf58cb
+check_stream camp_mot_mbaff0_full.26l 720x480 30 9c6ba659900a635da5a93e0bb68325fdea77db90ec8fcb4b19d9a54cad6e539e
+check_stream cvmp_mot_mbaff0_full_B.26l 720x480 30 91d8e29a16e7cab22797d384dbdbd30643e4f8284866c3a81e2aabdb45f5c97b
+check_stream slice2_field_aurora4.264 352x288 50 e38d4b7812401babc5f413dda83bc666cfeac9501d07f586eb950d2fbd7f2777
+check_stream twofields_packet.mp4 1920x1080 147 96033a51958f07033a3742ba63b05931ac61f125433d863df8431a846a764843 h264
+
+# Weave adjacent 50 Hz testsrc2 samples before encoding. This gives
+# x264 actual motion between fields in both display orders.
+for order in top bottom; do
+    ffmpeg -nostdin -v error -f lavfi \
+        -i "testsrc2=size=640x360:rate=50,tinterlace=mode=interleave_$order" \
+        -frames:v 48 -c:v libx264 -threads 1 \
+        -x264-params "${order:0:1}ff=1:ref=4:bframes=3:b-adapt=0:slices=3" "$tmp/$order.mp4"
+    compare "$tmp/$order.mp4" 640x360 48
+done

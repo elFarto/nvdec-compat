@@ -13,7 +13,7 @@ cadence=
 if [[ -n ${FFMPEG_INCLUDE:-} ]] || pkg-config --exists libavutil; then
     include=${FFMPEG_INCLUDE:-$(pkg-config --variable=includedir libavutil)}
     cadence=$tmp/cadence.so
-    "${CC:-cc}" -I"$include" -shared -fPIC tests/va_vc1_cadence.c -ldl -o "$cadence"
+    "${CC:-cc}" -I"$include" -shared -fPIC tests/va_cadence.c -ldl -o "$cadence"
 else
     echo "Skipping field metadata checks (install libavutil headers or set FFMPEG_INCLUDE)" >&2
 fi

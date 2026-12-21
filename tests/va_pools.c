@@ -92,7 +92,7 @@ int main(void)
         .supported = true, .max_width = 4096, .max_height = 4096,
         .max_bit_depth = 8, .chroma = NV_DECODE_CHROMA_420,
     };
-    caps.codecs[NV_DECODE_CODEC_H264] = caps.codecs[NV_DECODE_CODEC_MPEG2];
+    caps.codecs[NV_DECODE_CODEC_HEVC] = caps.codecs[NV_DECODE_CODEC_MPEG2];
     CHECK(nv_va_profiles_resolve(&drv.profiles, &dev.profile, &caps, false) == 0);
 
     struct VADriverContext empty = {0};
@@ -110,12 +110,12 @@ int main(void)
     VAConfigID config;
     VAEntrypoint unsupported;
     int entries = -1;
-    CHECK(table.vaQueryConfigEntrypoints(&ctx, VAProfileH264High, &unsupported,
+    CHECK(table.vaQueryConfigEntrypoints(&ctx, VAProfileHEVCMain, &unsupported,
                                          &entries) == VA_STATUS_ERROR_UNSUPPORTED_PROFILE);
     CHECK(entries == 0);
-    CHECK(table.vaGetConfigAttributes(&ctx, VAProfileH264High, VAEntrypointVLD,
+    CHECK(table.vaGetConfigAttributes(&ctx, VAProfileHEVCMain, VAEntrypointVLD,
                                       NULL, 0) == VA_STATUS_ERROR_UNSUPPORTED_PROFILE);
-    CHECK(table.vaCreateConfig(&ctx, VAProfileH264High, VAEntrypointVLD,
+    CHECK(table.vaCreateConfig(&ctx, VAProfileHEVCMain, VAEntrypointVLD,
                                NULL, 0, &config) == VA_STATUS_ERROR_UNSUPPORTED_PROFILE);
     VAConfigAttrib attr = { VAConfigAttribRTFormat, VA_RT_FORMAT_YUV444 };
     CHECK(table.vaCreateConfig(&ctx, VAProfileMPEG2Main, VAEntrypointVLD,

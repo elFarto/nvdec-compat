@@ -77,3 +77,143 @@ The [direct implementation](../src/compat/decode/h264.c) waits for completion an
 4. Use KBL, `gob_height=0`, `output_memory_layout=0` and 640-byte pitches. Export each original VRAM allocation as a PRIME DMA-BUF and import it once into EGL as NV12 with the modifier reported for that GPU above, Y at offset zero and UV at `0x3c000`. The synchronous EGL comparison completes before a slot is reused. Decode, reference reads and EGL sampling share the two allocations. [DMA-BUF export](../src/compat/dmabuf.c) [EGL comparison](../src/compat/dmabuf_display.c)
 
 All 12 displayed frames on each GPU had zero differing RGB pixels against VDPAU, with two EGL imports per run. The NV12 files downloaded through VDPAU on both machines also matched the software reference byte for byte. This verifies the visible result through standard EGL sampling. Main and High profiles, B pictures, multiple slices and larger reference pools are outside the current implementation.
+
+## VA-API on RTX 5070
+
+The [VA adapter](../src/va/va/decode/h264.c) and [NVDEC backend](../src/va/nvdec/h264_nvdec.c)
+support 8-bit 4:2:0 Constrained Baseline, Main and High, including interlaced
+Main and High streams. The
+compatibility executable retains its smaller single-reference implementation.
+
+FFmpeg supplies complete escaped slice NALs, picture parameters, raster-order
+scaling lists and the decoded picture buffer (DPB). The adapter normalises
+each slice to a three-byte Annex B prefix followed by the NAL header and
+payload, records the prefix offsets and adds 16 zero bytes after the last
+slice. It uses the first slice's active reference counts for the picture
+defaults. The compressed headers carry explicit overrides. The coded size
+comes from the picture dimensions in macroblocks. For the 398×258 fixture,
+the decoder reconstructs 400×272 and the EGL test compares the visible crop.
+
+### Reference lifetime and temporal direct prediction
+
+The driver handles three different indices.
+
+* VA can reorder its 16 reference entries on every submission. The adapter
+  pins the surfaces and copies the frame numbers, field order counts and
+  short/long-term marking. The context checks ownership before submission.
+* NVDEC has up to 17 picture bases, allowing a destination alongside 16
+  references. The backend keeps the picture and co-located data indices
+  equal. It finds a live slot by the surface's last successful writer
+  sequence and binds the reconstruction allocation as both plane bases.
+* Each reference also needs a stable position in the firmware's 16-entry
+  DPB. Keep the surviving entries in place, then fill holes with newly
+  referenced frames. The destination joins the DPB on its first use as a
+  reference. The decoder stores indices and sequence numbers only. Surface
+  pins belong to the current submission.
+
+A CUVID trace on 620.85.02 showed holes left by retired references.
+Compacting the DPB in VA order broke temporal direct B prediction on the
+second displayed frame. Sorting by picture slot delayed the failure until
+reference eviction. Preserving the DPB positions fixed both cases.
+
+### Auxiliary memory
+
+Let W and H be the coded dimensions in macroblocks. Round byte sizes up to
+256 bytes. A decoder-owned VRAM allocation contains the following regions.
+
+| Region | Bytes |
+| --- | ---: |
+| History | 3 × W × 256 |
+| Macroblock history | align(104 × W) |
+| Co-located motion data | (num_ref_frames + 1) × align(64 × W × round_up_even(H)) |
+
+The history calculations follow libnvcuvid 620.85.02 at 0x3aed7. Measuring
+writes into a temporary diagnostic mapping on GB205 gave slot strides of
+11,008 bytes at 17×10 macroblocks, 28,928 at 25×17, 61,440 at 40×23 and
+522,240 at 120×68. Only the per-picture setup, status, offsets and stream
+use the growable CPU mapping. Growing that mapping preserves the reference
+motion data. The driver checks firmware errors and the decoded macroblock
+count before reporting success.
+
+### Display verification
+
+Run after generating the compatibility samples. FFmpeg needs libx264,
+VA-API and DRM PRIME support. The script downloads checksum-pinned
+[FFmpeg conformance streams](https://fate-suite.ffmpeg.org/h264-conformance/)
+and [twofields_packet.mp4](https://fate-suite.ffmpeg.org/h264/twofields_packet.mp4)
+on first use. The cache defaults to `build/h264-samples` and can be overridden
+with a third argument. Install matching libavutil headers or set
+`FFMPEG_INCLUDE` to enable the frame and field metadata comparison.
+
+```sh
+tests/check-va-h264.sh build /dev/dri/renderD128
+NVD_SPLIT_PLANES=1 tests/check-va-h264.sh build /dev/dri/renderD128
+```
+
+On RTX 5070 with 620.85.02, all 260 progressive frames below matched FFmpeg
+software NV12 byte for byte in each export mode. EGL sampled the original
+reconstruction surfaces with modifier `0x0300000000606011`. Only the test
+probe reads pixels back. The five additional testsrc2 clips are temporary.
+
+| Profile | Visible size | Frames | Coverage |
+| --- | --- | ---: | --- |
+| Constrained Baseline | 640×360 | 12 | Compatibility Annex B I/P fixture |
+| Main | 640×360 | 48 | CABAC, I/P/B, four slices, second IDR |
+| High | 640×360 | 48 | Four slices and 8×8 transform mode |
+| High | 398×258 | 96 | 16 references, temporal direct prediction and eviction |
+| Constrained Baseline | 284×160 | 40 | CAVLC, POC type 2 and frame number wrap |
+| High | 1920×1080 | 16 | Explicit scaling matrices and cropped output |
+
+### PAFF and MBAFF
+
+On GB205, `rmtrace-cuvid.so` with FFmpeg's `h264_cuvid -deint weave`
+captured two paths. CUVID used application 8 (NEW_H264) for the Sharp
+PAFF streams and application 3 (H264) for the Motorola MBAFF clips.
+See the [class header](../open-gpu-doc/classes/video/clc9b0.h).
+The direct backend retained application 3 for both. No additional
+presentation surface or conversion was needed.
+
+* **Picture-adaptive frame/field coding (PAFF).** Each Sharp PAFF clip
+  produced seven frame and sixteen field submissions for fifteen displayed
+  frames. Set the full frame height in the descriptor for both submissions.
+  NVDEC reported 675 macroblocks per field and 1,350 per frame at 720×480.
+  Pair fields by target, frame number and opposite parity. The submit path
+  verifies the previous writer and retains the reconstruction allocation.
+  Both fields share the same picture and motion slot.
+* **First-field prediction.** On the second submission FFmpeg can list
+  the target itself as a reference. Use the already pinned target for
+  that DPB entry. The CUVID trace marked just the available field,
+  repeated its POC in both entries and set `is_field`. Preserve this
+  last bit on subsequent references even when VA describes a complete
+  pair without parity flags. Non-reference field pairs also reuse their
+  slot, without adding a reference.
+* **Macroblock-adaptive frame/field coding (MBAFF).** Submit one frame
+  with `MbaffFrameFlag` set when the SPS enables adaptive coding and
+  `field_pic_flag` is zero. NVDEC parses the macroblock-pair decisions
+  and reports the full macroblock count. The generated testsrc2 clips
+  weave adjacent 50 Hz samples. x264 reported field-coded inter macroblocks
+  for both top-first and bottom-first encodes.
+
+The [regression suite](../tests/check-va-h264.sh) compared another 488
+displayed NV12 frames in each export mode. Each row passed through EGL
+on the RTX 5070 with the same modifier as progressive decoding.
+
+| Fixture | Visible size | Submissions | Displayed frames |
+| --- | --- | ---: | ---: |
+| Sharp MP PAFF 1r2 and 2, mixed frame/field, POC type 1 | 720×480 | 46 | 30 |
+| Sharp MP Field 1–3 | 720×480 | 90 | 45 |
+| Aurora two-slice field pictures | 352×288 | 100 | 50 |
+| Two fields per MP4 packet | 1920×1080 | 294 | 147 |
+| Four Motorola MBAFF streams including CABAC and CAVLC | 720×480 | 120 | 120 |
+| Generated top-first and bottom-first MBAFF, three slices | 640×360 | 96 | 96 |
+
+The [cadence probe](../tests/va_cadence.c) checked FFmpeg's frame
+classification and field order after DRM PRIME mapping against the
+software path. The exported NV12 contains both fields in alternating
+lines. Deinterlacing remains a downstream playback decision. The
+bottom-first PAFF pairing logic has unit coverage. The field-coded
+hardware fixtures used top-first ordering.
+
+Higher bit depths, non-4:2:0 chroma, fragmented slices and slice groups
+are outside this implementation. Long-term reference marking still needs
+a dedicated fixture.

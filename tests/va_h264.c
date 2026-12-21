@@ -1,0 +1,179 @@
+#include <drm_fourcc.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "decode/h264.h"
+#include "driver.h"
+#include "nvdec/h264_nvdec.h"
+#include "video/h264.h"
+
+#define CHECK(cond)                                                        \
+    do {                                                                   \
+        if (!(cond)) {                                                     \
+            fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); \
+            exit(EXIT_FAILURE);                                            \
+        }                                                                  \
+    } while (0)
+
+static VAStatus send_buffer(nv_va_context *ctx, VABufferType type,
+                            void *data, unsigned size, unsigned count)
+{
+    nv_va_buffer buffer = { .type = type, .data = data, .size = size, .count = count };
+    return ctx->codec->process_buffer(ctx, &buffer);
+}
+
+static void check_workspace(void)
+{
+    h264_workspace w = h264_nvdec_workspace(40, 23, 2);
+    CHECK(w.history_units == 0x78 && w.mbhist_bytes == 0x1100);
+    CHECK(w.coloc_offset == 0x8900);
+    CHECK(w.bytes == w.coloc_offset + 2 * 61440);
+    w = h264_nvdec_workspace(25, 17, 17);
+    CHECK(w.bytes == w.coloc_offset + 17 * 28928);
+    w = h264_nvdec_workspace(120, 68, 5);
+    CHECK(w.bytes == w.coloc_offset + 5 * 522240);
+}
+
+static void check_fields(nv_driver *drv, VASurfaceID target)
+{
+    nv_va_context ctx = { .config.desc.profile = VAProfileH264Main,
+                          .drv = drv, .codec = &nv_va_h264_ops, .width = 400, .height = 288 };
+    ctx.state = calloc(1, ctx.codec->state_size);
+    ctx.picture = calloc(1, ctx.codec->picture_size);
+    CHECK(ctx.state && ctx.picture);
+    nv_surface *surface = nv_va_surface_pool_get(&drv->surfaces, target);
+    CHECK(surface);
+    nv_picture_h264 *pic = (nv_picture_h264 *)ctx.picture;
+    VAPictureParameterBufferH264 params = {
+        .picture_width_in_mbs_minus1 = 24, .picture_height_in_mbs_minus1 = 17,
+        .seq_fields.bits = { .chroma_format_idc = 1, .mb_adaptive_frame_field_flag = 1 },
+        .pic_fields.bits = { .reference_pic_flag = 1 },
+        .CurrPic = { .picture_id = target, .TopFieldOrderCnt = 4, .BottomFieldOrderCnt = 5 },
+        .num_ref_frames = 1, .frame_num = 2,
+    };
+    for (unsigned i = 0; i < NV_MAX_REFERENCES; ++i) {
+        params.ReferenceFrames[i].flags = VA_PICTURE_H264_INVALID;
+    }
+    ctx.picture->target = surface;
+    CHECK(!send_buffer(&ctx, VAPictureParameterBufferType, &params, sizeof params, 1));
+    CHECK(pic->base.part == NV_FRAME && pic->setup.MbaffFrameFlag);
+    ctx.codec->release(&ctx, true);
+
+    /* A bottom-first pair still uses one target. Reject duplicate parity
+     * and mismatched frame numbers without consuming the pending field. */
+    params.pic_fields.bits.field_pic_flag = 1;
+    for (unsigned bottom = 0; bottom <= 1; ++bottom) {
+        memset(ctx.picture, 0, ctx.codec->picture_size);
+        ctx.picture->target = surface;
+        params.ReferenceFrames[0].flags = VA_PICTURE_H264_INVALID;
+        unsigned first = bottom ? VA_PICTURE_H264_BOTTOM_FIELD : VA_PICTURE_H264_TOP_FIELD;
+        params.CurrPic.flags = first;
+        CHECK(!send_buffer(&ctx, VAPictureParameterBufferType, &params, sizeof params, 1));
+        CHECK(pic->base.part == NV_FIRST_FIELD && !pic->setup.MbaffFrameFlag);
+        CHECK(pic->setup.bottom_field_flag == bottom && !pic->setup.second_field);
+        ctx.codec->release(&ctx, true);
+
+        memset(ctx.picture, 0, ctx.codec->picture_size);
+        ctx.picture->target = surface;
+        CHECK(send_buffer(&ctx, VAPictureParameterBufferType, &params, sizeof params, 1)
+              == VA_STATUS_ERROR_INVALID_PARAMETER);
+        ctx.codec->release(&ctx, false);
+        params.ReferenceFrames[0] = params.CurrPic;
+        params.ReferenceFrames[0].flags |= VA_PICTURE_H264_SHORT_TERM_REFERENCE;
+        params.ReferenceFrames[0].frame_idx = params.frame_num;
+        params.CurrPic.flags = bottom ? VA_PICTURE_H264_TOP_FIELD : VA_PICTURE_H264_BOTTOM_FIELD;
+        ++params.frame_num;
+        CHECK(send_buffer(&ctx, VAPictureParameterBufferType, &params, sizeof params, 1)
+              == VA_STATUS_ERROR_INVALID_PARAMETER);
+        ctx.codec->release(&ctx, false);
+        --params.frame_num;
+        CHECK(!send_buffer(&ctx, VAPictureParameterBufferType, &params, sizeof params, 1));
+        CHECK(pic->base.part == NV_SECOND_FIELD && pic->setup.second_field);
+        CHECK(pic->setup.bottom_field_flag != bottom && !pic->base.refs[0]);
+        CHECK(pic->first_field.state == (1u << bottom) && pic->first_field.is_field);
+        CHECK(pic->first_field.FieldOrderCnt[0] == 4 + bottom);
+        CHECK(pic->first_field.FieldOrderCnt[1] == 4 + bottom);
+        ctx.codec->release(&ctx, true);
+    }
+    surface_unref(surface);
+    free(ctx.picture);
+    free(ctx.state);
+}
+
+int main(void)
+{
+    check_workspace();
+    rm_device dev = {0};
+    dev.profile.layout.supported_fourccs[0] = DRM_FORMAT_NV12;
+    dev.profile.layout.fourcc_count = 1;
+    nv_driver drv = { .rm = &dev };
+    VASurfaceID ids[3];
+    CHECK(!nv_va_surface_pool_init(&drv.surfaces));
+    CHECK(!nv_va_surface_pool_create(&drv.surfaces, &dev, VA_RT_FORMAT_YUV420,
+                                     448, 288, NULL, 0, 3, ids));
+    check_fields(&drv, ids[2]);
+    nv_va_context ctx = { .config.desc.profile = VAProfileH264High,
+                          .drv = &drv, .codec = &nv_va_h264_ops, .width = 400, .height = 272 };
+    ctx.picture = calloc(1, ctx.codec->picture_size);
+    CHECK(ctx.picture);
+    ctx.picture->target = nv_va_surface_pool_get(&drv.surfaces, ids[2]);
+    CHECK(ctx.picture->target && !ctx.codec->begin(&ctx));
+    VAPictureParameterBufferH264 params = {
+        .picture_width_in_mbs_minus1 = 24, .picture_height_in_mbs_minus1 = 16,
+        .seq_fields.bits = { .chroma_format_idc = 1, .frame_mbs_only_flag = 1 },
+        .pic_fields.bits = { .entropy_coding_mode_flag = 1, .transform_8x8_mode_flag = 1 },
+        .CurrPic = { .picture_id = ids[2], .TopFieldOrderCnt = 2, .BottomFieldOrderCnt = 2 },
+        .num_ref_frames = 2, .bit_depth_luma_minus8 = 2,
+    };
+    CHECK(send_buffer(&ctx, VAPictureParameterBufferType, &params, sizeof params, 1)
+          == VA_STATUS_ERROR_UNIMPLEMENTED);
+    params.bit_depth_luma_minus8 = 0;
+    params.seq_fields.bits.frame_mbs_only_flag = 0;
+    CHECK(send_buffer(&ctx, VAPictureParameterBufferType, &params, sizeof params, 1)
+          == VA_STATUS_ERROR_INVALID_PARAMETER); /* odd interlaced MB height */
+    params.seq_fields.bits.frame_mbs_only_flag = 1;
+    for (unsigned i = 0; i < NV_MAX_REFERENCES; ++i) {
+        params.ReferenceFrames[i].flags = VA_PICTURE_H264_INVALID;
+    }
+    params.ReferenceFrames[2] = (VAPictureH264){
+        .picture_id = ids[1], .flags = VA_PICTURE_H264_SHORT_TERM_REFERENCE,
+        .frame_idx = 1, .TopFieldOrderCnt = 4, .BottomFieldOrderCnt = 4,
+    };
+    params.ReferenceFrames[7] = (VAPictureH264){
+        .picture_id = ids[0], .flags = VA_PICTURE_H264_LONG_TERM_REFERENCE,
+    };
+    VAIQMatrixBufferH264 iq = {0};
+    iq.ScalingList4x4[2][9] = 15;
+    iq.ScalingList8x8[1][15] = 17;
+    CHECK(!send_buffer(&ctx, VAIQMatrixBufferType, &iq, sizeof iq, 1));
+    CHECK(!send_buffer(&ctx, VAPictureParameterBufferType, &params, sizeof params, 1));
+    nv_picture_h264 *pic = (nv_picture_h264 *)ctx.picture;
+    CHECK(pic->base.coded.width == 400 && pic->base.coded.height == 272);
+    CHECK(pic->base.refs[0] && pic->base.refs[1] && !pic->base.refs[2]);
+    CHECK(pic->setup.dpb[0].FieldOrderCnt[0] == 4 && pic->setup.dpb[1].is_long_term);
+    CHECK(pic->setup.WeightScale[2][2][1] == 15 && pic->setup.WeightScale8x8[1][1][7] == 17);
+    uint8_t data[] = { 0xff, 0x01, 0x81, 0, 0, 0, 1, 0x01, 0x82 };
+    VASliceParameterBufferH264 slices[] = {
+        { .slice_data_offset = 1, .slice_data_size = 2, .slice_type = 1 },
+        { .slice_data_offset = 3, .slice_data_size = 6, .slice_type = 1 },
+    };
+    CHECK(!send_buffer(&ctx, VASliceParameterBufferType, slices, sizeof *slices, 2));
+    CHECK(ctx.codec->finish(&ctx) == VA_STATUS_ERROR_INVALID_PARAMETER);
+    CHECK(!send_buffer(&ctx, VASliceDataBufferType, data, sizeof data, 1));
+    CHECK(!ctx.codec->finish(&ctx));
+    const uint8_t expected[10 + 16] = { 0, 0, 1, 1, 0x81, 0, 0, 1, 1, 0x82 };
+    nv_bitstream *stream = &ctx.picture->stream;
+    CHECK(pic->setup.stream_len == sizeof expected && pic->setup.slice_count == 2);
+    CHECK(stream->offsets[0] == 0 && stream->offsets[1] == 5 && stream->offsets[2] == 10);
+    CHECK(!memcmp(stream->data, expected, sizeof expected));
+    ctx.codec->release(&ctx, false);
+    surface_unref(ctx.picture->refs[0]);
+    surface_unref(ctx.picture->refs[1]);
+    surface_unref(ctx.picture->target);
+    free(stream->data);
+    free(stream->offsets);
+    free(ctx.picture);
+    nv_va_surface_pool_fini(&drv.surfaces);
+    return 0;
+}

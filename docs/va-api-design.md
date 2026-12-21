@@ -61,6 +61,7 @@ src/
 │   ├── mpeg2_nvdec.{c,h}     single-engine NVDEC
 │   ├── mpeg2_mspdec.{c,h}    split MSVLD/MSPDEC
 │   ├── vc1_nvdec.{c,h}  vc1_mspdec.{c,h}
+│   ├── h264_nvdec.{c,h}
 │   └── <codec>_<identifier>.{c,h}
 ├── rm/
 │   ├── device.c  profile.c  memory.c
@@ -570,7 +571,8 @@ alone does not prove the decoder still has valid reference state.
 | State | Proposed home | Constraint |
 |---|---|---|
 | AV1 saved CDF, temporal motion vectors and segmentation map | Three aligned ranges in a decoder entry for the reconstruction | [Current AV1 layout](../src/compat/decode/av1.c) uses 12 KiB plus NVIDIA's two [size macros](../open-gpu-doc/classes/video/nvdec_drv.h#L1678). At 3840×2160 this is 780 KiB |
-| H.264 and HEVC colocated motion vectors | Per-reference decoder storage if individually addressable | Investigate base-plus-index addressing. Reserve a contiguous context array if required |
+| [H.264 motion vectors](h264-nvdec.md#reference-lifetime-and-temporal-direct-prediction) | One contiguous decoder-owned array indexed by picture slot | Preserve DPB positions separately from picture slots. Backend state tracks writer sequences without retaining surface pointers |
+| HEVC colocated motion vectors | Per-reference decoder storage if individually addressable | Investigate base-plus-index addressing. Reserve a contiguous context array if required |
 | VP9 previous motion vectors, segmentation and probability state | Context while the current ping-pong scheme suffices | Move only state that follows a retained picture into per-reference storage |
 | MPEG-1/2, MPEG-4, VC-1 and VP8 | Context scratch by default | Establish which data must survive to reference a specific picture before allocating per-reference state |
 | AV1 film grain output | Separate display image when grain is requested | Keep the reconstruction grain-free for prediction. A full image is outside the aux budget |

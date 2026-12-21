@@ -6,6 +6,7 @@
 #include "driver.h"
 #include "decode/mpeg2.h"
 #include "decode/vc1.h"
+#include "decode/h264.h"
 
 #include "drm/layout.h"
 
@@ -140,6 +141,7 @@ int nv_va_profiles_resolve(nv_va_profiles *out, const rm_profile *profile,
     static const nv_va_codec_ops *const adapters[NV_DECODE_CODEC_COUNT] = {
         [NV_DECODE_CODEC_MPEG2] = &nv_va_mpeg2_ops,
         [NV_DECODE_CODEC_VC1] = &nv_va_vc1_ops,
+        [NV_DECODE_CODEC_H264] = &nv_va_h264_ops,
     };
     for (unsigned i = 0; i < NV_DECODE_CODEC_COUNT; ++i) {
         if (!adapters[i] || !decode_caps->codecs[i].supported) {

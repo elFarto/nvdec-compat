@@ -1,5 +1,5 @@
 /* Observe the displayed frames after filtering, including DRM PRIME hwmap.
- * Raw elementary-stream timestamps alone do not describe VC-1 pulldown. */
+ * Compare field order and repeats independently of packet timestamps. */
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <stdio.h>
@@ -19,12 +19,14 @@ int avcodec_send_frame(AVCodecContext *ctx, const AVFrame *frame)
     }
     int rc = send(ctx, frame);
     if (!rc && frame) {
-        if (!(frame->flags & AV_FRAME_FLAG_INTERLACED) ||
-            (frame->repeat_pict != 0 && frame->repeat_pict != 1)) {
-            fprintf(stderr, "Expected an interlaced picture with two or three fields\n");
+        if (frame->repeat_pict != 0 && frame->repeat_pict != 1) {
+            fprintf(stderr, "Unexpected repeat count %d\n", frame->repeat_pict);
             exit(EXIT_FAILURE);
         }
         const char *fields = frame->flags & AV_FRAME_FLAG_TOP_FIELD_FIRST ? "TBT" : "BTB";
+        if (!(frame->flags & AV_FRAME_FLAG_INTERLACED)) {
+            fields = "P";
+        }
         FILE *out = fopen(getenv("NV_TEST_CADENCE"), "a");
         if (!out || fprintf(out, "%.*s\n", 2 + frame->repeat_pict, fields) < 0 || fclose(out)) {
             perror("writing field cadence");

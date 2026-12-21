@@ -1,0 +1,305 @@
+#include "h264.h"
+
+#include <drm_fourcc.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "bitstream.h"
+#include "driver.h"
+#include "video/h264.h"
+
+typedef struct h264_pair {
+    VASurfaceID id;
+    unsigned frame_num;
+    bool pending, bottom;
+} h264_pair;
+
+typedef struct h264_picture {
+    nv_picture_h264 hw;
+    VASliceParameterBufferH264 *slices;
+    size_t count;
+    bool have_iq;
+    VASurfaceID id;
+} h264_picture;
+
+static VAStatus begin(nv_va_context *ctx)
+{
+    return ctx->picture->target->fourcc == DRM_FORMAT_NV12 ?
+        VA_STATUS_SUCCESS : VA_STATUS_ERROR_INVALID_SURFACE;
+}
+
+/* VA supplies parity but no first/second flag. Only a successfully
+ * submitted field can start a pair. Submission also verifies the last
+ * writer, sequence and coded size under the target surface lock. */
+static VAStatus field_parameters(nv_va_context *ctx, h264_picture *adapter,
+                                 const VAPictureParameterBufferH264 *va)
+{
+    nv_picture_h264 *pic = &adapter->hw;
+    nvdec_h264_pic_s *p = &pic->setup;
+    unsigned field = va->CurrPic.flags & (VA_PICTURE_H264_TOP_FIELD | VA_PICTURE_H264_BOTTOM_FIELD);
+    if (field != VA_PICTURE_H264_TOP_FIELD && field != VA_PICTURE_H264_BOTTOM_FIELD) {
+        return VA_STATUS_ERROR_INVALID_PARAMETER;
+    }
+    const h264_pair *pair = ctx->state;
+    adapter->id = va->CurrPic.picture_id;
+    nv_surface *current = nv_va_surface_pool_get(&ctx->drv->surfaces, adapter->id);
+    bool match = current == pic->base.target;
+    surface_unref(current);
+    if (!match) {
+        return VA_STATUS_ERROR_INVALID_SURFACE;
+    }
+    p->field_pic_flag = 1;
+    p->bottom_field_flag = field == VA_PICTURE_H264_BOTTOM_FIELD;
+    if (pair->pending && pair->id == adapter->id) {
+        if (pair->frame_num != va->frame_num || pair->bottom == p->bottom_field_flag) {
+            return VA_STATUS_ERROR_INVALID_PARAMETER;
+        }
+        pic->base.part = NV_SECOND_FIELD;
+        p->second_field = 1;
+    } else {
+        pic->base.part = NV_FIRST_FIELD;
+    }
+    return VA_STATUS_SUCCESS;
+}
+
+static VAStatus parameters(nv_va_context *ctx, const VAPictureParameterBufferH264 *va)
+{
+    h264_picture *adapter = (h264_picture *)ctx->picture;
+    nv_picture_h264 *pic = &adapter->hw;
+    const typeof(va->seq_fields.bits) seq = va->seq_fields.bits;
+    const typeof(va->pic_fields.bits) flags = va->pic_fields.bits;
+    unsigned width = va->picture_width_in_mbs_minus1 + 1;
+    unsigned height = va->picture_height_in_mbs_minus1 + 1;
+    if (pic->base.coded.width || width * 16 > ctx->width || height * 16 > ctx->height ||
+        va->num_ref_frames > NV_MAX_REFERENCES || seq.pic_order_cnt_type > 2 ||
+        seq.log2_max_frame_num_minus4 > 12 ||
+        (!seq.pic_order_cnt_type && seq.log2_max_pic_order_cnt_lsb_minus4 > 12)) {
+        return VA_STATUS_ERROR_INVALID_PARAMETER;
+    }
+    /* FMO is deprecated in libva. Reject it before submitting the slices. */
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+    bool slice_groups = va->num_slice_groups_minus1 != 0;
+#pragma GCC diagnostic pop
+    if (seq.chroma_format_idc != 1 || va->bit_depth_luma_minus8 || va->bit_depth_chroma_minus8 ||
+        slice_groups || flags.redundant_pic_cnt_present_flag) {
+        return VA_STATUS_ERROR_UNIMPLEMENTED;
+    }
+    if ((seq.frame_mbs_only_flag && (flags.field_pic_flag || seq.mb_adaptive_frame_field_flag)) ||
+        (!seq.frame_mbs_only_flag && (height & 1))) {
+        return VA_STATUS_ERROR_INVALID_PARAMETER;
+    }
+    nvdec_h264_pic_s *p = &pic->setup;
+    p->MbaffFrameFlag = seq.mb_adaptive_frame_field_flag && !flags.field_pic_flag;
+    if (flags.field_pic_flag) {
+        VAStatus status = field_parameters(ctx, adapter, va);
+        if (status) {
+            return status;
+        }
+    }
+    pic->base.coded = (nv_dimensions){ width * 16, height * 16 };
+    pic->max_refs = va->num_ref_frames;
+    p->PicWidthInMbs = width;
+    p->FrameHeightInMbs = height;
+    p->frame_mbs_only_flag = seq.frame_mbs_only_flag;
+    p->chroma_format_idc = seq.chroma_format_idc;
+    p->log2_max_frame_num_minus4 = seq.log2_max_frame_num_minus4;
+    p->pic_order_cnt_type = seq.pic_order_cnt_type;
+    p->log2_max_pic_order_cnt_lsb_minus4 = seq.pic_order_cnt_type ? 0 :
+        seq.log2_max_pic_order_cnt_lsb_minus4;
+    p->delta_pic_order_always_zero_flag = seq.delta_pic_order_always_zero_flag;
+    p->direct_8x8_inference_flag = seq.direct_8x8_inference_flag;
+    p->entropy_coding_mode_flag = flags.entropy_coding_mode_flag;
+    p->pic_order_present_flag = flags.pic_order_present_flag;
+    p->deblocking_filter_control_present_flag = flags.deblocking_filter_control_present_flag;
+    p->transform_8x8_mode_flag = flags.transform_8x8_mode_flag;
+    p->weighted_pred_flag = flags.weighted_pred_flag;
+    p->weighted_bipred_idc = flags.weighted_bipred_idc;
+    p->constrained_intra_pred_flag = flags.constrained_intra_pred_flag;
+    p->ref_pic_flag = flags.reference_pic_flag;
+    p->pic_init_qp_minus26 = va->pic_init_qp_minus26;
+    p->chroma_qp_index_offset = va->chroma_qp_index_offset;
+    p->second_chroma_qp_index_offset = va->second_chroma_qp_index_offset;
+    p->frame_num = va->frame_num;
+    p->CurrFieldOrderCnt[0] = va->CurrPic.TopFieldOrderCnt;
+    p->CurrFieldOrderCnt[1] = va->CurrPic.BottomFieldOrderCnt;
+
+    /* NVDEC constructs the prediction lists from the DPB and coded slices. */
+    unsigned n = 0;
+    for (unsigned i = 0; i < NV_MAX_REFERENCES; ++i) {
+        const VAPictureH264 *ref = &va->ReferenceFrames[i];
+        if ((ref->flags & VA_PICTURE_H264_INVALID) || ref->picture_id == VA_INVALID_SURFACE) {
+            continue;
+        }
+        unsigned fields = 0;
+        if (ref->flags & VA_PICTURE_H264_TOP_FIELD) {
+            fields |= 1;
+        }
+        if (ref->flags & VA_PICTURE_H264_BOTTOM_FIELD) {
+            fields |= 2;
+        }
+        if (!fields) {
+            fields = 3;
+        }
+        bool long_term = ref->flags & VA_PICTURE_H264_LONG_TERM_REFERENCE;
+        unsigned marking = long_term ? 2 : 1;
+        nvdec_dpb_entry_s entry = {
+            .state = fields, .is_long_term = long_term, .is_field = fields != 3,
+            .top_field_marking = fields & 1 ? marking : 0,
+            .bottom_field_marking = fields & 2 ? marking : 0,
+            .FieldOrderCnt = { ref->TopFieldOrderCnt, ref->BottomFieldOrderCnt },
+            .FrameIdx = ref->frame_idx,
+        };
+        /* FFmpeg includes the first reference field in the second field's
+         * DPB. The target is already pinned and locked by the submit path. */
+        if (p->second_field && ref->picture_id == adapter->id) {
+            if (pic->first_field.state || fields != (p->bottom_field_flag ? 1u : 2u)) {
+                return VA_STATUS_ERROR_INVALID_PARAMETER;
+            }
+            entry.FieldOrderCnt[p->bottom_field_flag] = entry.FieldOrderCnt[!p->bottom_field_flag];
+            pic->first_field = entry;
+            continue;
+        }
+        if (n >= pic->max_refs) {
+            return VA_STATUS_ERROR_INVALID_PARAMETER;
+        }
+        pic->base.refs[n] = nv_va_nv12_reference(ctx, ref->picture_id);
+        if (!pic->base.refs[n]) {
+            return VA_STATUS_ERROR_INVALID_SURFACE;
+        }
+        p->dpb[n++] = entry;
+    }
+    return VA_STATUS_SUCCESS;
+}
+
+static VAStatus slice_data(h264_picture *pic, const uint8_t *data, size_t size)
+{
+    static const uint8_t prefix[] = { 0, 0, 1 };
+    nv_bitstream *stream = &pic->hw.base.stream;
+    if (!pic->count || !pic->hw.base.coded.width) {
+        return VA_STATUS_ERROR_INVALID_PARAMETER;
+    }
+    for (size_t i = 0; i < pic->count; ++i) {
+        const VASliceParameterBufferH264 *s = &pic->slices[i];
+        size_t offset = s->slice_data_offset, len = s->slice_data_size;
+        if (offset > size || len > size - offset || !len ||
+            s->slice_data_bit_offset > len * 8ull || s->slice_type > 9 ||
+            s->num_ref_idx_l0_active_minus1 > 31 || s->num_ref_idx_l1_active_minus1 > 31) {
+            return VA_STATUS_ERROR_INVALID_PARAMETER;
+        }
+        if (s->slice_data_flag != VA_SLICE_DATA_FLAG_ALL || s->slice_type % 5 > 2) {
+            return VA_STATUS_ERROR_UNIMPLEMENTED;
+        }
+        /* VA normally supplies the escaped NAL starting with its header. */
+        const uint8_t *nal = data + offset;
+        if (len >= 4 && !nal[0] && !memcmp(nal + 1, prefix, 3)) {
+            ++nal;
+            --len;
+        }
+        if (len >= 3 && !memcmp(nal, prefix, 3)) {
+            nal += 3;
+            len -= 3;
+        }
+        if (len < 2 || (nal[0] & 0x80) || ((nal[0] & 31) != 1 && (nal[0] & 31) != 5)) {
+            return VA_STATUS_ERROR_INVALID_PARAMETER;
+        }
+        if (!stream->count) {
+            pic->hw.setup.num_ref_idx_l0_active_minus1 = s->num_ref_idx_l0_active_minus1;
+            pic->hw.setup.num_ref_idx_l1_active_minus1 = s->num_ref_idx_l1_active_minus1;
+        }
+        VAStatus status = nv_va_bitstream_slice(stream, prefix, sizeof prefix,
+                                                VA_SLICE_DATA_FLAG_BEGIN);
+        if (!status) {
+            status = nv_va_bitstream_slice(stream, nal, len, VA_SLICE_DATA_FLAG_END);
+        }
+        if (status) {
+            return status;
+        }
+    }
+    pic->count = 0;
+    return VA_STATUS_SUCCESS;
+}
+
+static VAStatus process_buffer(nv_va_context *ctx, const nv_va_buffer *buffer)
+{
+    h264_picture *pic = (h264_picture *)ctx->picture;
+    switch (buffer->type) {
+    case VAPictureParameterBufferType:
+        if (buffer->size != sizeof(VAPictureParameterBufferH264) || buffer->count != 1) {
+            return VA_STATUS_ERROR_INVALID_BUFFER;
+        }
+        return parameters(ctx, buffer->data);
+    case VAIQMatrixBufferType: {
+        const VAIQMatrixBufferH264 *iq = buffer->data;
+        if (buffer->size != sizeof *iq || buffer->count != 1 || pic->have_iq) {
+            return VA_STATUS_ERROR_INVALID_BUFFER;
+        }
+        memcpy(pic->hw.setup.WeightScale, iq->ScalingList4x4, sizeof iq->ScalingList4x4);
+        memcpy(pic->hw.setup.WeightScale8x8, iq->ScalingList8x8, sizeof iq->ScalingList8x8);
+        pic->have_iq = true;
+        return VA_STATUS_SUCCESS;
+    }
+    case VASliceParameterBufferType: {
+        if (buffer->size != sizeof *pic->slices ||
+            buffer->count > SIZE_MAX / sizeof *pic->slices - pic->count) {
+            return VA_STATUS_ERROR_INVALID_BUFFER;
+        }
+        size_t count = pic->count + buffer->count;
+        void *slices = realloc(pic->slices, count * sizeof *pic->slices);
+        if (!slices) {
+            return VA_STATUS_ERROR_ALLOCATION_FAILED;
+        }
+        pic->slices = slices;
+        memcpy(pic->slices + pic->count, buffer->data, buffer->count * sizeof *pic->slices);
+        pic->count = count;
+        return VA_STATUS_SUCCESS;
+    }
+    case VASliceDataBufferType:
+        return slice_data(pic, buffer->data, (size_t)buffer->size * buffer->count);
+    default:
+        return VA_STATUS_ERROR_UNSUPPORTED_BUFFERTYPE;
+    }
+}
+
+static VAStatus finish(nv_va_context *ctx)
+{
+    static const uint8_t padding[16] = {0};
+    h264_picture *pic = (h264_picture *)ctx->picture;
+    nv_bitstream *stream = &ctx->picture->stream;
+    nvdec_h264_pic_s *p = &pic->hw.setup;
+    if (!pic->have_iq || pic->count || !p->PicWidthInMbs ||
+        stream->count > (unsigned)p->PicWidthInMbs * p->FrameHeightInMbs /
+                        (p->field_pic_flag || p->MbaffFrameFlag ? 2 : 1)) {
+        return VA_STATUS_ERROR_INVALID_PARAMETER;
+    }
+    VAStatus status = nv_va_bitstream_finish(stream, padding, sizeof padding);
+    if (!status) {
+        p->stream_len = stream->size;
+        p->slice_count = stream->count;
+    }
+    return status;
+}
+
+static void release(nv_va_context *ctx, bool submitted)
+{
+    h264_picture *pic = (h264_picture *)ctx->picture;
+    if (submitted) {
+        h264_pair *pair = ctx->state;
+        *pair = (h264_pair){
+            .pending = pic->hw.base.part == NV_FIRST_FIELD,
+            .id = pic->id, .frame_num = pic->hw.setup.frame_num,
+            .bottom = pic->hw.setup.bottom_field_flag,
+        };
+    }
+    free(pic->slices);
+}
+
+const nv_va_codec_ops nv_va_h264_ops = {
+    .state_size = sizeof(h264_pair),
+    .picture_size = sizeof(h264_picture),
+    .surface_attributes = nv_va_nv12_attributes,
+    .begin = begin,
+    .process_buffer = process_buffer,
+    .finish = finish,
+    .release = release,
+};

@@ -167,7 +167,7 @@ keeps the B pair's BFRACTION and changes FPTYPE. For ilaced_twomv, Table
 82 permits reusing the opening frame's I body with BI PTYPE. Neither
 replacement changes the anchor sequence.
 
-The [cadence check](../tests/va_vc1_cadence.c) observes frames passed to
+The [cadence check](../tests/va_cadence.c) observes frames passed to
 FFmpeg's output encoder after filtering. It records interlace, field order
 and `repeat_pict` as TB, TBT, BT or BTB. The script compares the software
 sequence with the generator's expected order, then compares VA-API after

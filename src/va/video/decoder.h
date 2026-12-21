@@ -56,6 +56,7 @@ typedef struct nv_decoder_ops {
 struct nv_decoder {
     const nv_decoder_ops *ops;
     bool opened;
+    void *private_data; /* backend state, owned between open and close */
     rm_device *dev;
     nv_dimensions coded;  /* last successful picture */
     nv_channel *channel;
