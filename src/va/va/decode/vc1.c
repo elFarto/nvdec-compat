@@ -35,13 +35,21 @@ static VAStatus parameters(nv_va_context *ctx, const VAPictureParameterBufferVC1
     pic->type = va->picture_fields.bits.picture_type;
     if (seq.interlace || va->picture_fields.bits.frame_coding_mode ||
         va->range_mapping_fields.bits.luma_flag || va->range_mapping_fields.bits.chroma_flag ||
-        (pic->type != PTYPE_I && pic->type != PTYPE_P && pic->type != PTYPE_SKIPPED)) {
+        pic->type > PTYPE_SKIPPED) {
         return VA_STATUS_ERROR_UNIMPLEMENTED;
     }
     pic->base.coded = (nv_dimensions){ width, height };
-    if (pic->type != PTYPE_I) {
+    /* BI is intra-coded even when the client supplies both anchor IDs. */
+    if (pic->type != PTYPE_I && pic->type != PTYPE_BI) {
         pic->base.refs[VC1_FORWARD] = nv_va_nv12_reference(ctx, va->forward_reference_picture);
         if (!pic->base.refs[VC1_FORWARD]) {
+            return VA_STATUS_ERROR_INVALID_SURFACE;
+        }
+    }
+
+    if (pic->type == PTYPE_B) {
+        pic->base.refs[VC1_BACKWARD] = nv_va_nv12_reference(ctx, va->backward_reference_picture);
+        if (!pic->base.refs[VC1_BACKWARD]) {
             return VA_STATUS_ERROR_INVALID_SURFACE;
         }
     }

@@ -4,6 +4,7 @@
 #include <drm_fourcc.h>
 
 #include "decode/vc1.h"
+#include "driver.h"
 #include "nvdec/vc1_nvdec.h"
 #include "video/vc1.h"
 
@@ -42,9 +43,66 @@ static VAStatus send_buffer(nv_va_context *ctx, VABufferType type,
     return ctx->codec->process_buffer(ctx, &buffer);
 }
 
+static void check_references(void)
+{
+    rm_device dev = {0};
+    dev.profile.layout.supported_fourccs[0] = DRM_FORMAT_NV12;
+    dev.profile.layout.fourcc_count = 1;
+    nv_driver drv = { .rm = &dev };
+    VASurfaceID ids[3];
+    CHECK(!nv_va_surface_pool_init(&drv.surfaces));
+    CHECK(!nv_va_surface_pool_create(&drv.surfaces, &dev, VA_RT_FORMAT_YUV420,
+                                     320, 240, NULL, 0, 3, ids));
+    nv_surface *past = nv_va_surface_pool_get(&drv.surfaces, ids[0]);
+    nv_surface *future = nv_va_surface_pool_get(&drv.surfaces, ids[1]);
+    nv_surface *target = nv_va_surface_pool_get(&drv.surfaces, ids[2]);
+    CHECK(past && future && target);
+    nv_va_context ctx = { .drv = &drv, .codec = &nv_va_vc1_ops, .width = 320, .height = 240 };
+    const struct {
+        syntax_vc1_ptype_e type;
+        VASurfaceID forward, backward;
+        VAStatus status;
+    } cases[] = {
+        { PTYPE_B, ids[0], ids[1], VA_STATUS_SUCCESS },
+        { PTYPE_B, VA_INVALID_ID, ids[1], VA_STATUS_ERROR_INVALID_SURFACE },
+        { PTYPE_B, ids[0], VA_INVALID_ID, VA_STATUS_ERROR_INVALID_SURFACE },
+        { PTYPE_B, ids[0], ids[2], VA_STATUS_ERROR_INVALID_SURFACE },
+        { PTYPE_BI, ids[0], ids[1], VA_STATUS_SUCCESS },
+        { PTYPE_BI, VA_INVALID_ID, VA_INVALID_ID, VA_STATUS_SUCCESS },
+    };
+    for (unsigned i = 0; i < sizeof cases / sizeof *cases; ++i) {
+        ctx.picture = calloc(1, ctx.codec->picture_size);
+        CHECK(ctx.picture);
+        ctx.picture->target = target;
+        VAPictureParameterBufferVC1 params = {
+            .coded_width = 320, .coded_height = 240,
+            .sequence_fields.bits.profile = 3,
+            .picture_fields.bits.picture_type = cases[i].type,
+            .forward_reference_picture = cases[i].forward,
+            .backward_reference_picture = cases[i].backward,
+        };
+        CHECK(send_buffer(&ctx, VAPictureParameterBufferType, &params, sizeof params, 1)
+              == cases[i].status);
+        if (!cases[i].status) {
+            bool b = cases[i].type == PTYPE_B;
+            CHECK(ctx.picture->refs[VC1_FORWARD] == (b ? past : NULL));
+            CHECK(ctx.picture->refs[VC1_BACKWARD] == (b ? future : NULL));
+        }
+        ctx.codec->release(&ctx, false);
+        surface_unref(ctx.picture->refs[VC1_FORWARD]);
+        surface_unref(ctx.picture->refs[VC1_BACKWARD]);
+        free(ctx.picture);
+    }
+    surface_unref(target);
+    surface_unref(future);
+    surface_unref(past);
+    nv_va_surface_pool_fini(&drv.surfaces);
+}
+
 int main(void)
 {
     check_workspace();
+    check_references();
     nv_surface target = { .width = 768, .height = 512, .fourcc = DRM_FORMAT_NV12 };
     nv_va_context ctx = { .codec = &nv_va_vc1_ops, .width = 720, .height = 480 };
     ctx.picture = calloc(1, ctx.codec->picture_size);
@@ -54,7 +112,7 @@ int main(void)
     VAPictureParameterBufferVC1 params = {
         .coded_width = 720, .coded_height = 480,
         .sequence_fields.bits = { .profile = 3, .overlap = 1 },
-        .picture_fields.bits.picture_type = PTYPE_B,
+        .picture_fields.bits.picture_type = 5, /* reserved */
     };
     CHECK(send_buffer(&ctx, VAPictureParameterBufferType, &params, sizeof params, 1)
           == VA_STATUS_ERROR_UNIMPLEMENTED);

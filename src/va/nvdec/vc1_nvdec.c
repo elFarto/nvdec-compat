@@ -44,6 +44,9 @@ static int vc1_nvdec_decode(nv_decoder *dec, const nv_picture *picture,
     uint32_t width = (picture->coded.width + 15) / 16;
     uint32_t height = (picture->coded.height + 15) / 16;
     vc1_workspace workspace = vc1_nvdec_workspace(width, height);
+    /* In decode order the most recent anchor supplies the co-located
+     * vectors for all following direct B pictures. Keep this region
+     * intact across B and BI submissions, including input growth. */
     int rc = nv_decoder_reserve_aux(dec, workspace.bytes);
     if (rc) {
         return rc;
@@ -60,10 +63,13 @@ static int vc1_nvdec_decode(nv_decoder *dec, const nv_picture *picture,
 
     uint64_t base = dec->gpu.va, aux = dec->aux.va;
     uint64_t dest = bindings->target.va;
-    nv_image_view ref = bindings->refs[VC1_FORWARD];
-    uint64_t forward = ref.size ? ref.va : dest;
-    if (((base | aux | dest | forward) & (UNIT - 1)) ||
-        ((base + input + stream->size - 1) | (aux + workspace.bytes - 1) | dest | forward) >> 40) {
+    nv_image_view past = bindings->refs[VC1_FORWARD];
+    nv_image_view future = bindings->refs[VC1_BACKWARD];
+    uint64_t forward = past.size ? past.va : dest;
+    uint64_t backward = future.size ? future.va : dest;
+    uint64_t surfaces = dest | forward | backward;
+    if (((base | aux | surfaces) & (UNIT - 1)) ||
+        ((base + input + stream->size - 1) | (aux + workspace.bytes - 1) | surfaces) >> 40) {
         return -EOVERFLOW;
     }
 
@@ -104,10 +110,10 @@ static int vc1_nvdec_decode(nv_decoder *dec, const nv_picture *picture,
         { NVC9B0_SET_NVDEC_STATUS_OFFSET, (base + status_offset) / UNIT },
         { NVC9B0_SET_PICTURE_LUMA_OFFSET0, dest / UNIT },
         { NVC9B0_SET_PICTURE_LUMA_OFFSET1, forward / UNIT },
-        { NVC9B0_SET_PICTURE_LUMA_OFFSET2, dest / UNIT },
+        { NVC9B0_SET_PICTURE_LUMA_OFFSET2, backward / UNIT },
         { NVC9B0_SET_PICTURE_CHROMA_OFFSET0, dest / UNIT },
         { NVC9B0_SET_PICTURE_CHROMA_OFFSET1, forward / UNIT },
-        { NVC9B0_SET_PICTURE_CHROMA_OFFSET2, dest / UNIT },
+        { NVC9B0_SET_PICTURE_CHROMA_OFFSET2, backward / UNIT },
         { NVC9B0_SET_DISPLAY_BUF_LUMA_OFFSET, dest / UNIT },
         { NVC9B0_SET_DISPLAY_BUF_CHROMA_OFFSET, dest / UNIT },
         { NVC9B0_EXECUTE, DRF_DEF(C9B0, _EXECUTE, _NOTIFY, _DISABLE) },

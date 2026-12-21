@@ -51,7 +51,7 @@ The compact descriptor carries bucket size `3 * width_mb`, ring size, strides, p
 ## VA-API on RTX 5070
 
 The [VA frontend](../src/va/va/decode/vc1.c) accepts progressive Advanced
-Profile I, P and skipped pictures. It maps VA profile 3 to firmware profile 2,
+Profile I, P, B, BI and skipped pictures. It maps VA profile 3 to firmware profile 2,
 keeps the escaped picture payload, and supplies one start code per slice.
 The first uses `00 00 01 0d` and subsequent slices use `00 00 01 0b`.
 Offsets include these markers. The VA bitplane buffer contains decoded
@@ -80,8 +80,34 @@ allocation rounding and against the setup and method traces.
 
 The driver packs these regions into one decoder-owned VRAM allocation.
 It stays mapped across pictures independently of the growable input
-mapping. This lifetime is tested for the single forward reference path.
-B pictures may require different ownership.
+mapping. The co-located data must survive until all B pictures using the latest
+anchor have finished decoding.
+
+### B and BI pictures
+
+For progressive VC-1 in decode order, one co-located buffer per decoder
+suffices. The future anchor in display order has already been decoded when
+the client submits a B picture. Its motion vectors supply direct prediction.
+The image slots are 0 for the destination, 1 for the past anchor and 2 for
+the future anchor. A BI picture is intra-coded and requires no reference
+surfaces, even when FFmpeg supplies both IDs. FFmpeg handles presentation
+order and the delayed final anchor.
+
+On the 5070, R620 CUVID rotated the two anchor addresses and kept
+`SET_COLOC_DATA_OFFSET` at the same address across all 72 submissions.
+As a negative control on an earlier version of the fixture, redirecting
+only B pictures to an unused co-located region produced a luma mismatch
+on the first direct B picture. Keeping the original region through a
+B, BI, B group worked. This assumes normal VC-1 decode order. A client
+that returns to an older future anchor after decoding a newer one would
+need the corresponding saved state.
+
+The [fixture generator](../tests/gen-vc1-b.py) inserts three non-reference
+pictures after each coded P in SA00050. Direct B pictures at one quarter
+and three quarters bracket either a BI made from the initial I payload
+or a B mixing forward, backward and interpolated prediction. The B
+macroblocks have no residual. The libva trace contained one I, 14 coded P,
+15 skipped, 35 B and seven BI pictures. The generated stream is temporary.
 
 ### Hardware regression
 
@@ -97,11 +123,17 @@ files in the build directory. Pass a third argument to use an existing
 sample directory. FFmpeg decodes once in software and once through VA-API.
 The test imports both DMA-BUF layers into EGL and reads back the visible
 pixels in display order. Only the test performs readback. On the RTX 5070
-both modes matched all 135 NV12 frames exactly using modifier
-`0x0300000000606011`. A separate CUVID download also matched the software
-reference. The two larger streams exercise multiple slices per picture.
+both modes matched all 207 NV12 frames (135 original and 72 generated)
+exactly using modifier `0x0300000000606011`. The two larger streams
+exercise multiple slices per picture.
 
-Simple/Main (WMV3), B/BI pictures, interlaced sequences, range mapping and
+A separate FFmpeg CUDA/CUVID download matched the four original streams
+and 65 of 72 generated pictures. All seven BI pictures differed from
+software, which reconstructed the original I image as expected. The
+direct VA path matched software on those pictures too. The cause of
+the CUDA/CUVID difference remains undetermined.
+
+Simple/Main (WMV3), interlaced sequences, range mapping and
 fragmented slices are outside this implementation. VA reports picture
 post-processing but lacks a separate sequence POSTPROCFLAG. Inferring the
 flag from nonzero picture post-processing is unverified for streams that

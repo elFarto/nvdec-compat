@@ -5,7 +5,7 @@
 
 #include "picture.h"
 
-enum { VC1_FORWARD };
+enum { VC1_FORWARD, VC1_BACKWARD };
 
 typedef struct nv_picture_vc1 {
     nv_picture base;

@@ -92,8 +92,9 @@ The direct suite uses two moving 640×360 elementary streams and imports the ori
 ## VC-1
 
 The [VA-API driver](vc1-nvdec.md#va-api-on-rtx-5070) on GB205 with
-620.85.02 passed all 135 frames across four progressive Advanced Profile
-FATE streams, including multi-slice pictures. Both normal and split-plane
+620.85.02 passed 135 frames across four progressive Advanced Profile
+FATE streams and 72 frames in the generated B/BI stream, including
+direct B prediction across intervening BI pictures. Both normal and split-plane
 DMA-BUF exports matched software NV12 byte for byte through native EGL.
 The compatibility suite below uses a shorter, single-slice fixture.
 
@@ -102,7 +103,7 @@ GP106 on 580.196.11 and GB205 on 615.78.08 matched VDPAU on all 12 progressive A
 | Feature to cover | Support and fixture notes |
 | --- | --- |
 | Simple/Main WMV3 and Advanced Profile VC-1 | Advanced Profile elementary sequence and entry-point headers verified. Simple/Main WMV3 with codec extradata remains open |
-| I, P, B, BI and skipped pictures | I, coded P and skipped pictures verified with one past reference. B/BI and reordering remain open |
+| I, P, B, BI and skipped pictures | I, coded P and skipped pictures verified with one past reference. VA-API verified 35 B and 7 BI pictures in display order. B pictures with coded residuals remain open |
 | Progressive, frame-interlace and field-interlace | Progressive NV12 verified through native EGL. Field orders, mixed coding, field references and pull-down remain open |
 | Motion precision and modes, multi-vector blocks, intensity compensation and reference distances | Cover quarter-sample, mixed and direct motion, past/future reference selection and per-field state |
 | Bitplanes and macroblock modes | Cover raw and coded skip/direct, motion mode, field, transform and AC prediction planes as applicable to the profile |

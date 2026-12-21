@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Compare the four progressive FFmpeg FATE streams with FFmpeg software decode in display order.
+# Compare progressive VC-1 streams with FFmpeg software decode in display order.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 build=$(realpath "${1:-build}")
@@ -8,16 +8,21 @@ samples=${3:-$build/vc1-samples}
 mkdir -p "$samples"
 meson compile -C "$build" va va-mpeg2-egl
 tmp=$(mktemp -d)
-trap 'rm -f "$tmp/ref.nv12" "$tmp/sample"; rmdir "$tmp"' EXIT
+trap 'rm -f "$tmp/b-bi.vc1" "$tmp/ref.nv12" "$tmp/sample"; rmdir "$tmp"' EXIT
 check_stream() {
-    local input="$samples/$1.vc1" output
-    echo "$input"
+    local input="$samples/$1.vc1"
     if [[ ! -f "$input" ]]; then
         curl -fsSL --max-time 60 "https://fate-suite.ffmpeg.org/vc1/$1.vc1" -o "$tmp/sample"
         printf '%s  %s\n' "$4" "$tmp/sample" | sha256sum --check --status
         mv "$tmp/sample" "$input"
     fi
     printf '%s  %s\n' "$4" "$input" | sha256sum --check --status
+    compare "$input" "$2" "$3"
+}
+
+compare() {
+    local input=$1 output
+    echo "$input"
     ffmpeg -nostdin -v error -xerror -hwaccel none \
         -i "$input" -vf format=nv12 -fps_mode passthrough \
         -f rawvideo -y "$tmp/ref.nv12"
@@ -36,3 +41,5 @@ check_stream SA00040 176x144 15 898035e63cfe0ddb1cc2c8749d7dafdfcc1b12fe5dac7e5b
 check_stream SA00050 320x240 30 29cf8bebc87be73a1b7a6169aff4c1c36d8891a20c200da7676560fefe3e461c
 check_stream SA10091 720x480 30 c60a0da89873b40d7e436f1c29757c6cc71f3c51f2ac2ea8c6bd023762c94b6c
 check_stream SA20021 704x480 60 99098ebb84a71b3a62d48988d79169843d73dbfd12c620961ab5f1973a9f1b05
+python3 tests/gen-vc1-b.py "$samples/SA00050.vc1" "$tmp/b-bi.vc1"
+compare "$tmp/b-bi.vc1" 320x240 72
