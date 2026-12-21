@@ -31,6 +31,22 @@ vc1_workspace vc1_nvdec_workspace(uint32_t width, uint32_t height)
     };
 }
 
+static int vc1_nvdec_plan(const nv_decoder *dec, const nv_picture *picture,
+                          const nv_surface_alloc *dst, const nv_surface_alloc *display_dst,
+                          nv_decode_plan *plan)
+{
+    const nv_picture_vc1 *pic = (const nv_picture_vc1 *)picture;
+    const nvdec_display_param_s *map = &pic->setup.displayPara;
+    if (display_dst || (map->VC1MapUVFlag && !map->VC1MapYFlag)) {
+        return -ENOTSUP;
+    }
+    if (!map->VC1MapYFlag) {
+        return nvdec_plan_nv12(dec, picture, dst, NULL, plan);
+    }
+    /* ST 421 sections 6.2.15-16 scale display samples outside prediction. */
+    return nvdec_plan_display_nv12(dec, picture, dst, NULL, plan);
+}
+
 static int vc1_nvdec_open(nv_decoder *dec)
 {
     return nvdec_open(dec, NVC9B0_SET_APPLICATION_ID_ID_VC1);
@@ -67,7 +83,10 @@ static int vc1_nvdec_decode(nv_decoder *dec, const nv_picture *picture,
     nv_image_view future = bindings->refs[VC1_BACKWARD];
     uint64_t forward = past.size ? past.va : dest;
     uint64_t backward = future.size ? future.va : dest;
-    uint64_t surfaces = dest | forward | backward;
+    const nv_image_view *display = &bindings->display;
+    uint64_t display_y = display->size ? display->va : dest;
+    uint64_t display_uv = display->size ? display->va + display->layout->planes[1].offset : dest;
+    uint64_t surfaces = dest | forward | backward | display_y | display_uv;
     if (((base | aux | surfaces) & (UNIT - 1)) ||
         ((base + input + stream->size - 1) | (aux + workspace.bytes - 1) | surfaces) >> 40) {
         return -EOVERFLOW;
@@ -87,6 +106,16 @@ static int vc1_nvdec_decode(nv_decoder *dec, const nv_picture *picture,
     p->chroma_top_offset = uv->offset / UNIT;
     p->chroma_frame_offset = p->chroma_top_offset;
     p->chroma_bot_offset = (uv->offset + uv->pitch * uv->padded_rows / 2) / UNIT;
+    if (display->size) {
+        nvdec_display_param_s *out = &p->displayPara;
+        out->enableTFOutput = 1;
+        /* CUVID supplies the low byte of the common pitch here. */
+        out->OutStride = y->pitch & 0xff;
+        out->TilingFormat = 1;
+        out->OutputStructure = picture->part != NV_FRAME;
+        out->OutputBottom[0] = p->luma_bot_offset;
+        out->OutputBottom[1] = p->chroma_bot_offset - p->chroma_top_offset;
+    }
     nvdec_status_s *status = (void *)(mem + status_offset);
     memset(status, 0, sizeof *status);
     memcpy(mem + table, stream->offsets, table_bytes);
@@ -114,8 +143,8 @@ static int vc1_nvdec_decode(nv_decoder *dec, const nv_picture *picture,
         { NVC9B0_SET_PICTURE_CHROMA_OFFSET0, dest / UNIT },
         { NVC9B0_SET_PICTURE_CHROMA_OFFSET1, forward / UNIT },
         { NVC9B0_SET_PICTURE_CHROMA_OFFSET2, backward / UNIT },
-        { NVC9B0_SET_DISPLAY_BUF_LUMA_OFFSET, dest / UNIT },
-        { NVC9B0_SET_DISPLAY_BUF_CHROMA_OFFSET, dest / UNIT },
+        { NVC9B0_SET_DISPLAY_BUF_LUMA_OFFSET, display_y / UNIT },
+        { NVC9B0_SET_DISPLAY_BUF_CHROMA_OFFSET, display_uv / UNIT },
         { NVC9B0_EXECUTE, DRF_DEF(C9B0, _EXECUTE, _NOTIFY, _DISABLE) },
     };
     enum { count = sizeof commands / sizeof *commands };
@@ -145,7 +174,7 @@ const nv_decoder_ops nv_vc1_nvdec_ops = {
     .codec = NV_DECODE_CODEC_VC1,
     .probe = nvdec_probe_nv12,
     .open = vc1_nvdec_open,
-    .plan = nvdec_plan_nv12,
+    .plan = vc1_nvdec_plan,
     .reference_compatible = nv_decode_matching_reference,
     .decode = vc1_nvdec_decode,
     .close = nv_decoder_release,

@@ -1,3 +1,4 @@
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -191,8 +192,35 @@ static void check_interlace(void)
     }
 }
 
+static void check_range_mapping(void)
+{
+    nv_surface_alloc dst = {
+        .layout = {
+            .width = 320, .height = 240, .fourcc = DRM_FORMAT_NV12,
+            .plane_count = 2, .object_count = 1,
+            .planes = { { .pitch = 320, .padded_rows = 256 },
+                        { .pitch = 320, .padded_rows = 128, .offset = 320 * 256 } },
+            .image_size = 320 * 384, .allocation_size = 131072,
+            .modifier = DRM_FORMAT_MOD_NVIDIA_BLOCK_LINEAR_2D(0, 1, 2, 6, 1),
+        },
+        .image_kind = NV_IMAGE_BLOCK_LINEAR, .kind = RM_MEMORY_KIND_LOCAL,
+        .memory_flags = RM_MEMORY_BLOCK_LINEAR, .exportable = true,
+    };
+    nv_picture_vc1 pic = { .base.coded = { 320, 240 } };
+    nv_decode_plan plan;
+    CHECK(!nv_vc1_nvdec_ops.plan(NULL, &pic.base, &dst, NULL, &plan));
+    CHECK(plan.output == NV_OUTPUT_DIRECT && !plan.display.layout.fourcc);
+    pic.setup.displayPara.VC1MapUVFlag = 1;
+    CHECK(nv_vc1_nvdec_ops.plan(NULL, &pic.base, &dst, NULL, &plan) == -ENOTSUP);
+    pic.setup.displayPara.VC1MapYFlag = 1;
+    CHECK(!nv_vc1_nvdec_ops.plan(NULL, &pic.base, &dst, NULL, &plan));
+    CHECK(plan.output == NV_OUTPUT_DIRECT && surface_spec_matches(&plan.display, &dst));
+    CHECK(!plan.reconstruction.exportable);
+}
+
 int main(void)
 {
+    check_range_mapping();
     check_interlace();
     check_wmv3(VAProfileVC1Simple, 0);
     check_wmv3(VAProfileVC1Main, 0);
@@ -218,6 +246,12 @@ int main(void)
     CHECK(send_buffer(&ctx, VAPictureParameterBufferType, &params, sizeof params, 1)
           == VA_STATUS_ERROR_UNIMPLEMENTED);
     params.picture_fields.bits.frame_coding_mode = 0;
+    params.range_mapping_fields.bits.chroma_flag = 1;
+    CHECK(send_buffer(&ctx, VAPictureParameterBufferType, &params, sizeof params, 1)
+          == VA_STATUS_ERROR_UNIMPLEMENTED);
+    params.range_mapping_fields.bits.luma_flag = 1;
+    params.range_mapping_fields.bits.luma = 0;
+    params.range_mapping_fields.bits.chroma = 7;
     CHECK(!send_buffer(&ctx, VAPictureParameterBufferType, &params, sizeof params, 1));
     CHECK(ctx.codec->finish(&ctx) == VA_STATUS_ERROR_INVALID_PARAMETER);
     VASliceParameterBufferVC1 slices[] = {
@@ -231,6 +265,8 @@ int main(void)
     CHECK(!ctx.codec->finish(&ctx));
     const nv_picture_vc1 *pic = (const nv_picture_vc1 *)ctx.picture;
     CHECK(pic->setup.profile == 2 && pic->setup.overlap == 1);
+    CHECK(pic->setup.displayPara.VC1MapYFlag && pic->setup.displayPara.MapYValue == 0);
+    CHECK(pic->setup.displayPara.VC1MapUVFlag && pic->setup.displayPara.MapUVValue == 7);
     CHECK(pic->setup.FrameWidth == 720 && pic->setup.FrameHeight == 480);
     CHECK(pic->setup.CodedWidth == 720 && pic->setup.CodedHeight == 480);
     const uint8_t expected[14 + 16] = { 0, 0, 1, 0x0d, 7, 8, 0, 0, 1, 0x0b, 0, 0, 3, 1 };

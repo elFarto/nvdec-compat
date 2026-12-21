@@ -16,7 +16,9 @@ enum nv_output_op {
 
 typedef struct nv_decode_plan {
     nv_surface_alloc reconstruction;
-    enum nv_output_op output;
+    nv_surface_alloc display; /* zero fourcc when reconstruction is the only output */
+    enum nv_output_op output; /* display (or reconstruction) to presentation */
+    enum nv_output_op clean_output; /* reconstruction to its own client target */
 } nv_decode_plan;
 
 /* Layout is borrowed while the picture is locked. A zero size denotes an unbound slot. */
@@ -27,10 +29,13 @@ typedef struct nv_image_view {
 } nv_image_view;
 
 typedef struct nv_bindings {
-    enum nv_output_op output;
+    enum nv_output_op output; /* display (or reconstruction) to presentation */
+    enum nv_output_op clean_output; /* reconstruction to its own client target */
     nv_image_view target;
     nv_image_view refs[NV_MAX_REFERENCES];
-    nv_image_view dst;
+    nv_image_view display;
+    nv_image_view presentation; /* final output, possibly aliased */
+    nv_image_view clean_presentation; /* only for two client targets */
 } nv_bindings;
 
 typedef struct nv_decoder_ops {
@@ -40,7 +45,8 @@ typedef struct nv_decoder_ops {
     int (*open)(nv_decoder *dec);
     /* Pure checks on the proposed or already published destination. */
     int (*plan)(const nv_decoder *dec, const nv_picture *pic,
-                const nv_surface_alloc *presentation, nv_decode_plan *out);
+                const nv_surface_alloc *presentation,
+                const nv_surface_alloc *display_presentation, nv_decode_plan *out);
     bool (*reference_compatible)(const nv_surface_alloc *target, const nv_surface_alloc *ref);
     int (*decode)(nv_decoder *dec, const nv_picture *pic,
                   const nv_bindings *bindings);

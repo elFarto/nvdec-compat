@@ -8,7 +8,11 @@ enum { NVDEC_DECODED, NVDEC_COPIED };
 
 bool nvdec_probe_nv12(const rm_profile *profile, bool cross_gpu);
 int nvdec_plan_nv12(const nv_decoder *dec, const nv_picture *pic,
-                    const nv_surface_alloc *dst, nv_decode_plan *out);
+                    const nv_surface_alloc *dst, const nv_surface_alloc *display_dst,
+                    nv_decode_plan *out);
+int nvdec_plan_display_nv12(const nv_decoder *dec, const nv_picture *pic,
+                            const nv_surface_alloc *dst, const nv_surface_alloc *display_dst,
+                            nv_decode_plan *out);
 int nvdec_open(nv_decoder *dec, uint32_t application);
 int nvdec_submit(nv_decoder *dec, const nv_cmd_writer *writer,
                  const nv_bindings *bindings);

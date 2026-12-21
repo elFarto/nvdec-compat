@@ -204,6 +204,7 @@ void surface_unref(nv_surface *surface)
         return;
     }
     surface_storage_unref(surface->decode);
+    surface_storage_unref(surface->display);
     surface_storage_unref(surface->presentation);
     free(surface->modifiers);
     pthread_mutex_destroy(&surface->lock);

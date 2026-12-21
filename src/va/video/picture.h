@@ -28,6 +28,7 @@ typedef struct nv_picture {
     enum nv_picture_part part;
     nv_dimensions coded;
     nv_surface *target;
+    nv_surface *display_target; /* optional, separately pinned client output */
     nv_surface *refs[NV_MAX_REFERENCES];
     nv_bitstream stream;
 } nv_picture;

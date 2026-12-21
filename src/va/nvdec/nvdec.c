@@ -31,8 +31,12 @@ bool nvdec_probe_nv12(const rm_profile *profile, bool cross_gpu)
 }
 
 int nvdec_plan_nv12(const nv_decoder *dec, const nv_picture *pic,
-                    const nv_surface_alloc *dst, nv_decode_plan *out)
+                    const nv_surface_alloc *dst, const nv_surface_alloc *display_dst,
+                    nv_decode_plan *out)
 {
+    if (display_dst) {
+        return -ENOTSUP;
+    }
     const nv_layout *layout = &dst->layout;
     if (!nv_decode_nv12_layout(pic, dst) || (layout->planes[0].padded_rows & 31) ||
         (layout->planes[1].padded_rows & 31)) {
@@ -58,6 +62,31 @@ int nvdec_plan_nv12(const nv_decoder *dec, const nv_picture *pic,
         .output = NV_OUTPUT_COPY,
     };
     return 0;
+}
+
+int nvdec_plan_display_nv12(const nv_decoder *dec, const nv_picture *pic,
+                            const nv_surface_alloc *dst, const nv_surface_alloc *display_dst,
+                            nv_decode_plan *out)
+{
+    int rc = nvdec_plan_nv12(dec, pic, display_dst ? display_dst : dst, NULL, out);
+    if (rc) {
+        return rc;
+    }
+    out->display = out->reconstruction;
+    if (!display_dst) {
+        /* One client image. Only the transformed pixels are exported. */
+        out->reconstruction = nv_decode_private_image(&dst->layout, NV_IMAGE_BLOCK_LINEAR);
+        return 0;
+    }
+
+    /* A second client ID gives the clean image its own export contract. */
+    nv_decode_plan clean;
+    rc = nvdec_plan_nv12(dec, pic, dst, NULL, &clean);
+    if (!rc) {
+        out->reconstruction = clean.reconstruction;
+        out->clean_output = clean.output;
+    }
+    return rc;
 }
 
 int nvdec_method(nv_cmd_writer *writer, uint32_t method, uint32_t value)
@@ -100,10 +129,10 @@ int nvdec_submit(nv_decoder *dec, const nv_cmd_writer *writer,
                  const nv_bindings *bindings)
 {
     uint32_t value = dec->sequence + 1;
-    uint32_t words[32];
+    uint32_t words[64];
     nv_cmd_writer copy;
     channel_writer_init(&copy, words, sizeof words / sizeof *words);
-    if (bindings->output == NV_OUTPUT_COPY) {
+    if (bindings->output == NV_OUTPUT_COPY || bindings->clean_output == NV_OUTPUT_COPY) {
         int rc = c1b5_prepare_copy(dec, &copy, bindings, value);
         if (rc) {
             return rc;

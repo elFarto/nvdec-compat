@@ -8,6 +8,8 @@
 #include <drm_fourcc.h>
 
 #include "context.h"
+#include "submit.h"
+#include "nvdec/nvdec.h"
 #include "nvdec/mpeg2_mspdec.h"
 #include "rm/video_classes.h"
 #include "driver.h"
@@ -57,7 +59,8 @@ static int compare_picture(nv_decoder *dec, const nv_picture *picture,
     CHECK(surfaces[0]->decode == surfaces[0]->presentation);
     CHECK(bindings->target.layout == &surfaces[0]->decode->spec.layout);
     CHECK(bindings->target.va == surfaces[0]->decode->objects[0].gpu.va);
-    CHECK(bindings->output == NV_OUTPUT_DIRECT && !bindings->dst.size);
+    CHECK(bindings->output == NV_OUTPUT_DIRECT && !bindings->display.size &&
+          bindings->presentation.va == bindings->target.va);
     CHECK(bindings->refs[MPEG2_FORWARD].va == (picture->refs[MPEG2_FORWARD] ?
                                            surfaces[1]->decode->objects[0].gpu.va : 0));
     CHECK(bindings->refs[MPEG2_BACKWARD].va == (picture->refs[MPEG2_BACKWARD] ?
@@ -248,6 +251,46 @@ static void check_assembly(nv_va_context *ctx)
     /* Destroy an unfinished picture in main. */
 }
 
+/* Exercise the AV1-style two-target contract without a hardware codec. */
+static int check_outputs(nv_decoder *dec, const nv_picture *pic, const nv_bindings *bindings)
+{
+    CHECK(pic->target == surfaces[0] && pic->display_target == surfaces[1]);
+    CHECK(pthread_mutex_trylock(&pic->target->lock) == EBUSY);
+    CHECK(pthread_mutex_trylock(&pic->display_target->lock) == EBUSY);
+    CHECK(bindings->target.va == bindings->clean_presentation.va);
+    CHECK(bindings->display.va == bindings->presentation.va);
+    CHECK(bindings->target.va != bindings->display.va);
+    ++dec->sequence;
+    return reject_picture ? -EIO : 0;
+}
+
+static void check_display_target(nv_va_context *ctx, nv_decoder_ops *ops)
+{
+    /* check_assembly left an unfinished picture pinned until context teardown. */
+    nv_picture *pic = ctx->picture;
+    pic->coded = (nv_dimensions){ 640, 360 };
+    CHECK(nv_va_set_display_target(ctx, targets[0]) == VA_STATUS_ERROR_INVALID_SURFACE);
+    CHECK(nv_va_set_display_target(ctx, VA_INVALID_ID) == VA_STATUS_ERROR_INVALID_SURFACE);
+    CHECK(!nv_va_set_display_target(ctx, targets[1]));
+    CHECK(nv_va_set_display_target(ctx, targets[2]) == VA_STATUS_ERROR_INVALID_PARAMETER);
+    ops->plan = nvdec_plan_display_nv12;
+    ops->decode = check_outputs;
+    pic->refs[0] = surfaces[1];
+    CHECK(nv_va_submit_picture(ctx, pic) == VA_STATUS_ERROR_INVALID_SURFACE);
+    pic->refs[0] = NULL;
+    uint64_t generation = surfaces[1]->generation;
+    reject_picture = true;
+    CHECK(nv_va_submit_picture(ctx, pic) == VA_STATUS_ERROR_DECODING_ERROR);
+    CHECK(surfaces[0]->decode_failed && surfaces[1]->decode_failed);
+    CHECK(surfaces[1]->decode && !surfaces[1]->display);
+    reject_picture = false;
+    CHECK(!nv_va_submit_picture(ctx, pic));
+    CHECK(!surfaces[0]->decode_failed && !surfaces[1]->decode_failed);
+    CHECK(surfaces[1]->writer_id == context && surfaces[1]->generation == generation + 2);
+    CHECK(!surfaces[1]->decode && surfaces[1]->display == surfaces[1]->presentation);
+    CHECK(surfaces[0]->decode && !surfaces[0]->display);
+}
+
 static void check_mspdec_workspace(void)
 {
     /* R470.256.02 on GK104, MSVLD method 0x60c and MSPDEC setup +0x24. */
@@ -375,6 +418,7 @@ int main(int argc, char **argv)
         fixture(argv[1]);
     } else {
         check_assembly(ctx);
+        check_display_target(ctx, &fake);
     }
     CHECK(vt.vaDestroyContext(&va, context) == 0);
     CHECK(opens == 1 && closes == 1);

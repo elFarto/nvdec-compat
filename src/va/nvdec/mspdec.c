@@ -16,8 +16,12 @@ enum mspdec_stage {
 };
 
 int mspdec_plan_nv12(const nv_decoder *dec, const nv_picture *pic,
-                     const nv_surface_alloc *dst, nv_decode_plan *out)
+                     const nv_surface_alloc *dst, const nv_surface_alloc *display_dst,
+                     nv_decode_plan *out)
 {
+    if (display_dst) {
+        return -ENOTSUP;
+    }
     const nv_layout *layout = &dst->layout;
     if (dec->dev->profile.presentation_class != GF100_MSPPP ||
         !nv_decode_nv12_layout(pic, dst) || dst->image_kind != NV_IMAGE_LINEAR ||

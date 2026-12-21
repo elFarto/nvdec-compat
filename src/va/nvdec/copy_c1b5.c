@@ -43,19 +43,18 @@ static int c1b5_open_copy(nv_decoder *dec)
     return 0;
 }
 
-int c1b5_prepare_copy(nv_decoder *dec, nv_cmd_writer *writer,
-                      const nv_bindings *bindings,
-                      uint32_t value)
+static int copy_image(nv_cmd_writer *writer, const nv_image_view *source,
+                      const nv_image_view *dst_image, uint64_t done, uint32_t value, bool last)
 {
     /* The UV plane starts at a two-GOB block-row boundary. With identical
      * pitch and padding in both allocations one launch covers both planes. */
-    const nv_layout *layout = bindings->dst.layout;
-    if (!layout || !nv_layout_same_geometry(bindings->target.layout, layout)) {
+    const nv_layout *layout = dst_image->layout;
+    if (!layout || !source->layout || !nv_layout_same_geometry(source->layout, layout)) {
         return -EINVAL;
     }
     const nv_plane *y = &layout->planes[0], *uv = &layout->planes[1];
     uint32_t pitch = y->pitch;
-    if (!bindings->dst.size || layout->fourcc != DRM_FORMAT_NV12 ||
+    if (!dst_image->size || layout->fourcc != DRM_FORMAT_NV12 ||
         layout->modifier != DRM_FORMAT_MOD_LINEAR || layout->plane_count != 2 ||
         !pitch || (pitch & 63) || y->offset || (y->padded_rows & 15) ||
         uv->pitch != pitch || uv->offset != (uint64_t)pitch * y->padded_rows) {
@@ -63,10 +62,47 @@ int c1b5_prepare_copy(nv_decoder *dec, nv_cmd_writer *writer,
     }
     uint32_t rows = y->padded_rows + (layout->height + 1) / 2;
     uint64_t bytes = (uint64_t)pitch * rows;
-    if (bytes > bindings->target.size || bytes > bindings->dst.size) {
+    if (bytes > source->size || bytes > dst_image->size) {
         return -EOVERFLOW;
     }
 
+    uint64_t src = source->va;
+    uint64_t dst = dst_image->va;
+    const uint32_t block[] = {
+        DRF_DEF(C1B5, _SET_SRC_BLOCK_SIZE, _HEIGHT, _TWO_GOBS) |
+        DRF_DEF(C1B5, _SET_SRC_BLOCK_SIZE, _GOB_HEIGHT, _GOB_HEIGHT_FERMI_8),
+        pitch, rows, 1, 0, 0,
+    };
+    const uint32_t transfer[] = {
+        src >> 32, (uint32_t)src, dst >> 32, (uint32_t)dst,
+        pitch, pitch, pitch, rows,
+    };
+    const uint32_t release[] = { done >> 32, (uint32_t)done, value };
+    const uint32_t launch =
+        DRF_DEF(C1B5, _LAUNCH_DMA, _DATA_TRANSFER_TYPE, _NON_PIPELINED) |
+        DRF_DEF(C1B5, _LAUNCH_DMA, _FLUSH_ENABLE, _TRUE) |
+        (last ? DRF_DEF(C1B5, _LAUNCH_DMA, _SEMAPHORE_TYPE, _RELEASE_ONE_WORD_SEMAPHORE) :
+                DRF_DEF(C1B5, _LAUNCH_DMA, _SEMAPHORE_TYPE, _NONE)) |
+        DRF_DEF(C1B5, _LAUNCH_DMA, _SRC_MEMORY_LAYOUT, _BLOCKLINEAR) |
+        DRF_DEF(C1B5, _LAUNCH_DMA, _DST_MEMORY_LAYOUT, _PITCH) |
+        DRF_DEF(C1B5, _LAUNCH_DMA, _MULTI_LINE_ENABLE, _TRUE);
+    int rc = channel_write_packet(writer, COPY_SUBCHANNEL, NVC1B5_SET_SRC_BLOCK_SIZE, block, 6);
+    if (!rc) {
+        rc = channel_write_packet(writer, COPY_SUBCHANNEL, NVC1B5_OFFSET_IN_UPPER, transfer, 8);
+    }
+    if (!rc && last) {
+        rc = channel_write_packet(writer, COPY_SUBCHANNEL, NVC1B5_SET_SEMAPHORE_A, release, 3);
+    }
+    if (!rc) {
+        rc = channel_write_packet(writer, COPY_SUBCHANNEL, NVC1B5_LAUNCH_DMA, &launch, 1);
+    }
+    return rc;
+}
+
+int c1b5_prepare_copy(nv_decoder *dec, nv_cmd_writer *writer,
+                      const nv_bindings *bindings,
+                      uint32_t value)
+{
     int rc;
     if (!dec->present) {
         rc = c1b5_open_copy(dec);
@@ -89,34 +125,15 @@ int c1b5_prepare_copy(nv_decoder *dec, nv_cmd_writer *writer,
         return rc;
     }
 
-    uint64_t src = bindings->target.va;
-    uint64_t dst = bindings->dst.va;
-    const uint32_t block[] = {
-        DRF_DEF(C1B5, _SET_SRC_BLOCK_SIZE, _HEIGHT, _TWO_GOBS) |
-        DRF_DEF(C1B5, _SET_SRC_BLOCK_SIZE, _GOB_HEIGHT, _GOB_HEIGHT_FERMI_8),
-        pitch, rows, 1, 0, 0,
-    };
-    const uint32_t transfer[] = {
-        src >> 32, (uint32_t)src, dst >> 32, (uint32_t)dst,
-        pitch, pitch, pitch, rows,
-    };
-    const uint32_t release[] = { done >> 32, (uint32_t)done, value };
-    const uint32_t launch =
-        DRF_DEF(C1B5, _LAUNCH_DMA, _DATA_TRANSFER_TYPE, _NON_PIPELINED) |
-        DRF_DEF(C1B5, _LAUNCH_DMA, _FLUSH_ENABLE, _TRUE) |
-        DRF_DEF(C1B5, _LAUNCH_DMA, _SEMAPHORE_TYPE, _RELEASE_ONE_WORD_SEMAPHORE) |
-        DRF_DEF(C1B5, _LAUNCH_DMA, _SRC_MEMORY_LAYOUT, _BLOCKLINEAR) |
-        DRF_DEF(C1B5, _LAUNCH_DMA, _DST_MEMORY_LAYOUT, _PITCH) |
-        DRF_DEF(C1B5, _LAUNCH_DMA, _MULTI_LINE_ENABLE, _TRUE);
-    rc = channel_write_packet(writer, COPY_SUBCHANNEL, NVC1B5_SET_SRC_BLOCK_SIZE, block, 6);
-    if (!rc) {
-        rc = channel_write_packet(writer, COPY_SUBCHANNEL, NVC1B5_OFFSET_IN_UPPER, transfer, 8);
+    /* One acquire covers both outputs. Only the last copy signals completion. */
+    bool copy_display = bindings->output == NV_OUTPUT_COPY;
+    if (bindings->clean_output == NV_OUTPUT_COPY) {
+        rc = copy_image(writer, &bindings->target, &bindings->clean_presentation,
+                        done, value, !copy_display);
     }
-    if (!rc) {
-        rc = channel_write_packet(writer, COPY_SUBCHANNEL, NVC1B5_SET_SEMAPHORE_A, release, 3);
-    }
-    if (!rc) {
-        rc = channel_write_packet(writer, COPY_SUBCHANNEL, NVC1B5_LAUNCH_DMA, &launch, 1);
+    if (!rc && copy_display) {
+        const nv_image_view *source = bindings->display.size ? &bindings->display : &bindings->target;
+        rc = copy_image(writer, source, &bindings->presentation, done, value, true);
     }
     return rc;
 }

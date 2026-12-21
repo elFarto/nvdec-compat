@@ -26,7 +26,7 @@ VADisplay
     │   ├── H.264 context ── NVDEC channel, scratch, aux, reusable job
     │   └── HEVC context  ── NVDEC channel, scratch, aux, reusable job
     ├── surfaces
-    │   └── surface ── decode and presentation storage, content state
+    │   └── surface ── reconstruction, display and presentation storage, content state
     │             └╌╌╌ weak link to the last decoder
     ├── buffers
     └── images
@@ -325,21 +325,45 @@ modifier anywhere in the list. Linear-only requests for these decode
 targets fail before publication because the current copy path supports
 system-memory destinations only. Generic export-only storage can be linear.
 
-Both planning entry points choose an existing presentation first. Without
-one, a matching exportable reconstruction can supply the presentation.
-Otherwise the planner proposes the default allocation. Export rejects a
-private-only reconstruction that would require late conversion. Decode
-asks the backend to plan against the selected destination and validates
-the prediction slots before allocation. It shares direct output or reuses
-compatible private storage for eager conversion.
+### Reconstruction, display and presentation
 
-Each role has one action, either keep, allocate or share. Planning takes
-no references and performs no RM calls. Under the same surface lock,
-staging borrows unchanged slots and holds provisional references for
-changes. Successful descriptor construction or synchronous decode commits
-the changes. Failure releases provisional references and retains the old
-slots. A GPU error that may have damaged existing content still marks the
-surface failed.
+The [planner](../src/va/video/plan.c) tracks three roles. Each occupied slot
+holds one storage reference. A role does not imply an extra allocation.
+
+| Slot | Contents | Consumer |
+|---|---|---|
+| `decode` | Unmodified reconstruction | Prediction and co-located reference state |
+| `display` | Optional second hardware output after codec processing | Presentation or detiling copy |
+| `presentation` | Stable client-visible storage | DMA-BUF export |
+
+A picture with one VA target normally uses its reconstruction as the visible
+image. When the decoder requests a display image, only that image may share
+presentation. For example, VC-1 range mapping writes the reconstruction
+privately and the mapped image directly into a compatible presentation.
+A linear consumer instead needs three allocations. The copy engine reads
+the mapped image. For field pairs, the second submission must keep the
+same storage in each role.
+
+For a two-target picture such as AV1 film grain, the frontend can pin
+`current_display_picture` with `nv_va_set_display_target` after establishing
+the coded dimensions. The original target represents `current_frame`.
+The clean target owns the reconstruction and its own presentation. The
+second target owns the grained image and its presentation. Each target can
+share storage with its own output independently. Reusing a former prediction
+surface as a display target clears its obsolete reconstruction on commit.
+Reference lookup only reads the reconstruction slot. Redisplaying the
+grained image requires retaining the display target. The interface supports
+these roles ahead of the VA AV1 codec implementation.
+
+Both planning entry points honour an existing presentation first, otherwise
+they try to share the visible output or propose a default. The backend
+receives each proposed destination and specifies the required layouts and
+conversion operations. Export rejects a private-only image that would need
+late conversion. Planning performs no RM calls. All targets and references
+are pinned and locked in address order. Staging keeps, allocates, shares or
+drops each slot. Both client targets commit together after successful decode.
+Failure releases provisional allocations and keeps the old slots. If submitted
+work may have overwritten pixels, both targets are marked failed.
 
 [Video surfaces](../src/va/video/surface.h) use one object by default.
 Each storage owns its immutable allocation specification, including
@@ -378,6 +402,7 @@ enum nv_content { NV_EMPTY, NV_PENDING, NV_READY, NV_FAILED };
 struct nv_surface {
     /* existing device, geometry, usage, lock and lifetime fields */
     nv_surface_storage *decode;
+    nv_surface_storage *display;
     nv_surface_storage *presentation;
     nv_decoder *decoder;      /* weak last writer */
     const nv_decoder_ops *producer_ops; /* static, valid after context teardown */
@@ -388,7 +413,7 @@ struct nv_surface {
 };
 ```
 
-Each populated role holds a reference. Both may point to the same storage.
+Each populated role holds a reference. The visible role and presentation may point to the same storage.
 Release mappings and object references only on the final drop. Track layout
 on each storage independently. A DRM modifier of zero explicitly means linear.
 Private decoder layouts need their own identifier. Never describe them as
@@ -609,9 +634,9 @@ The synchronous implementation uses [nv_decoder_ops](../src/va/video/decoder.h).
 with a backend and retains the hardware capabilities unchanged. [VA
 submission](../src/va/va/submit.c) locks the pinned surfaces, checks the
 writer and coded extent, and calls [video submission](../src/va/video/submit.c).
-It passes the existing presentation spec or a proposed default to the
-backend's allocation-free `plan` callback. The result contains the exact
-reconstruction allocation spec and one output operation.
+The backend's allocation-free `plan` callback takes the presentation spec
+of each client target. It returns reconstruction and optional display
+specifications, plus the output operation for each client target.
 
 | Backend | Destination | Reconstruction and output |
 |---|---|---|
@@ -621,8 +646,8 @@ reconstruction allocation spec and one output operation.
 
 The backend checks prediction layouts via `reference_compatible` before
 any allocation or channel startup. Video submission then acquires storage
-and binds the reconstruction and ordered reference slots. Only conversion
-plans bind a separate destination. All bindings borrow their layouts until
+and binds the reconstruction, ordered references, optional display and
+client presentations. All bindings borrow their layouts until
 the synchronous submission completes.
 
 The following longer-term sketch includes a standalone presentation
@@ -649,7 +674,8 @@ typedef struct nv_decoder_ops {
     bool (*matches)(const nv_decoder_config *cfg);
 
     int (*plan)(const nv_decoder *dec, const nv_picture *pic,
-                const nv_surface_alloc *presentation, nv_decode_plan *out);
+                const nv_surface_alloc *presentation,
+                const nv_surface_alloc *display_presentation, nv_decode_plan *out);
     bool (*reference_compatible)(const nv_surface_alloc *target, const nv_surface_alloc *ref);
     int (*create)(nv_decoder *dec);
     void (*destroy)(nv_decoder *dec);
@@ -753,7 +779,7 @@ typedef struct nv_bitstream {
 } nv_bitstream;
 
 typedef struct nv_picture {
-    nv_surface *target;
+    nv_surface *target, *display_target;
     uint64_t target_generation;
     nv_reference *references;  /* unique pins and captured generations */
     size_t reference_count, reference_capacity;

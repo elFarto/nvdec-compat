@@ -39,7 +39,7 @@ compare() {
     echo "$input"
     NV_TEST_CADENCE="$tmp/sw.fields" LD_PRELOAD="$probe" \
         ffmpeg -nostdin -v error -xerror -hwaccel none \
-        -i "$input" -map 0:v:0 -vf format=nv12 -fps_mode passthrough \
+        -i "${5:-$input}" -map 0:v:0 -vf "${6:-format=nv12}" -fps_mode passthrough \
         -f rawvideo -y "$tmp/ref.nv12"
     output=$(LIBVA_DRIVER_NAME=nvidia LIBVA_DRIVERS_PATH="$build" \
         NV_TEST_DRM="$node" NV_TEST_REFERENCE="$tmp/ref.nv12" NV_TEST_VIDEO="${2}x$3" \
@@ -49,7 +49,12 @@ compare() {
         -hwaccel vaapi -hwaccel_device "$node" -hwaccel_output_format vaapi \
         -i "$input" -map 0:v:0 -vf hwmap=mode=read,format=drm_prime -fps_mode passthrough \
         -f null - 2>&1) || { echo "$output" >&2; exit 1; }
-    echo "$output"
+    # FFmpeg logs its software scaling warning even on the VA path.
+    if [[ -n ${5:-} ]]; then
+        sed '/scaling is not supported, expect wrong picture/d; /Last message repeated/d' <<<"$output"
+    else
+        echo "$output"
+    fi
     grep -qx "Matched $3 NV12 frames" <<<"$output"
     if [[ -n $probe ]]; then
         diff -u "$4" "$tmp/sw.fields"
@@ -75,3 +80,23 @@ wmv9=https://samples.ffmpeg.org/V-codecs/WMV9/sb_wmv9_samples
 check_stream sb-spl-q80.avi 640x480 192 657b76edb37f795c0720ebc11d6fdf1edfd5cde4ff45783fbee3f897816de040 "$wmv9"
 check_stream sb-main-q80.avi 640x480 192 3e31d7e5e2fd134648aad6b6856139447875b998f325abfaed27511e0b83e633 "$wmv9"
 check_stream SMM0015.rcv 720x576 25 67baabd762ed35f70cd70c492e83e8744d068a5a567d9b19cc509851bf9f1d44
+
+# FFmpeg 8.1 parses the flags but omits the display transform. Decode the
+# original source in software and apply ST 421 sections 6.2.15.1 and 6.2.16.1
+# once, after prediction. This also works if FFmpeg later adds native support.
+range_test() {
+    local src="$samples/$1.vc1" mapped="$tmp/$1-y$4-uv$5.vc1" y=val uv=val
+    python3 tests/gen-vc1-range.py "$src" "$mapped" "$4" "$5"
+    if [[ $4 != - ]]; then y="floor(((val-128)*($4+9)+4)/8)+128"; fi
+    if [[ $5 != - ]]; then uv="floor(((val-128)*($5+9)+4)/8)+128"; fi
+    compare "$mapped" "$2" "$3" "" "$src" "lutyuv=y=$y:u=$uv:v=$uv,format=nv12"
+}
+
+for value in {0..7}; do
+    range_test SA00050 320x240 30 "$value" -
+    range_test SA00050 320x240 30 3 "$value"
+done
+range_test SA10143 720x480 30 3 6
+range_test SA10143 720x480 30 0 4
+range_test ilaced_twomv 1920x1080 13 3 6
+range_test ilaced_twomv 1920x1080 13 7 2

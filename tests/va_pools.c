@@ -175,8 +175,10 @@ int main(void)
     nv_va_context *decoder = nv_va_pool_get(&drv.contexts, context);
     nv_picture oversized = { .coded = { 4033, 384 } };
     CHECK(nv_va_submit_picture(decoder, &oversized) == VA_STATUS_ERROR_RESOLUTION_NOT_SUPPORTED);
-    nv_surface field_target = { .lock = PTHREAD_MUTEX_INITIALIZER, .writer_id = context,
-                          .coded_width = 720, .coded_height = 480 };
+    nv_surface field_target = {
+        .lock = PTHREAD_MUTEX_INITIALIZER, .writer_id = context,
+        .width = 720, .height = 480, .coded_width = 720, .coded_height = 480,
+    };
     nv_picture second = { .target = &field_target, .coded = { 720, 480 }, .part = NV_SECOND_FIELD };
     CHECK(nv_va_submit_picture(decoder, &second) == VA_STATUS_ERROR_INVALID_SURFACE);
     field_target.first_field = true;

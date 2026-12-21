@@ -121,7 +121,7 @@ static int mpeg2_mspdec_decode(nv_decoder *dec, const nv_picture *picture,
 {
     const nv_picture_mpeg2 *pic = (const nv_picture_mpeg2 *)picture;
     const nv_layout *layout = bindings->target.layout;
-    const nv_layout *dst = bindings->dst.layout;
+    const nv_layout *dst = bindings->presentation.layout;
     if (!dst || layout->planes[0].pitch != dst->planes[0].pitch ||
         dst->planes[1].pitch != dst->planes[0].pitch) {
         return -EINVAL;
@@ -132,7 +132,7 @@ static int mpeg2_mspdec_decode(nv_decoder *dec, const nv_picture *picture,
     uint64_t dest = bindings->target.va;
     uint64_t forward = fwd.size ? fwd.va : dest;
     uint64_t backward = bwd.size ? bwd.va : forward;
-    uint64_t output = bindings->dst.va;
+    uint64_t output = bindings->presentation.va;
     uint64_t addresses = dest | forward | backward | output;
     if ((addresses >> 40) || (addresses & (ADDRESS_UNIT - 1)) ||
         (output + dst->allocation_size - 1) >> 40) {

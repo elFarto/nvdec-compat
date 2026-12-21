@@ -61,7 +61,8 @@ typedef struct nv_surface {
     uint32_t modifier_count;
     uint64_t *modifiers;     /* owned, empty means unconstrained */
     /* Each occupied slot owns one reference, even when aliased. */
-    nv_surface_storage *decode;
+    nv_surface_storage *decode;  /* unmodified reconstruction for references */
+    nv_surface_storage *display; /* optional second decoder output */
     nv_surface_storage *presentation;
     uint64_t generation;
     uint32_t writer_id;

@@ -4,6 +4,11 @@
 
 /* Both callers must honour a destination already handed to a client.
  * A fresh surface can also reuse a compatible exportable reconstruction. */
+static nv_surface_storage *visible_image(const nv_surface *surface)
+{
+    return surface->display ? surface->display : surface->decode;
+}
+
 static int plan_presentation(const nv_presentation_policy *policy,
                              const nv_surface *surface, nv_surface_plan *plan)
 {
@@ -25,7 +30,8 @@ static int plan_presentation(const nv_presentation_policy *policy,
     if (rc) {
         return rc;
     }
-    if (surface->decode && surface_spec_matches(&surface->decode->spec, &plan->presentation)) {
+    nv_surface_storage *visible = visible_image(surface);
+    if (visible && surface_spec_matches(&visible->spec, &plan->presentation)) {
         plan->presentation_action = NV_STORAGE_SHARE;
     } else {
         plan->presentation_action = NV_STORAGE_ALLOCATE;
@@ -39,7 +45,7 @@ int nv_surface_plan_export(const nv_presentation_policy *policy, const nv_surfac
     if (surface->decode_failed) {
         return -EIO;
     }
-    if (write && !nv_presentation_writable(policy, surface)) {
+    if (write && (surface->display || !nv_presentation_writable(policy, surface))) {
         return -ENOTSUP;
     }
     int rc = plan_presentation(policy, surface, plan);
@@ -48,57 +54,126 @@ int nv_surface_plan_export(const nv_presentation_policy *policy, const nv_surfac
     }
     /* Until standalone conversion exists, never export blank storage for
      * a picture whose only copy is in a private reconstruction. */
-    if (surface->decode && plan->presentation_action == NV_STORAGE_ALLOCATE) {
+    if (visible_image(surface) && plan->presentation_action == NV_STORAGE_ALLOCATE) {
         return -ENOTSUP;
     }
     return 0;
 }
 
-int nv_surface_plan_decode(const nv_presentation_policy *policy, const nv_decoder *dec,
-                           const nv_picture *pic, nv_surface_plan *plan)
+/* Only the final image for this client surface may alias presentation.
+ * An intermediate must be distinct even if its allocation spec matches. */
+static int plan_slot(const nv_picture *pic, const nv_surface *surface,
+                     const nv_surface_plan *plan, const nv_surface_storage *current,
+                     const nv_surface_alloc *spec, bool direct, enum nv_storage_action *action)
 {
-    const nv_surface *target = pic->target;
-    int rc = plan_presentation(policy, target, plan);
-    if (rc) {
-        return rc;
-    }
-    rc = dec->ops->plan(dec, pic, &plan->presentation, &plan->decode);
-    if (rc) {
-        return rc;
-    }
-
-    const nv_surface_alloc *reconstruction = &plan->decode.reconstruction;
-    if (!nv_layout_covers(&reconstruction->layout, pic->coded.width, pic->coded.height) ||
-        reconstruction->layout.fourcc != target->fourcc) {
+    const nv_surface_storage *published = plan->presentation_action == NV_STORAGE_SHARE ?
+                                          visible_image(surface) : surface->presentation;
+    if (!spec->layout.fourcc) {
+        *action = current ? NV_STORAGE_DROP : NV_STORAGE_KEEP;
+    } else if (spec->layout.fourcc != surface->fourcc ||
+               !nv_layout_covers(&spec->layout, pic->coded.width, pic->coded.height)) {
         return -EINVAL;
-    }
-    bool shared = plan->presentation_action == NV_STORAGE_SHARE ||
-                  (target->decode && target->decode == target->presentation);
-    if (plan->decode.output == NV_OUTPUT_DIRECT) {
-        if (!surface_spec_matches(&plan->presentation, reconstruction)) {
+    } else if (direct) {
+        if (!surface_spec_matches(&plan->presentation, spec)) {
             return -EINVAL;
         }
-        if (!shared) {
-            plan->decode_action = NV_STORAGE_SHARE;
-        }
-    } else if (!target->decode || shared ||
-               !surface_spec_matches(&target->decode->spec, reconstruction)) {
-        plan->decode_action = NV_STORAGE_ALLOCATE;
+        *action = current && current == published ? NV_STORAGE_KEEP : NV_STORAGE_SHARE;
+    } else if (!current || current == published || !surface_spec_matches(&current->spec, spec)) {
+        *action = NV_STORAGE_ALLOCATE;
     }
-
-    if (pic->part == NV_SECOND_FIELD && (!target->decode || plan->decode_action != NV_STORAGE_KEEP)) {
+    if (pic->part == NV_SECOND_FIELD && *action != NV_STORAGE_KEEP) {
         return -EINVAL;
     }
+    return 0;
+}
 
+static int plan_outputs(const nv_picture *pic, const nv_surface *surface,
+                        nv_surface_plan *plan, enum nv_output_op output)
+{
+    bool direct = output == NV_OUTPUT_DIRECT;
+    bool display = plan->display.layout.fourcc != 0;
+    int rc = plan_slot(pic, surface, plan, surface->decode, &plan->reconstruction,
+                       direct && !display, &plan->decode_action);
+    if (rc) {
+        return rc;
+    }
+    return plan_slot(pic, surface, plan, surface->display, &plan->display,
+                     direct && display, &plan->display_action);
+}
+
+int nv_surface_plan_decode(const nv_presentation_policy *policy, const nv_decoder *dec,
+                           const nv_picture *pic, nv_picture_plan *plan)
+{
+    const nv_surface *target = pic->target, *display = pic->display_target;
+    if (!target || target == display || (display && display->dev != target->dev)) {
+        return -EINVAL;
+    }
+    int rc = plan_presentation(policy, target, &plan->target);
+    if (rc) {
+        return rc;
+    }
+    if (display) {
+        rc = plan_presentation(policy, display, &plan->display_target);
+        if (rc) {
+            return rc;
+        }
+    }
+    nv_decode_plan decode = {0};
+    rc = dec->ops->plan(dec, pic, &plan->target.presentation,
+                        display ? &plan->display_target.presentation : NULL, &decode);
+    if (rc) {
+        return rc;
+    }
+    if (!decode.reconstruction.layout.fourcc || (display && !decode.display.layout.fourcc)) {
+        return -EINVAL;
+    }
+    plan->output = decode.output;
+    plan->clean_output = decode.clean_output;
+    plan->target.reconstruction = decode.reconstruction;
+    if (display) {
+        plan->display_target.display = decode.display;
+        rc = plan_outputs(pic, display, &plan->display_target, decode.output);
+        if (rc) {
+            return rc;
+        }
+    } else {
+        plan->target.display = decode.display;
+    }
+    rc = plan_outputs(pic, target, &plan->target, display ? decode.clean_output : decode.output);
+    if (rc) {
+        return rc;
+    }
     for (unsigned i = 0; i < NV_MAX_REFERENCES; ++i) {
         const nv_surface *ref = pic->refs[i];
-        if (ref && (!ref->decode ||
+        if (ref && (ref == target || ref == display || !ref->decode ||
                     !nv_layout_covers(&ref->decode->spec.layout, pic->coded.width, pic->coded.height) ||
-                    !dec->ops->reference_compatible(reconstruction, &ref->decode->spec))) {
+                    !dec->ops->reference_compatible(&decode.reconstruction, &ref->decode->spec))) {
             return -EINVAL;
         }
     }
     return 0;
+}
+
+static int stage_slot(rm_device *dev, enum nv_storage_action action, const nv_surface_alloc *spec,
+                      nv_surface_storage *shared, nv_surface_storage **slot)
+{
+    switch (action) {
+    case NV_STORAGE_KEEP:
+        return 0;
+    case NV_STORAGE_DROP:
+        *slot = NULL;
+        return 0;
+    case NV_STORAGE_SHARE:
+        if (!shared) {
+            return -EINVAL;
+        }
+        surface_storage_ref(shared);
+        *slot = shared;
+        return 0;
+    case NV_STORAGE_ALLOCATE:
+        return surface_storage_alloc(dev, spec, slot);
+    }
+    return -EINVAL;
 }
 
 int nv_surface_stage_locked(nv_surface *surface, const nv_surface_plan *plan,
@@ -108,28 +183,22 @@ int nv_surface_stage_locked(nv_surface *surface, const nv_surface_plan *plan,
         .surface = surface,
         .presentation = surface->presentation,
         .decode = surface->decode,
+        .display = surface->display,
     };
-    if (plan->presentation_action == NV_STORAGE_ALLOCATE) {
-        int rc = surface_storage_alloc(surface->dev, &plan->presentation, &update->presentation);
-        if (rc) {
-            return rc;
-        }
-    } else if (plan->presentation_action == NV_STORAGE_SHARE) {
-        update->presentation = surface->decode;
-        surface_storage_ref(update->presentation);
+    int rc = stage_slot(surface->dev, plan->presentation_action, &plan->presentation,
+                        visible_image(surface), &update->presentation);
+    if (!rc) {
+        rc = stage_slot(surface->dev, plan->decode_action, &plan->reconstruction,
+                        update->presentation, &update->decode);
     }
-
-    if (plan->decode_action == NV_STORAGE_ALLOCATE) {
-        int rc = surface_storage_alloc(surface->dev, &plan->decode.reconstruction, &update->decode);
-        if (rc) {
-            nv_surface_finish_locked(update, false);
-            return rc;
-        }
-    } else if (plan->decode_action == NV_STORAGE_SHARE) {
-        update->decode = update->presentation;
-        surface_storage_ref(update->decode);
+    if (!rc) {
+        rc = stage_slot(surface->dev, plan->display_action, &plan->display,
+                        update->presentation, &update->display);
     }
-    return 0;
+    if (rc) {
+        nv_surface_finish_locked(update, false);
+    }
+    return rc;
 }
 
 static void finish_slot(nv_surface_storage **slot, nv_surface_storage *next, bool commit)
@@ -152,5 +221,6 @@ void nv_surface_finish_locked(nv_surface_update *update, bool commit)
         surface->writer_id = 0;
     }
     finish_slot(&surface->decode, update->decode, commit);
+    finish_slot(&surface->display, update->display, commit);
     finish_slot(&surface->presentation, update->presentation, commit);
 }

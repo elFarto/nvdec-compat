@@ -44,9 +44,12 @@ static VAStatus parameters(nv_va_context *ctx, const VAPictureParameterBufferVC1
         return VA_STATUS_ERROR_INVALID_SURFACE;
     }
     const typeof(va->picture_fields.bits) fields = va->picture_fields.bits;
-    if ((!advanced && seq.interlace) || (!seq.interlace && fields.frame_coding_mode) ||
-        fields.frame_coding_mode > VC1_FIELD_INTERLACE ||
-        va->range_mapping_fields.bits.luma_flag || va->range_mapping_fields.bits.chroma_flag) {
+    const typeof(va->range_mapping_fields.bits) map = va->range_mapping_fields.bits;
+    /* UV-only mapping fails NVDEC completion on GB205, including CUVID. */
+    if ((map.chroma_flag && !map.luma_flag) ||
+        (!advanced && (seq.interlace || map.luma_flag)) ||
+        (!seq.interlace && fields.frame_coding_mode) ||
+        fields.frame_coding_mode > VC1_FIELD_INTERLACE) {
         return VA_STATUS_ERROR_UNIMPLEMENTED;
     }
     pic->type = fields.picture_type;
@@ -104,6 +107,12 @@ static VAStatus parameters(nv_va_context *ctx, const VAPictureParameterBufferVC1
         .vstransform = va->transform_fields.bits.variable_sized_transform_flag,
         .loopfilter = va->entrypoint_fields.bits.loopfilter,
         .fastuvmc = va->fast_uvmc_flag,
+        .displayPara = {
+            .VC1MapYFlag = map.luma_flag,
+            .MapYValue = map.luma_flag ? map.luma : 0,
+            .VC1MapUVFlag = map.chroma_flag,
+            .MapUVValue = map.chroma_flag ? map.chroma : 0,
+        },
     };
     if (!advanced) {
         /* CUVID supplies the WMV3 markers separately from the raw packet. */

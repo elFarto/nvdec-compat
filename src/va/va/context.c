@@ -8,6 +8,23 @@
 #include "driver.h"
 #include "log.h"
 
+/* Called by the codec after setting the coded dimensions. */
+VAStatus nv_va_set_display_target(nv_va_context *ctx, VASurfaceID id)
+{
+    nv_picture *pic = ctx->picture;
+    if (pic->display_target || !pic->coded.width || !pic->coded.height) {
+        return VA_STATUS_ERROR_INVALID_PARAMETER;
+    }
+    nv_surface *display = nv_va_surface_pool_get(&ctx->drv->surfaces, id);
+    if (!display || display == pic->target || display->fourcc != pic->target->fourcc ||
+        display->width < pic->coded.width || display->height < pic->coded.height) {
+        surface_unref(display);
+        return VA_STATUS_ERROR_INVALID_SURFACE;
+    }
+    pic->display_target = display;
+    return VA_STATUS_SUCCESS;
+}
+
 nv_surface *nv_va_nv12_reference(nv_va_context *ctx, VASurfaceID id)
 {
     nv_surface *ref = nv_va_surface_pool_get(&ctx->drv->surfaces, id);
@@ -54,6 +71,7 @@ static void release_picture(nv_va_context *ctx, bool submitted)
     for (unsigned i = 0; i < NV_MAX_REFERENCES; ++i) {
         surface_unref(pic->refs[i]);
     }
+    surface_unref(pic->display_target);
     surface_unref(pic->target);
     free(pic->stream.data);
     free(pic->stream.offsets);

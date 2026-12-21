@@ -202,6 +202,84 @@ or a B mixing forward, backward and interpolated prediction. The B
 macroblocks have no residual. The libva trace contained one I, 14 coded P,
 15 skipped, 35 B and seven BI pictures. The generated stream is temporary.
 
+### Advanced Profile range mapping
+
+[ST 421:2013](https://pub.smpte.org/doc/st421/20131008-pub/st0421-2013.pdf)
+§§6.2.15.1 and 6.2.16.1 specify separate entry-point transforms for Y
+and Cb/Cr. For each enabled component the display sample is
+`clip8(128 + (((sample - 128) * (value + 9) + 4) >> 3))`.
+An enabled value of zero scales by 9/8. Prediction uses the unscaled
+reconstruction. Main Profile range reduction is a separate feature.
+
+On GB205 with R620, CUDA decoding via FFmpeg and `rmtrace-cuvid.so`
+showed CUVID enabling [displayPara](../open-gpu-doc/classes/video/nvdec_drv.h#L831)
+and binding the display addresses to the same Y and UV addresses as
+picture slot 0. With Y=3 and UV=6, descriptor word 0x16c was
+`0x000281af` at pitch 320, `0x001201af` for field pictures at pitch 768
+and `0x000301af` / `0x001301af` for frames / fields at pitch 1920.
+The observed eight-bit OutStride matches the low byte of pitch.
+OutputBottom offsets are relative to each plane in 256-byte units.
+The CUVID download matched only frame 0 of 30 for SA00050 with Y=3
+and UV=6. Reusing scaled samples for prediction would explain the
+divergence. This trace alone cannot establish what the firmware reads.
+
+The [VA backend](../src/va/nvdec/vc1_nvdec.c) uses a separate private
+NV12 allocation for mapped pictures. NVDEC writes the reference and
+display outputs in one submission. The presentation allocation keeps
+its normal block-linear modifier, including with split-plane export.
+Unmapped pictures retain the original direct path. For a C1B5 linear destination the planner
+allocates a separate block-linear display image and copies that image to
+presentation. This path has command-level tests only for mapped VC-1.
+
+#### Chroma-only status investigation
+
+On the RTX 5070 with 620.85.02, a diagnostic build of rmtrace saved the
+first CUVID submission's `SET_NVDEC_STATUS_OFFSET` address and read the
+[status buffer](../open-gpu-doc/classes/video/nvdec_drv.h#L254) on subsequent
+submissions before that slot was reused. All ten runs submitted the same
+13,892 bytes of compressed picture data for SA00050 frame 0.
+
+| Enabled maps | Correct macroblocks | Macroblocks in error | error_status | slice_header_error_code |
+| --- | ---: | ---: | ---: | ---: |
+| UV only, each value 0–7 | 0 | 300 | 3 | 1 |
+| Y only, value 0 | 300 | 0 | 0 | 0 |
+| Y=3, UV=6 | 300 | 0 | 0 | 0 |
+
+CUVID returned an image even on the failing submissions. In particular,
+the first UV=7 download matched the expected pixels despite the error.
+The direct decoder must still check completion status. In one diagnostic
+run that inspected failed output with separate destinations, the first
+incorrect Y byte was at row 216 of 240.
+
+The direct UV=7 test reproduced the failure even with the same 512-byte
+setup window as CUVID, its control word and its aliased display addresses.
+Separate display addresses, changing the inactive Y value, and varying
+the output stride and field settings also failed. This isolates the
+problem to the chroma-only configuration on this stack. The status does
+not distinguish a firmware defect from a hardware limitation.
+
+The VA adapter returns `VA_STATUS_ERROR_UNIMPLEMENTED` for UV-only
+mapping before allocating or submitting a picture. The backend also
+rejects this configuration. An earlier experiment exchanged the luma
+destinations to work around the error, which made prediction dependent
+on the presentation layout. The driver keeps reconstruction planes together.
+
+#### Range mapping regression
+
+FFmpeg 8.1.4 warns that scaling is unsupported. Software decoding the
+five traced streams gave the same bytes as their unmodified sources.
+The [test](../tests/check-va-vc1.sh) therefore applies the standard's
+formula once with FFmpeg's lutyuv filter on the original software decode.
+The [generator](../tests/gen-vc1-range.py) rewrites only entry-point flags
+and values for the VA input. This avoids double application if FFmpeg
+later implements mapping.
+
+| Source | Mapping cases | Matched frames per export mode |
+| --- | --- | ---: |
+| SA00050 | Y only at strengths 0–7, plus Y=3 and UV at strengths 0–7 | 480 |
+| SA10143 | Y=3 and UV=6, Y=0 and UV=4 | 60 |
+| ilaced_twomv | Y=3 and UV=6, Y=7 and UV=2 | 26 |
+
 ### Hardware regression
 
 Run from the repository root with a configured Meson build directory.
@@ -220,9 +298,9 @@ the script reports a metadata skip and still checks every pixel.
 FFmpeg decodes once in software and once through VA-API.
 The test imports both DMA-BUF layers into EGL and reads back the visible
 pixels in display order. Only the test performs readback. On the RTX 5070
-both modes matched all 732 NV12 frames exactly using modifier
-`0x0300000000606011`. This includes 323 Advanced Profile pictures
-(207 progressive and 116 interlaced) and the following 409 WMV3 pictures.
+both modes matched all 1,298 NV12 frames exactly using modifier
+`0x0300000000606011`. This includes 889 Advanced Profile pictures
+(323 original regression frames and 566 mapped frames) and the following 409 WMV3 pictures.
 
 | Source | Profile | Size | Displayed frames |
 | --- | --- | --- | ---: |
@@ -373,7 +451,7 @@ software, which reconstructed the original I image as expected. The
 direct VA path matched software on those pictures too. The cause of
 the CUDA/CUVID difference remains undetermined.
 
-Range mapping and fragmented slices are outside this implementation. VA reports picture
+Fragmented slices remain unsupported. VA reports picture
 post-processing but lacks a separate sequence POSTPROCFLAG. Inferring the
 flag from nonzero picture post-processing is unverified for streams that
 signal the flag and use a zero picture value.

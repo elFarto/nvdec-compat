@@ -10,8 +10,9 @@
 static unsigned lock_picture(const nv_picture *pic, nv_surface **locked)
 {
     unsigned count = 0;
-    for (unsigned i = 0; i <= NV_MAX_REFERENCES; ++i) {
-        nv_surface *surface = i ? pic->refs[i - 1] : pic->target;
+    for (unsigned i = 0; i < NV_MAX_REFERENCES + 2; ++i) {
+        nv_surface *surface = i < NV_MAX_REFERENCES ? pic->refs[i] :
+                              i == NV_MAX_REFERENCES ? pic->target : pic->display_target;
         if (!surface) {
             continue;
         }
@@ -36,7 +37,7 @@ static unsigned lock_picture(const nv_picture *pic, nv_surface **locked)
 VAStatus nv_va_submit_picture(nv_va_context *ctx, const nv_picture *pic)
 {
     nv_decoder *dec = &ctx->decoder;
-    nv_surface *target = pic->target;
+    nv_surface *outputs[] = { pic->target, pic->display_target };
     const nv_decode_codec_caps *caps = &ctx->drv->profiles.hardware.codecs[ctx->config.desc.codec];
     if (pic->coded.width > caps->max_width || pic->coded.height > caps->max_height) {
         return VA_STATUS_ERROR_RESOLUTION_NOT_SUPPORTED;
@@ -44,20 +45,27 @@ VAStatus nv_va_submit_picture(nv_va_context *ctx, const nv_picture *pic)
     if (dec->failed) {
         return VA_STATUS_ERROR_DECODING_ERROR;
     }
-    nv_surface *locked[NV_MAX_REFERENCES + 1];
+    if (!pic->target || pic->display_target == pic->target) {
+        return VA_STATUS_ERROR_INVALID_SURFACE;
+    }
+    nv_surface *locked[NV_MAX_REFERENCES + 2];
     unsigned count = lock_picture(pic, locked);
     VAStatus status = VA_STATUS_SUCCESS;
-    /* A second field continues the previous submission in place. */
-    if (pic->part == NV_SECOND_FIELD &&
-        (!target->first_field || target->writer_id != ctx->id ||
-         target->writer_sequence != dec->sequence || target->decode_failed ||
-         target->coded_width != pic->coded.width || target->coded_height != pic->coded.height)) {
-        status = VA_STATUS_ERROR_INVALID_SURFACE;
-        goto done;
+    for (unsigned i = 0; i < 2 && outputs[i]; ++i) {
+        const nv_surface *target = outputs[i];
+        if (target->width < pic->coded.width || target->height < pic->coded.height ||
+            (pic->part == NV_SECOND_FIELD &&
+             (!target->first_field || target->writer_id != ctx->id ||
+              target->writer_sequence != dec->sequence || target->decode_failed ||
+              target->coded_width != pic->coded.width || target->coded_height != pic->coded.height))) {
+            status = VA_STATUS_ERROR_INVALID_SURFACE;
+            goto done;
+        }
     }
     for (unsigned i = 0; i < NV_MAX_REFERENCES; ++i) {
         const nv_surface *ref = pic->refs[i];
-        if (ref && (ref == target || ref->first_field || ref->decode_failed || ref->writer_id != ctx->id ||
+        if (ref && (ref == pic->target || ref == pic->display_target || !ref->decode ||
+                    ref->first_field || ref->decode_failed || ref->writer_id != ctx->id ||
                     ref->coded_width != pic->coded.width || ref->coded_height != pic->coded.height)) {
             status = VA_STATUS_ERROR_INVALID_SURFACE;
             goto done;
@@ -65,7 +73,7 @@ VAStatus nv_va_submit_picture(nv_va_context *ctx, const nv_picture *pic)
     }
 
     nv_bindings bindings;
-    nv_surface_update update;
+    nv_picture_update update;
     int rc = nv_prepare_picture_locked(&ctx->drv->presentation, dec, pic, &bindings, &update);
     if (rc) {
         NV_LOG(NV_LOG_ERROR, "prepare %s: %s (%d)", dec->ops->name, rm_error_string(rc), rc);
@@ -76,7 +84,7 @@ VAStatus nv_va_submit_picture(nv_va_context *ctx, const nv_picture *pic)
     }
     rc = nv_decoder_start(dec);
     if (rc) {
-        nv_surface_finish_locked(&update, false);
+        nv_finish_picture_locked(&update, false);
         NV_LOG(NV_LOG_ERROR, "open %s: %s (%d)", dec->ops->name, rm_error_string(rc), rc);
         status = VA_STATUS_ERROR_OPERATION_FAILED;
         goto done;
@@ -84,7 +92,7 @@ VAStatus nv_va_submit_picture(nv_va_context *ctx, const nv_picture *pic)
 
     uint32_t sequence = dec->sequence;
     rc = dec->ops->decode(dec, pic, &bindings);
-    nv_surface_finish_locked(&update, !rc);
+    nv_finish_picture_locked(&update, !rc);
     if (rc) {
         NV_LOG(NV_LOG_ERROR, "decode %s: %s (%d)", dec->ops->name, rm_error_string(rc), rc);
         status = VA_STATUS_ERROR_DECODING_ERROR;
@@ -94,13 +102,16 @@ VAStatus nv_va_submit_picture(nv_va_context *ctx, const nv_picture *pic)
     /* Firmware can report a bad picture after the engine completed.
      * A reused target may already have been overwritten in that case. */
     if (!rc || dec->failed || dec->sequence != sequence) {
-        target->writer_id = ctx->id;
-        target->writer_sequence = dec->sequence;
-        target->first_field = pic->part == NV_FIRST_FIELD;
-        target->coded_width = pic->coded.width;
-        target->coded_height = pic->coded.height;
-        target->decode_failed = rc != 0;
-        ++target->generation;
+        for (unsigned i = 0; i < 2 && outputs[i]; ++i) {
+            nv_surface *target = outputs[i];
+            target->writer_id = ctx->id;
+            target->writer_sequence = dec->sequence;
+            target->first_field = pic->part == NV_FIRST_FIELD;
+            target->coded_width = pic->coded.width;
+            target->coded_height = pic->coded.height;
+            target->decode_failed = rc != 0;
+            ++target->generation;
+        }
     }
 done:
     while (count) {

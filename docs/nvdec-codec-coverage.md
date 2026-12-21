@@ -96,7 +96,8 @@ The [VA-API driver](vc1-nvdec.md#va-api-on-rtx-5070) on GB205 with
 FATE streams and 72 frames in the generated B/BI stream, including
 direct B prediction across intervening BI pictures. Another 116 interlaced
 frames passed across two FATE streams, a bottom-first variant and two
-generated BI streams with pulldown.
+generated BI streams with pulldown. Another 566 mapped frames passed
+against software decoding with the ST 421 display transform.
 Three Simple/Main WMV3
 streams passed all 409 displayed I/P pictures. Both normal and split-plane
 DMA-BUF exports matched software NV12 byte for byte through native EGL.
