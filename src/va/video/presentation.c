@@ -58,7 +58,7 @@ int nv_presentation_default(const nv_presentation_policy *policy, const nv_surfa
 
     nv_layout_caps caps = policy->layout;
     uint32_t rows = surface->height;
-    if (path != NV_PRESENT_GENERIC) {
+    if (path != NV_PRESENT_GENERIC || surface->fourcc == DRM_FORMAT_NV12) {
         /* Pad both fields independently, preserving the advertised extent. */
         caps.pitch_alignment = 64;
         caps.row_alignment = 32;

@@ -380,6 +380,15 @@ static void test_policy_usage(rm_device *dev)
           VA_STATUS_SUCCESS);
     surface = nv_va_surface_pool_get(&pool, id);
     CHECK(surface && surface->usage == 0);
+    nv_surface_alloc linear_spec;
+    CHECK(nv_presentation_default(&drv.presentation, surface, &linear_spec) == 0);
+    CHECK(linear_spec.kind == RM_MEMORY_KIND_LOCAL);
+    CHECK(linear_spec.image_kind == NV_IMAGE_LINEAR);
+    CHECK(linear_spec.layout.modifier == DRM_FORMAT_MOD_LINEAR);
+    CHECK(linear_spec.layout.planes[0].pitch == 640);
+    CHECK(linear_spec.layout.planes[0].padded_rows == 384);
+    CHECK(linear_spec.layout.planes[1].offset == 640 * 384);
+    CHECK(linear_spec.layout.planes[1].padded_rows == 192);
     surface_unref(surface);
     CHECK(nv_va_surface_pool_destroy(&pool, &id, 1) == VA_STATUS_SUCCESS);
     nv_va_surface_pool_fini(&pool);

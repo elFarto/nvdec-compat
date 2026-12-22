@@ -219,7 +219,17 @@ rm_timeout = executable('rm-timeout', 'tests/rm_timeout.c',
   ],
   build_by_default: false,
 )
-alias_target('tools', egl_modifiers, rm_smoke, rm_timeout)
+rm_copy_local = executable('rm-copy-local', 'tests/rm_copy_local.c',
+  rm_sources, 'src/va/va/gpu_select.c',
+  include_directories: [include_directories('src/va', 'src/va/va'), headers, nv_headers],
+  c_args: ['-D_GNU_SOURCE'],
+  dependencies: [
+    dependency('libdrm'),
+    dependency('threads'),
+  ],
+  build_by_default: false,
+)
+alias_target('tools', egl_modifiers, rm_smoke, rm_timeout, rm_copy_local)
 va_driver = shared_module('nvidia_drv_video', va_sources,
   include_directories: [include_directories('src/va', 'src/va/va'), nv_headers],
   c_args: ['-D_GNU_SOURCE'],

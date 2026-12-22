@@ -1194,7 +1194,11 @@ static int test_decode_plans(void)
     CHECK(nv_layout_same_geometry(bindings.target.layout, bindings.presentation.layout));
     nv_surface_alloc linear = pic.target->presentation->spec;
     linear.kind = RM_MEMORY_KIND_LOCAL;
-    CHECK(dec.ops->plan(&dec, &pic, &linear, NULL, &plan) == -ENOTSUP);
+    CHECK_RC(dec.ops->plan(&dec, &pic, &linear, NULL, &plan));
+    CHECK(plan.output == NV_OUTPUT_COPY);
+    CHECK(plan.reconstruction.image_kind == NV_IMAGE_BLOCK_LINEAR);
+    CHECK(!plan.reconstruction.exportable);
+    CHECK(nv_layout_same_geometry(&plan.reconstruction.layout, &linear.layout));
     pthread_mutex_unlock(&pic.target->lock);
     surface_unref(pic.target);
 

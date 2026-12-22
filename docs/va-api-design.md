@@ -325,9 +325,11 @@ once per display from the RM profile and the selected consumer. The
 [common planner](../src/va/video/plan.c) uses that policy for decode and
 export. Each surface copies its full modifier list at creation. A missing
 list leaves the choice open. A same-GPU NVDEC target prefers the native
-modifier anywhere in the list. Linear-only requests for these decode
-targets fail before publication because the current copy path supports
-system-memory destinations only. Generic export-only storage can be linear.
+modifier anywhere in the list. A linear-only request uses copy-compatible
+padded linear storage in local VRAM when a verified copy engine is
+available; system-memory and shared linear destinations use the same
+layout. Profiles without a verified copy engine reject that decode route
+before publication. Generic export-only storage can also be linear.
 
 ### Reconstruction, display and presentation
 
@@ -505,8 +507,10 @@ exports are unsupported because updates would bypass the reconstruction.
 
 For GP106, the [Pascal copy engine](../src/va/nvdec/copy_c1b5.c)
 provides the same linear presentation when the VA display uses another
-GPU’s DRM fd and RM reports both `PASCAL_DMA_COPY_B` and `COPY0`. Same-GPU
-presentation still exports the native block-linear reconstruction.
+GPU’s DRM fd and RM reports both `PASCAL_DMA_COPY_B` and `COPY0`. The same
+copy path also writes pitch-linear local VRAM for a same-GPU linear-only
+request or imported linear presentation surface. Native same-GPU
+presentation continues to export the block-linear reconstruction directly.
 
 For cross-GPU presentation, NVDEC writes a private two-GOB NV12 allocation
 in VRAM. The copy channel acquires the decode semaphore before launching
@@ -661,7 +665,7 @@ specifications, plus the output operation for each client target.
 | Backend | Destination | Reconstruction and output |
 |---|---|---|
 | NVDEC | Two-GOB block-linear local NV12 | Reuse that allocation directly |
-| NVDEC with C1B5 | Linear NV12 in RM system memory or shared pages | Private block-linear NV12 with matching plane geometry, followed by a detiling copy |
+| NVDEC with C1B5 | Linear NV12 in local VRAM, RM system memory or shared pages | Private block-linear NV12 with matching plane geometry, followed by a detiling copy |
 | MSPDEC with MSPPP | Linear NV12 | Private 16×16 split fields sized by coded height, followed by a weave into the destination |
 
 The backend checks prediction layouts via `reference_compatible` before
