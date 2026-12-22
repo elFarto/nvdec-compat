@@ -21,6 +21,12 @@ static VAStatus build_export(nv_driver *drv, nv_surface *surface,
     if (separate == composed) {
         return VA_STATUS_ERROR_INVALID_PARAMETER;
     }
+    /* READ_WRITE includes WRITE_ONLY. Writable export is unsupported until
+     * presentation storage can be kept separate from reconstruction. */
+    bool write = (flags & VA_EXPORT_SURFACE_WRITE_ONLY) != 0;
+    if (write) {
+        return VA_STATUS_ERROR_UNIMPLEMENTED;
+    }
     uint32_t va_fourcc = nv_va_fourcc_from_drm(surface->fourcc);
     if (!va_fourcc) {
         return VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT;
@@ -33,10 +39,9 @@ static VAStatus build_export(nv_driver *drv, nv_surface *surface,
         return VA_STATUS_ERROR_INVALID_DISPLAY;
     }
 
-    bool write = (flags & VA_EXPORT_SURFACE_WRITE_ONLY) != 0;
     pthread_mutex_lock(&surface->lock);
     nv_surface_plan plan;
-    int rc = nv_surface_plan_export(&drv->presentation, surface, write, &plan);
+    int rc = nv_surface_plan_export(&drv->presentation, surface, false, &plan);
     if (rc) {
         pthread_mutex_unlock(&surface->lock);
         return rc == -EIO ? VA_STATUS_ERROR_DECODING_ERROR :

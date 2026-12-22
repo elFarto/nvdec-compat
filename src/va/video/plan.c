@@ -45,7 +45,8 @@ int nv_surface_plan_export(const nv_presentation_policy *policy, const nv_surfac
     if (surface->decode_failed) {
         return -EIO;
     }
-    if (write && (surface->display || !nv_presentation_writable(policy, surface))) {
+    /* Writable export needs presentation storage separate from decode/display. */
+    if (write) {
         return -ENOTSUP;
     }
     int rc = plan_presentation(policy, surface, plan);

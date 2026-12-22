@@ -306,6 +306,8 @@ static void test_nv12_presentation(rm_device *dev)
             CHECK(spec.image_kind == NV_IMAGE_BLOCK_LINEAR);
             CHECK(spec.memory_flags & RM_MEMORY_BLOCK_LINEAR);
             CHECK(spec.layout.modifier == DRM_FORMAT_MOD_NVIDIA_BLOCK_LINEAR_2D(0, 1, 0, 6, 1));
+            nv_surface_plan plan;
+            CHECK(nv_surface_plan_export(&policy, &surface, true, &plan) == -ENOTSUP);
         } else {
             CHECK(policy.nv12_path == NV_PRESENT_LINEAR_NV12);
             CHECK(spec.image_kind == NV_IMAGE_LINEAR);

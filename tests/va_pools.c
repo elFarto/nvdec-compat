@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include <drm_fourcc.h>
+#include <va/va_drmcommon.h>
 
 #include "buffer.h"
 #include "context.h"
@@ -84,6 +85,7 @@ int main(void)
     struct VADriverContext ctx = { .vtable = &table };
     nv_va_init_vtable(&ctx, &drv);
     CHECK(pthread_mutex_init(&drv.lock, NULL) == 0);
+    CHECK(nv_va_surface_pool_init(&drv.surfaces) == 0);
     dev.profile.decoder = NVCFB0_VIDEO_DECODER;
     nv_drm_device_info info = {0};
     nv_presentation_init(&drv.presentation, &dev, NV_PRESENTATION_SAME_GPU, &info, false);
@@ -149,6 +151,25 @@ int main(void)
                                 &stale) == VA_STATUS_ERROR_INVALID_CONFIG);
     check_buffers(&ctx, context);
 
+    /* Writable export requests are rejected before any export resource is made. */
+    VASurfaceID export_surface;
+    CHECK(table.vaCreateSurfaces(&ctx, 640, 360, VA_RT_FORMAT_YUV420, 1,
+                                 &export_surface) == VA_STATUS_SUCCESS);
+    VADRMPRIME3SurfaceDescriptor export_desc;
+    CHECK(table.vaExportSurfaceHandle(&ctx, export_surface,
+                                      VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_3,
+                                      VA_EXPORT_SURFACE_WRITE_ONLY |
+                                      VA_EXPORT_SURFACE_COMPOSED_LAYERS,
+                                      &export_desc) ==
+          VA_STATUS_ERROR_UNIMPLEMENTED);
+    CHECK(table.vaExportSurfaceHandle(&ctx, export_surface,
+                                      VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_3,
+                                      VA_EXPORT_SURFACE_READ_WRITE |
+                                      VA_EXPORT_SURFACE_COMPOSED_LAYERS,
+                                      &export_desc) ==
+          VA_STATUS_ERROR_UNIMPLEMENTED);
+    CHECK(table.vaDestroySurfaces(&ctx, &export_surface, 1) == VA_STATUS_SUCCESS);
+
     /* Config and surface queries must both report the device capabilities. */
     CHECK(rm_decode_caps_resolve(5, NULL, 0, &caps) == 0);
     dev.profile.decoder = GK104_MSVLD;
@@ -192,6 +213,7 @@ int main(void)
     nv_va_pool_fini(&drv.contexts, nv_va_context_free);
     nv_va_pool_fini(&drv.buffers, nv_va_buffer_free);
     nv_va_pool_fini(&drv.configs, free);
+    nv_va_surface_pool_fini(&drv.surfaces);
     pthread_mutex_destroy(&drv.lock);
     return 0;
 }

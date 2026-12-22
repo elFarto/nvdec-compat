@@ -33,8 +33,6 @@ int nv_presentation_default(const nv_presentation_policy *policy, const nv_surfa
 uint32_t nv_presentation_nv12_chroma(const nv_presentation_policy *policy,
                                     const nv_layout *layout);
 
-bool nv_presentation_writable(const nv_presentation_policy *policy, const nv_surface *surface);
-
 typedef struct nv_export_object {
     int fd;
     uint32_t size;

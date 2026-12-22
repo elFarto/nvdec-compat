@@ -104,12 +104,6 @@ int nv_presentation_default(const nv_presentation_policy *policy, const nv_surfa
     return 0;
 }
 
-bool nv_presentation_writable(const nv_presentation_policy *policy, const nv_surface *surface)
-{
-    /* Detached presentation has no write-back to the reconstruction. */
-    return presentation_path(policy, surface) != NV_PRESENT_LINEAR_NV12;
-}
-
 uint32_t nv_presentation_nv12_chroma(const nv_presentation_policy *policy,
                                     const nv_layout *layout)
 {
