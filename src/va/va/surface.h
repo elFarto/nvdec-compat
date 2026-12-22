@@ -7,6 +7,7 @@
 #include <va/va.h>
 
 #include "rm/device.h"
+#include "video/presentation.h"
 #include "video/surface.h"
 
 typedef struct nv_va_surface_slot {
@@ -30,6 +31,7 @@ VAStatus nv_va_surface_desc_parse(const rm_device *dev, uint32_t format,
                                   uint32_t num_attribs, uint32_t index,
                                   nv_surface_desc *out);
 VAStatus nv_va_surface_pool_create(nv_va_surface_pool *pool, rm_device *dev,
+                                   const nv_presentation_policy *policy,
                                    uint32_t format, uint32_t width,
                                    uint32_t height,
                                    const VASurfaceAttrib *attribs,

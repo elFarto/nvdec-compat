@@ -162,6 +162,7 @@ static VAStatus nv_va_create_surfaces(VADriverContextP ctx, int width,
         return VA_STATUS_ERROR_INVALID_PARAMETER;
     }
     return nv_va_surface_pool_create(&drv->surfaces, drv->rm,
+                                     &drv->presentation,
                                      (uint32_t)format, (uint32_t)width,
                                      (uint32_t)height, NULL, 0,
                                      (uint32_t)num_surfaces, surfaces);
@@ -625,7 +626,8 @@ static VAStatus nv_va_create_surfaces2(VADriverContextP ctx,
         (num_attribs > 0 && !attrib_list)) {
         return VA_STATUS_ERROR_INVALID_PARAMETER;
     }
-    return nv_va_surface_pool_create(&drv->surfaces, drv->rm, format, width,
+    return nv_va_surface_pool_create(&drv->surfaces, drv->rm,
+                                     &drv->presentation, format, width,
                                      height, attrib_list, num_attribs,
                                      num_surfaces, surfaces);
 }

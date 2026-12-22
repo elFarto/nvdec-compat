@@ -104,6 +104,31 @@ int nv_presentation_default(const nv_presentation_policy *policy, const nv_surfa
     return 0;
 }
 
+void nv_presentation_surface_usage(const nv_presentation_policy *policy,
+                                   nv_surface_desc *desc)
+{
+    if (!policy || !desc) {
+        return;
+    }
+    nv_surface surface = {
+        .fourcc = desc->fourcc,
+        .width = desc->width,
+        .height = desc->height,
+        .modifiers = (uint64_t *)desc->modifiers,
+        .modifier_count = desc->modifier_count,
+    };
+    nv_surface_alloc alloc;
+    if (nv_presentation_default(policy, &surface, &alloc)) {
+        return;
+    }
+    if (alloc.kind != RM_MEMORY_KIND_LOCAL ||
+        alloc.image_kind != NV_IMAGE_BLOCK_LINEAR) {
+        /* Only local block-linear presentation storage can serve a decoder
+         * directly. System-memory and pitch-linear placement cannot. */
+        desc->usage &= ~(NV_SURFACE_USAGE_DECODE | NV_SURFACE_USAGE_REFERENCE);
+    }
+}
+
 uint32_t nv_presentation_nv12_chroma(const nv_presentation_policy *policy,
                                     const nv_layout *layout)
 {

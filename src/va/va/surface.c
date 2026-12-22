@@ -341,6 +341,7 @@ static bool pool_grow_locked(nv_va_surface_pool *pool, uint32_t required)
 }
 
 VAStatus nv_va_surface_pool_create(nv_va_surface_pool *pool, rm_device *dev,
+                                   const nv_presentation_policy *policy,
                                    uint32_t format, uint32_t width,
                                    uint32_t height,
                                    const VASurfaceAttrib *attribs,
@@ -364,6 +365,7 @@ VAStatus nv_va_surface_pool_create(nv_va_surface_pool *pool, rm_device *dev,
             destroy_created(created, i);
             return status;
         }
+        nv_presentation_surface_usage(policy, &desc);
         int rc = surface_create(dev, &desc, &created[i]);
         if (rc) {
             destroy_created(created, i);

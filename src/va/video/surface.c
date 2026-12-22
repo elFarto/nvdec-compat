@@ -151,12 +151,13 @@ int surface_create(rm_device *dev, const nv_surface_desc *desc,
                    nv_surface **out)
 {
     if (!dev || !desc || !out || !desc->width || !desc->height ||
-        !desc->usage || (desc->modifier_count && !desc->modifiers)) {
+        (desc->modifier_count && !desc->modifiers)) {
         return -EINVAL;
     }
     nv_layout layout = {0};
     int rc = nv_layout_select(&dev->profile.layout, desc->width,
-                              desc->height, desc->fourcc, desc->usage,
+                              desc->height, desc->fourcc,
+                              desc->usage | NV_SURFACE_USAGE_EXPORT,
                               &layout);
     if (rc) {
         return rc;

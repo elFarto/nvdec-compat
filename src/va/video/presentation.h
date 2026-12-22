@@ -30,6 +30,8 @@ void nv_presentation_init(nv_presentation_policy *policy, const rm_device *dev,
                           bool split_planes);
 int nv_presentation_default(const nv_presentation_policy *policy, const nv_surface *surface,
                             nv_surface_alloc *out);
+void nv_presentation_surface_usage(const nv_presentation_policy *policy,
+                                   nv_surface_desc *desc);
 uint32_t nv_presentation_nv12_chroma(const nv_presentation_policy *policy,
                                     const nv_layout *layout);
 
