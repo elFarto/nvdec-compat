@@ -105,14 +105,16 @@ int main(void)
     CHECK(rm_profile_select(&kepler, &dev.profile) == 0);
     CHECK(dev.profile.presentation_class == GF100_MSPPP);
     CHECK(nv_va_profiles_resolve(&profiles, &dev.profile, &caps, true) == 0);
-    CHECK(profiles.count == 10);
+    CHECK(profiles.count == 11);
+    CHECK(has_profile(&profiles, VAProfileH263Baseline));
     CHECK(has_profile(&profiles, VAProfileVC1Advanced));
     CHECK(has_profile(&profiles, VAProfileVC1Simple));
     CHECK(has_profile(&profiles, VAProfileVC1Main));
     CHECK(profiles.hardware.codecs[NV_DECODE_CODEC_MPEG2].max_width == 4032);
     CHECK(profiles.hardware.codecs[NV_DECODE_CODEC_MPEG2].max_height == 4048);
     CHECK(nv_va_profiles_resolve(&profiles, &dev.profile, &caps, false) == 0);
-    CHECK(profiles.count == 10);
+    CHECK(profiles.count == 11);
+    CHECK(has_profile(&profiles, VAProfileH263Baseline));
     CHECK(has_profile(&profiles, VAProfileVC1Advanced));
     CHECK(has_profile(&profiles, VAProfileMPEG2Simple));
     CHECK(has_profile(&profiles, VAProfileMPEG2Main));
@@ -144,7 +146,8 @@ int main(void)
     CHECK(!profiles.count);
     dev.profile.copy_class = PASCAL_DMA_COPY_B;
     CHECK(nv_va_profiles_resolve(&profiles, &dev.profile, &caps, true) == 0);
-    CHECK(profiles.count == 10);
+    CHECK(profiles.count == 11);
+    CHECK(has_profile(&profiles, VAProfileH263Baseline));
     CHECK(has_profile(&profiles, VAProfileMPEG4Simple));
     CHECK(has_profile(&profiles, VAProfileMPEG4AdvancedSimple));
     CHECK(has_profile(&profiles, VAProfileVC1Advanced));
@@ -160,7 +163,8 @@ int main(void)
     CHECK(!caps.codecs[NV_DECODE_CODEC_AV1].supported);
 
     CHECK(nv_va_profiles_resolve(&profiles, &dev.profile, &caps, false) == 0);
-    CHECK(profiles.count == 10);
+    CHECK(profiles.count == 11);
+    CHECK(has_profile(&profiles, VAProfileH263Baseline));
     CHECK(has_profile(&profiles, VAProfileMPEG4Simple));
     CHECK(has_profile(&profiles, VAProfileMPEG4AdvancedSimple));
     CHECK(has_profile(&profiles, VAProfileVC1Advanced));
@@ -193,7 +197,8 @@ int main(void)
     dev.profile = (rm_profile){ .decoder = NVC9B0_VIDEO_DECODER };
     set_formats(&dev.profile, modern_formats, 4);
     CHECK(nv_va_profiles_resolve(&profiles, &dev.profile, &caps, false) == 0);
-    CHECK(profiles.count == 10);
+    CHECK(profiles.count == 11);
+    CHECK(has_profile(&profiles, VAProfileH263Baseline));
     CHECK(has_profile(&profiles, VAProfileMPEG4Simple));
     CHECK(has_profile(&profiles, VAProfileMPEG4AdvancedSimple));
     CHECK(has_profile(&profiles, VAProfileVC1Advanced));
@@ -275,7 +280,8 @@ int main(void)
     CHECK(caps.codecs[NV_DECODE_CODEC_AV1].chroma == NV_DECODE_CHROMA_420);
 
     CHECK(nv_va_profiles_resolve(&profiles, &dev.profile, &caps, false) == 0);
-    CHECK(profiles.count == 10);
+    CHECK(profiles.count == 11);
+    CHECK(has_profile(&profiles, VAProfileH263Baseline));
     CHECK(has_profile(&profiles, VAProfileMPEG4Simple));
     CHECK(has_profile(&profiles, VAProfileMPEG4AdvancedSimple));
     CHECK(has_profile(&profiles, VAProfileVC1Advanced));

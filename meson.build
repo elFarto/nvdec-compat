@@ -183,6 +183,7 @@ va_sources = files(
   'src/va/va/decode/bitstream.c',
   'src/va/va/decode/mpeg2.c',
   'src/va/va/decode/mpeg4.c',
+  'src/va/va/decode/mpeg4_packet.c',
   'src/va/va/decode/vc1.c',
   'src/va/va/decode/h264.c',
   'src/va/va/buffer.c',

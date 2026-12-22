@@ -4,6 +4,7 @@
 #include <drm_fourcc.h>
 
 #include "decode/mpeg4.h"
+#include "decode/mpeg4_packet.h"
 #include "video/mpeg4.h"
 
 #define CHECK(cond) do { if (!(cond)) { \
@@ -113,8 +114,46 @@ static void check_alignment(unsigned offset, unsigned resolution, unsigned time_
     free(ctx.state);
 }
 
+/* Independent one-macroblock packets. The first two encode a neutral
+ * intra MB. The last adds one positive AC coefficient per luma block. */
+static void check_packet(const uint8_t *input, size_t size, bool reversible, bool h263,
+                         const uint8_t *expected, size_t bytes)
+{
+    nv_picture_mpeg4 pic = { .base.coded = {16, 16}, .setup.vop_fcode_forward = 1 };
+    nv_bitstream *stream = &pic.base.stream;
+    stream->data = malloc(size);
+    CHECK(stream->data);
+    memcpy(stream->data, input, size);
+    for (size_t i = 0; i < size; ++i) {
+        stream->size = i;
+        CHECK(nv_va_mpeg4_repack(&pic, 0, 4, reversible, h263) ==
+              VA_STATUS_ERROR_INVALID_PARAMETER);
+        CHECK(!memcmp(stream->data, input, size));
+    }
+    stream->size = size;
+    CHECK(nv_va_mpeg4_repack(&pic, 0, 4, reversible, h263) == VA_STATUS_SUCCESS);
+    CHECK(stream->size == bytes && !memcmp(stream->data, expected, bytes));
+    free(stream->data);
+}
+
+static void check_packets(void)
+{
+    const uint8_t partitioned[] = { 0xb6, 0xdf, 0xeb, 0x00, 0x11, 0xbf };
+    const uint8_t short_header[] = { 0x9f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xfb };
+    const uint8_t neutral[] = { 0x8d, 0xb6, 0xfd };
+    const uint8_t reversible[] = { 0xb6, 0xdf, 0xeb, 0x00, 0x17, 0x6b, 0x5a, 0xcf };
+    const uint8_t escaped[] = {
+        0xb6, 0x0f, 0x81, 0x00, 0x1b, 0x07, 0xc0, 0x80, 0x0d,
+        0x83, 0xe0, 0x40, 0x06, 0xc1, 0xf0, 0x20, 0x03, 0xf7,
+    };
+    check_packet(partitioned, sizeof partitioned, false, false, neutral, sizeof neutral);
+    check_packet(short_header, sizeof short_header, false, true, neutral, sizeof neutral);
+    check_packet(reversible, sizeof reversible, true, false, escaped, sizeof escaped);
+}
+
 int main(void)
 {
+    check_packets();
     for (unsigned i = 0; i < 8; ++i) {
         check_alignment(i, 1, 1);
         check_alignment(i, 30, 5);

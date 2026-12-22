@@ -1,4 +1,5 @@
 #include "mpeg4.h"
+#include "mpeg4_packet.h"
 #include "bitstream.h"
 #include "driver.h"
 #include "video/mpeg4.h"
@@ -14,7 +15,8 @@ typedef struct mpeg4_picture {
     nv_picture_mpeg4 hw;
     VASliceParameterBufferMPEG4 slice;
     mpeg4_matrices matrices;
-    unsigned threshold;
+    unsigned threshold, header_bits, quant;
+    bool h263, partitioned, reversible;
     bool have_params, have_slice;
 } mpeg4_picture;
 
@@ -61,21 +63,42 @@ static VAStatus parameters(nv_va_context *ctx, const VAPictureParameterBufferMPE
     unsigned type = vop.vop_coding_type;
     unsigned resolution = params->vop_time_increment_resolution;
     if (pic->have_params || !params->vop_width || !params->vop_height ||
-        params->vop_width > ctx->width || params->vop_height > ctx->height ||
-        !resolution || (type != MPEG4_I && (!params->vop_fcode_forward ||
-                                           params->vop_fcode_forward > 7)) ||
-        (type == MPEG4_B && (!params->vop_fcode_backward || params->vop_fcode_backward > 7 ||
-                             params->TRB <= 0 || params->TRB >= params->TRD))) {
+        params->vop_width > ctx->width || params->vop_height > ctx->height) {
         return VA_STATUS_ERROR_INVALID_PARAMETER;
     }
-    /* GMC-capable VOLs can still carry ordinary I/P/B pictures.
-     * Neither firmware setup has trajectory fields for an S-VOP. */
-    if (vol.short_video_header || vol.chroma_format != 1 ||
-        !vol.obmc_disable || (vol.sprite_enable && vol.sprite_enable != 2) ||
-        vol.data_partitioned || vol.reversible_vlc || params->quant_precision != 5 ||
-        type > MPEG4_B) {
-        return VA_STATUS_ERROR_UNIMPLEMENTED;
+    bool h263 = vol.short_video_header;
+    if (h263) {
+        /* Baseline short headers carry no VOL. Ignore the client's
+         * MPEG-4-only timing, quantizer precision and fcode fields. */
+        static const nv_dimensions formats[] = {
+            {128, 96}, {176, 144}, {352, 288}, {704, 576}, {1408, 1152},
+        };
+        bool supported = false;
+        for (unsigned i = 0; i < sizeof formats / sizeof *formats; ++i) {
+            if (params->vop_width == formats[i].width && params->vop_height == formats[i].height) {
+                supported = true;
+            }
+        }
+        if (!supported || type > MPEG4_P || vol.interlaced || vol.quarter_sample) {
+            return VA_STATUS_ERROR_UNIMPLEMENTED;
+        }
+        resolution = 256;
+    } else {
+        /* GMC-capable VOLs can still carry ordinary I/P/B pictures. */
+        if (vol.chroma_format != 1 || !vol.obmc_disable || type > MPEG4_B ||
+            (vol.sprite_enable && vol.sprite_enable != 2) || params->quant_precision != 5 ||
+            (vol.reversible_vlc && !vol.data_partitioned) ||
+            (vol.data_partitioned && (vol.interlaced || vop.intra_dc_vlc_thr))) {
+            return VA_STATUS_ERROR_UNIMPLEMENTED;
+        }
+        if (!resolution || (type != MPEG4_I && (!params->vop_fcode_forward ||
+                                               params->vop_fcode_forward > 7)) ||
+            (type == MPEG4_B && (!params->vop_fcode_backward || params->vop_fcode_backward > 7 ||
+                                 params->TRB <= 0 || params->TRB >= params->TRD))) {
+            return VA_STATUS_ERROR_INVALID_PARAMETER;
+        }
     }
+    pic->h263 = h263;
     nv_picture *base = ctx->picture;
     base->coded = (nv_dimensions){ params->vop_width, params->vop_height };
     if (base->coded.width > base->target->width || base->coded.height > base->target->height) {
@@ -101,20 +124,22 @@ static VAStatus parameters(nv_va_context *ctx, const VAPictureParameterBufferMPE
         .FrameWidth = base->coded.width, .FrameHeight = base->coded.height,
         .width = base->coded.width, .height = base->coded.height,
         .vop_time_increment_bitcount = bits,
-        .quant_type = vol.quant_type,
+        .quant_type = !h263 && vol.quant_type,
         .quarter_sample = vol.quarter_sample,
         .interlaced = vol.interlaced,
         .top_field_flag = vol.interlaced && vop.top_field_first,
         .alternate_vertical_scan_flag = vol.interlaced && vop.alternate_vertical_scan_flag,
-        .resync_marker_disable = vol.resync_marker_disable,
+        .resync_marker_disable = !h263 && vol.resync_marker_disable,
         .trd = { params->TRD, type == MPEG4_B ? params->TRD : 0 },
         .trb = { type == MPEG4_B ? params->TRB : 0, type == MPEG4_B ? params->TRB : 0 },
-        .vop_fcode_forward = type == MPEG4_I ? 1 : params->vop_fcode_forward,
+        .vop_fcode_forward = type == MPEG4_I || h263 ? 1 : params->vop_fcode_forward,
         .vop_fcode_backward = type == MPEG4_B ? params->vop_fcode_backward : 1,
         .ptype = type,
-        .rnd = type == MPEG4_P && vop.vop_rounding_type,
+        .rnd = !h263 && type == MPEG4_P && vop.vop_rounding_type,
     };
-    pic->threshold = vop.intra_dc_vlc_thr;
+    pic->threshold = h263 ? 0 : vop.intra_dc_vlc_thr;
+    pic->partitioned = !h263 && vol.data_partitioned && type != MPEG4_B;
+    pic->reversible = !h263 && vol.reversible_vlc;
     pic->have_params = true;
     return VA_STATUS_SUCCESS;
 }
@@ -173,6 +198,8 @@ static VAStatus slice_data(mpeg4_picture *pic, const uint8_t *data, size_t size)
         bits = (bits << 3) | p->vop_fcode_backward;
     }
     uint8_t header[12] = { 0, 0, 1, 0xb6 };
+    pic->header_bits = 32 + length + modulo;
+    pic->quant = s->quant_scale;
     unsigned bytes = (length + modulo) / 8;
     for (unsigned i = 0; i < bytes; ++i) {
         header[4 + i] = bits >> (skip + 8 * (bytes - i - 1));
@@ -231,6 +258,16 @@ static VAStatus finish(nv_va_context *ctx)
     mpeg4_picture *pic = (mpeg4_picture *)ctx->picture;
     if (!pic->have_params || pic->have_slice) {
         return VA_STATUS_ERROR_INVALID_PARAMETER;
+    }
+    if (pic->h263 || pic->partitioned) {
+        if (ctx->picture->stream.fragment_open) {
+            return VA_STATUS_ERROR_INVALID_PARAMETER;
+        }
+        VAStatus rc = nv_va_mpeg4_repack(&pic->hw, pic->header_bits, pic->quant,
+                                         pic->reversible, pic->h263);
+        if (rc != VA_STATUS_SUCCESS) {
+            return rc;
+        }
     }
     VAStatus status = nv_va_bitstream_finish(&ctx->picture->stream, padding, sizeof padding);
     if (pic->hw.setup.quant_type) {

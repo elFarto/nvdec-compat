@@ -79,6 +79,22 @@ encode bff-ip -vf tinterlace=interleave_bottom -flags +ildct+ilme -top 0 -bf 0
 encode tff-ipb -vf tinterlace=interleave_top -flags +ildct -top 1
 encode bff-ipb -vf tinterlace=interleave_bottom -flags +ildct -top 0
 
+# MPEG-4 data partitions with and without resynchronization packets.
+for ps in 0 240; do
+    ffmpeg -nostdin -v error -f lavfi -i testsrc2=size=352x288:rate=25 \
+        -frames:v 12 -c:v mpeg4 -threads 1 -profile:v 0 -q:v 4 -g 12 \
+        -data_partitioning 1 -ps "$ps" -f m4v "$tmp/part-$ps.m4v"
+    compare "$tmp/part-$ps.m4v" 352x288 12
+done
+python3 tests/gen-mpeg4-rvlc.py "$tmp/rvlc.m4v"
+compare "$tmp/rvlc.m4v" 352x288 12
+# A nonzero packet size makes FFmpeg insert baseline H.263 GOB headers.
+for ps in 0 1200; do
+    ffmpeg -nostdin -v error -f lavfi -i testsrc2=size=352x288:rate=25 \
+        -frames:v 12 -c:v h263 -q:v 4 -g 12 -ps "$ps" "$tmp/short-$ps.avi"
+    compare "$tmp/short-$ps.avi" 352x288 12
+done
+
 # Field-predicted B pictures differ between FFmpeg software and CUVID.
 # Keep both checks reproducible without widening the software tolerance.
 if [[ -n ${NV_TEST_MPEG4_FIELD_B:-} ]]; then

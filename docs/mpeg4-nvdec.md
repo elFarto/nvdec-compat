@@ -60,6 +60,14 @@ The [Kepler backend](../src/va/nvdec/mpeg4_mspdec.c) shares the [compact descrip
 
 Both paths accept MPEG quantization and convert VA matrices from zigzag to raster order. The context retains each matrix after a successful submission. The VOP header includes field order and alternate scan when interlaced. The reconstructed header and firmware descriptor both use the original picture type, as seen in the R620 CUVID trace.
 
+### Partitioned MPEG-4 and H.263 Baseline
+
+The [packet repacker](../src/va/va/decode/mpeg4_packet.c) runs on the CPU only for these compressed inputs. Both backends receive ordinary MPEG-4 video packets. Motion compensation, inverse transforms, reconstruction and presentation still run on the GPU.
+
+* For partitioned I/P pictures the frontend records the bit ranges for each macroblock in the first two partitions. It merges motion, coded block patterns, quantizer changes and DC values with the corresponding texture data. It rebuilds stuffing at resynchronization boundaries. B pictures use the ordinary path.
+* For reversible VLC the frontend reads run, level, sign and last flags, including the reverse escape marker, and writes MPEG-4 escape mode 3. This supports forward decoding of intact packets. The [fixture generator](../tests/gen-mpeg4-rvlc.py) exercises intra and inter tables, non-final coefficients and escapes.
+* For short headers the frontend accepts the five standard H.263 Baseline sizes. It translates absolute DC to predicted DC, converts AC codewords and turns group-of-block headers into video packet headers. Raw short-header submissions on the 5070 returned status 8 and a flat image. The translated packets use the standard MPEG-4 firmware path.
+
 ### Verification
 
 Run the [EGL check](../tests/check-va-mpeg4.sh) after generating the compat samples. It needs Python 3 and FFmpeg with the libxvid encoder.
@@ -70,7 +78,7 @@ tests/check-va-mpeg4.sh build /dev/dri/renderD128
 NV_TEST_MPEG4_FIELD_B=cuvid tests/check-va-mpeg4.sh build /dev/dri/renderD128
 ```
 
-The default suite checks every visible byte of both EGL-imported planes in display order against single-thread FFmpeg software decoding with `-idct xvid`. The maximum allowed difference is 3 out of 255. Other codecs retain exact comparison by default. The same 266 frames passed on RTX 5070, GTX 1060 and GTX 760. The 1060 and 760 also passed exporting to one another and to Intel HD 4600.
+The default suite checks every visible byte of both EGL-imported planes in display order against single-thread FFmpeg software decoding with `-idct xvid`. The maximum allowed difference is 3 out of 255. Other codecs retain exact comparison by default. All 326 frames passed locally on each of the RTX 5070, GTX 1060 and GTX 760. The original 266 frames also passed with the 1060 and 760 exporting to one another and to Intel HD 4600.
 
 | Input | Displayed frames |
 |---|---:|
@@ -85,8 +93,13 @@ The default suite checks every visible byte of both EGL-imported planes in displ
 
 The remuxes test FourCC handling. The Xvid test checks for two VOPs in one AVI packet. FFmpeg handles packed-picture reordering before VA submission. VA does not convey a DivX encoder version or its vendor-specific rounding quirks.
 
+| Partitioned MPEG-4 with and without resync packets | 12 each |
+| Reversible VLC I/P | 12 |
+| H.263 Baseline at QP 4 with and without group-of-block headers | 12 each |
+
 ### Remaining differences
 
 * With both field motion estimation and B pictures enabled, the 5070 matched CUVID exactly on 32 additional displayed frames. FFmpeg software differs on some B pictures on all three cards. Use `NV_TEST_MPEG4_FIELD_B=software` to reproduce the first failure. On a separate 640×360 testsrc2 stream with `-flags +ildct+ilme -top 1 -bf 2`, single-thread software had a peak delta of 54 against CUVID. Automatic threading raised it to 216. The source of the residual difference is unresolved. VA supplies one TRB/TRD pair. The driver also uses it for field prediction, which has only been tested with unit timestamp increments.
 * A GMC-enabled VOL can contain ordinary I/P/B pictures. Actual sprite VOPs are rejected. A libxvid pan (`testsrc2=size=960x360:rate=25,crop=640:360:8*n:0`, 25 frames, `-gmc 1 -bf 0 -q:v 3`) produced 11 S pictures. On the first S picture, CUVID differed from software by up to 228. No trajectory binding was identified.
-* Short headers, data partitioning, reversible VLC, OBMC, multiple independently submitted video packets and legacy DivX 3 remain unsupported.
+* H.263 uses a fixed DC scale of 8. Above QP 4, MPEG-4 uses different scales and converting the DC values can introduce rounding. On the 5070, QP 9, 12 and 20 reached a peak delta of 4 against software, exceeding the suite limit of 3.
+* Partitioned streams require progressive pictures with intra DC VLC threshold index zero and no header extension in resync packets. OBMC, multiple independently submitted video packets and legacy DivX 3 remain unsupported.

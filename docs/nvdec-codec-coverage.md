@@ -78,16 +78,18 @@ The native EGL suite compares rendered RGB against dav1d. On RTX 5070 all 191 di
 
 The direct suite uses two moving 640×360 elementary streams and imports the original NV12 VRAM into EGL. GP106 on 580.196.11 and GB205 on 615.78.08 each matched VDPAU in display order with zero differing RGB pixels across all 12 Simple and 16 Advanced Simple frames, including ten B-VOPs. [MPEG-4 Part 2 implementation and verification](mpeg4-nvdec.md) The GK104 R470 split-engine path implements the compact MSVLD/MSPDEC descriptors from the [GTX 760 trace](nvdec-compat.md#gtx-760-trace-on-r470) and compares NV12 readback.
 
-The [VA-API suite](mpeg4-nvdec.md#verification) passed 266 displayed frames per path against FFmpeg software through EGL on the 5070, 1060 and 760, including the two older cards presenting to each other and Intel HD 4600.
+The [VA-API suite](mpeg4-nvdec.md#verification) passed 326 displayed frames per GPU against FFmpeg software through EGL on the 5070, 1060 and 760. The original 266 frames also passed with the older cards presenting to each other and Intel HD 4600.
 
 | Feature | VA-API coverage |
 | --- | --- |
-| Simple and Advanced Simple, I/P/B, resynchronization | Verified including resync packets in one VA slice. Short headers and sequence changes remain open |
+| Simple and Advanced Simple, I/P/B, resynchronization | Verified including resync packets in one VA slice. Sequence changes remain open |
 | B-VOPs and display order | Both references, temporal distances and packed Xvid B pictures through FFmpeg verified. DIVX and DX50 remuxes test tags only |
 | Half-pel, quarter-pel and four-vector mode | Quarter-pel and combined four-vector encoder options verified. Individual vector modes and DivX rounding quirks need targeted coverage |
 | Interlace | Both field orders verified for I/P with field motion estimation and I/P/B with interlaced DCT. Field motion estimation combined with B pictures matches CUVID on 5070 but differs from software |
 | Quantization and scans | H.263 and MPEG quantization, default and custom matrices and alternate scan verified |
-| GMC, data partitioning and reversible VLC | VDPAU excludes all three. The VA frontend rejects S pictures, partitioning and reversible VLC. CUVID diverged on the first S picture of the pan fixture |
+| Data partitioning and reversible VLC | Progressive I/P packets with and without resync markers and an RVLC fixture pass through the VA compressed packet repacker |
+| H.263 Baseline short headers | CIF I/P at QP 4 verified with and without group-of-block headers. Higher quantizers can introduce DC rounding differences |
+| GMC | The VA frontend rejects S pictures. CUVID diverged on the first S picture of the pan fixture |
 
 [NVIDIA VDPAU limitations](https://download.nvidia.com/XFree86/Linux-x86_64/615.78.08/README/vdpausupport.html) · [MPEG-4 firmware descriptor](../open-gpu-doc/classes/video/nvdec_drv.h#L1213)
 
