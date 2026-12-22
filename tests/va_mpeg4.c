@@ -1,0 +1,90 @@
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <drm_fourcc.h>
+
+#include "decode/mpeg4.h"
+#include "video/mpeg4.h"
+
+#define CHECK(cond) do { if (!(cond)) { \
+    fprintf(stderr, "line %d: %s failed\n", __LINE__, #cond); \
+    exit(EXIT_FAILURE); \
+} } while (0)
+
+static unsigned read_bits(const uint8_t *data, unsigned *pos, unsigned count)
+{
+    unsigned value = 0;
+    while (count--) {
+        unsigned bit = (*pos)++;
+        value = (value << 1) | ((data[bit / 8] >> (7 - bit % 8)) & 1);
+    }
+    return value;
+}
+
+static void check_alignment(unsigned offset, unsigned resolution, unsigned time_bits)
+{
+    const nv_va_codec_ops *ops = &nv_va_mpeg4_ops;
+    nv_surface target = { .width = 320, .height = 240, .fourcc = DRM_FORMAT_NV12 };
+    nv_va_context ctx = { .width = 320, .height = 240, .picture = calloc(1, ops->picture_size) };
+    CHECK(ctx.picture);
+    ctx.picture->target = &target;
+    CHECK(ops->begin(&ctx) == VA_STATUS_SUCCESS);
+
+    VAPictureParameterBufferMPEG4 params = {
+        .vop_width = 320, .vop_height = 240, .quant_precision = 5,
+        .vol_fields.bits = { .chroma_format = 1, .obmc_disable = 1 },
+        .vop_fields.bits = { .intra_dc_vlc_thr = 6 },
+        .vop_time_increment_resolution = resolution,
+    };
+    nv_va_buffer param = { .type = VAPictureParameterBufferType, .count = 1,
+                           .size = sizeof params, .data = &params };
+    params.vol_fields.bits.interlaced = 1;
+    CHECK(ops->process_buffer(&ctx, &param) == VA_STATUS_ERROR_UNIMPLEMENTED);
+    params.vol_fields.bits.interlaced = 0;
+    CHECK(ops->process_buffer(&ctx, &param) == VA_STATUS_SUCCESS);
+    uint8_t bytes[] = { 0, 0xff, 0xa5, 0x76, 0x89, 0 };
+    VASliceParameterBufferMPEG4 slice = {
+        .slice_data_size = 4, .slice_data_offset = 1, .macroblock_offset = 8 + offset,
+        .quant_scale = 17, .slice_data_flag = VA_SLICE_DATA_FLAG_ALL,
+    };
+    nv_va_buffer sp = { .type = VASliceParameterBufferType, .count = 1,
+                        .size = sizeof slice, .data = &slice };
+    nv_va_buffer data = { .type = VASliceDataBufferType, .count = 1,
+                          .size = sizeof bytes, .data = bytes };
+    CHECK(ops->process_buffer(&ctx, &sp) == VA_STATUS_SUCCESS);
+    CHECK(ops->process_buffer(&ctx, &data) == VA_STATUS_SUCCESS);
+    CHECK(ops->finish(&ctx) == VA_STATUS_SUCCESS);
+
+    const nv_bitstream *stream = &ctx.picture->stream;
+    CHECK(stream->count == 1 && stream->size >= 24);
+    const uint8_t *vop = stream->data;
+    unsigned pos = 0;
+    CHECK(read_bits(vop, &pos, 32) == 0x1b6);
+    CHECK(read_bits(vop, &pos, 2) == MPEG4_I);
+    while (read_bits(vop, &pos, 1)) {
+        CHECK(pos <= 41);
+    }
+    CHECK(read_bits(vop, &pos, 1) == 1);
+    CHECK(read_bits(vop, &pos, time_bits) == 0);
+    CHECK(read_bits(vop, &pos, 2) == 3);
+    CHECK(read_bits(vop, &pos, 3) == 6);
+    CHECK(read_bits(vop, &pos, 5) == 17);
+    CHECK(pos % 8 == offset);
+    CHECK(read_bits(vop, &pos, 24 - offset) == (0xa57689u & (0xffffffu >> offset)));
+    CHECK(pos / 8 + 16 == stream->size);
+    CHECK(!memcmp(vop + pos / 8, (uint8_t[16]){0}, 16));
+    ops->release(&ctx, false);
+    free(stream->data);
+    free(stream->offsets);
+    free(ctx.picture);
+}
+
+int main(void)
+{
+    for (unsigned i = 0; i < 8; ++i) {
+        check_alignment(i, 1, 1);
+        check_alignment(i, 30, 5);
+        check_alignment(i, 65535, 16);
+    }
+    return 0;
+}

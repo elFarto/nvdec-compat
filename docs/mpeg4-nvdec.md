@@ -49,3 +49,27 @@ The implemented subset covers coded rectangular I/P/B VOPs with H.263 quantizati
 The [GTX 760 trace](nvdec-compat.md#gtx-760-trace-on-r470) uses the split MSVLD/MSPDEC engines for the same Simple and Advanced Simple fixtures. The [Kepler path](../src/compat/decode/mpeg4_kepler.c) submits the compact MSVLD BSP header with macroblock-padded dimensions and the MSPDEC descriptor at method `0x710`. MSVLD uses setup methods `0xe00` through `0xe14` with a `0xe1200`-byte ring and a `0x400`-byte bucket. MSPDEC uses the shared `0x700`/`0x710`/`0x714`/`0x718`/`0x71c`/`0x720`/`0x724` sequence and binds destination, forward and backward surfaces at `0x72c`, `0x730` and `0x734`.
 
 The compact descriptor maps the public fields directly: strides and plane offsets, `trd`/`trb`, motion-vector range, rounding, picture type and flags. The trace also supplies the constant `+0x2c = 0x5a000` and `+0x30 = 0x2d0` words, named `unknown1` and `unknown2` until their meaning is established. The path shares the three-surface display-order comparison with the modern decoder and waits before comparing surfaces. On the GTX 760 with R470.256.02, the I/P fixture matched VDPAU exactly. The I/P/B fixture differed by one NV12 byte with an absolute delta of 3 across 16 frames. This occurred with both the original segmented and corrected contiguous MSVLD stream descriptors. Both fixtures passed the standard FFmpeg comparison.
+
+## VA-API on NVDEC
+
+The [VA frontend](../src/va/va/decode/mpeg4.c) accepts progressive Simple and Advanced Simple I/P/B pictures with H.263 quantization and one complete slice buffer per picture. FFmpeg starts the slice at the byte containing the first macroblock. The frontend reconstructs a VOP start code and header, choosing the unary time-base length to land on the supplied macroblock bit offset. Only the byte shared by header and payload needs merging. The VA TRB and TRD values supply direct prediction timing. FFmpeg handles display order.
+
+The [NVDEC backend](../src/va/nvdec/mpeg4_nvdec.c) keeps co-located data in decoder-owned VRAM across bitstream reallocations. It reserves three history units per macroblock column and budgets 256 bytes per macroblock with an even row count for co-located data. This is a conservative allocation, and the minimum has not been established. Native presentation shares the NV12 reconstruction allocation.
+
+Run the [EGL check](../tests/check-va-mpeg4.sh) after generating the compat samples. It needs FFmpeg with the libxvid encoder.
+
+```sh
+tests/check-va-mpeg4.sh build /dev/dri/renderD128
+```
+
+On RTX 5070 with R620.85.02, all 106 displayed frames passed the per-sample limit of 3 against FFmpeg software decoding with `-idct xvid`. Both compat streams also matched the saved VDPAU NV12 references exactly. The test imports both planes through EGL and checks every visible byte in display order. Other codecs retain exact comparison by default.
+
+| Input | Displayed frames | Mean absolute NV12 error |
+|---|---:|---:|
+| Simple I/P | 12 | 0.013376 |
+| Advanced Simple I/P/B | 16 | 0.006404 |
+| DIVX and DX50 AVI remuxes | 16 each | 0.006404 |
+| libxvid 352×288 AVI | 34 | 0.010699 |
+| Advanced Simple 1920×1080 | 12 | 0.004890 |
+
+The AVI remuxes test FourCC handling only. Packed DivX, DivX-specific rounding, legacy DivX 3, interlacing, sprite prediction, quarter-pel, data partitioning and MPEG quantization remain outside this coverage.

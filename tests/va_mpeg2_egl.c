@@ -28,6 +28,8 @@ static EGLContext context;
 static void (*bind_image)(GLenum, void *);
 static FILE *reference;
 static unsigned frame;
+static unsigned max_delta, peak;
+static uint64_t total_delta, samples;
 
 #define CHECK(cond)                                                        \
     do {                                                                   \
@@ -43,6 +45,13 @@ static void initialise(void)
     const char *node = getenv("NV_TEST_DRM");
     const char *path = getenv("NV_TEST_REFERENCE");
     CHECK(node && path);
+    const char *limit = getenv("NV_TEST_MAX_DELTA");
+    if (limit) {
+        char *end;
+        unsigned long value = strtoul(limit, &end, 10);
+        CHECK(end != limit && !*end && value <= 255);
+        max_delta = value;
+    }
     reference = fopen(path, "rb");
     CHECK(reference);
 
@@ -220,12 +229,18 @@ static void check_plane(const VADRMPRIMESurfaceDescriptor *desc, unsigned plane)
 
     CHECK(fread(expected, 1, bytes, reference) == bytes);
     for (size_t i = 0; i < bytes; ++i) {
-        if (expected[i] != actual[i]) {
+        unsigned delta = abs(expected[i] - actual[i]);
+        total_delta += delta;
+        if (delta > peak) {
+            peak = delta;
+        }
+        if (delta > max_delta) {
             fprintf(stderr, "frame %u plane %u byte %zu: expected %u, got %u\n",
                     frame, plane, i, expected[i], actual[i]);
             exit(EXIT_FAILURE);
         }
     }
+    samples += bytes;
     free(actual);
     free(expected);
 }
@@ -339,6 +354,10 @@ VAStatus vaExportSurfaceHandle(VADisplay dpy, VASurfaceID id, uint32_t type,
         }
         eglDestroyContext(display, context);
         eglTerminate(display);
+        if (max_delta) {
+            fprintf(stderr, "NV12 peak delta %u, mean absolute error %.6f\n",
+                    peak, (double)total_delta / samples);
+        }
         fprintf(stderr, "Matched %u NV12 frames\n", frame);
     }
     return status;
