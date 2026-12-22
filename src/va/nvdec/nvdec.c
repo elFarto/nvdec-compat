@@ -143,20 +143,27 @@ int nvdec_submit(nv_decoder *dec, const nv_cmd_writer *writer,
                                          NV_SEM_METHOD_VIDEO, dec->done,
                                          NVDEC_DECODED, value);
     if (rc) {
+        /* Nothing was queued; keep the channel for a later frame. */
         return rc;
     }
     dec->sequence = value;
+    bool copy_queued = false;
     if (copy.count) {
         rc = channel_submit(dec->present, copy.words, copy.count);
+        if (!rc) {
+            copy_queued = true;
+        } else {
+            /* Reconstruction is already running on NVDEC. */
+            nv_channel *queued[] = { dec->channel };
+            nv_decoder_cancel(dec, queued, 1);
+            return rc;
+        }
     }
-    if (!rc) {
-        unsigned slot = copy.count ? NVDEC_COPIED : NVDEC_DECODED;
-        rc = rm_semaphore_wait(dec->done, slot, value, 2000);
-    }
+    unsigned slot = copy_queued ? NVDEC_COPIED : NVDEC_DECODED;
+    rc = rm_semaphore_wait(dec->done, slot, value, 2000);
     if (rc) {
-        /* Stop both channels before the caller drops any surface pins. */
-        nv_decoder_close(dec);
-        dec->failed = true;
+        nv_channel *queued[] = { dec->channel, copy_queued ? dec->present : NULL };
+        nv_decoder_cancel(dec, queued, copy_queued ? 2 : 1);
     }
     return rc;
 }

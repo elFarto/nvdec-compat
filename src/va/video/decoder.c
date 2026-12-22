@@ -53,6 +53,69 @@ void nv_decoder_close(nv_decoder *dec)
     }
 }
 
+void nv_decoder_detach(nv_decoder *dec, nv_decoder_guard *guard)
+{
+    if (!dec || !guard) {
+        return;
+    }
+    *guard = (nv_decoder_guard){
+        .dev = dec->dev,
+        .present = dec->present,
+        .reconstruct = dec->reconstruct,
+        .channel = dec->channel,
+        .done = dec->done,
+        .aux = dec->aux,
+        .gpu = dec->gpu,
+        .memory = dec->memory,
+        .cpu = dec->cpu,
+    };
+    dec->present = NULL;
+    dec->reconstruct = NULL;
+    dec->channel = NULL;
+    dec->done = NULL;
+    dec->aux = (rm_gpu_mapping){0};
+    dec->gpu = (rm_gpu_mapping){0};
+    dec->memory = NULL;
+    dec->cpu = (rm_cpu_mapping){0};
+}
+
+void nv_decoder_guard_release(nv_decoder_guard *guard)
+{
+    if (!guard || !guard->dev) {
+        return;
+    }
+    rm_device *dev = guard->dev;
+    if (guard->present) {
+        channel_destroy(guard->present);
+    }
+    if (guard->reconstruct) {
+        channel_destroy(guard->reconstruct);
+    }
+    if (guard->channel) {
+        channel_destroy(guard->channel);
+    }
+    if (guard->done) {
+        rm_semaphore_destroy(guard->done);
+    }
+    rm_memory *aux_memory = guard->aux.region.memory;
+    if (guard->aux.va) {
+        rm_memory_gpu_unmap(dev, &guard->aux);
+    }
+    if (aux_memory) {
+        rm_memory_unref(aux_memory);
+    }
+    if (guard->gpu.va) {
+        rm_memory_gpu_unmap(dev, &guard->gpu);
+    }
+    if (guard->cpu.base) {
+        rm_memory_cpu_unmap(guard->memory, &guard->cpu);
+    }
+    if (guard->memory) {
+        rm_memory_unref(guard->memory);
+    }
+    *guard = (nv_decoder_guard){0};
+}
+
 static void release_input(nv_decoder *dec)
 {
     if (dec->gpu.va) {
@@ -69,10 +132,13 @@ static void release_input(nv_decoder *dec)
 
 static void release_aux(nv_decoder *dec)
 {
+    rm_memory *memory = dec->aux.region.memory;
     if (dec->aux.va) {
-        rm_memory *memory = dec->aux.region.memory;
         rm_memory_gpu_unmap(dec->dev, &dec->aux);
+    }
+    if (memory) {
         rm_memory_unref(memory);
+        dec->aux = (rm_gpu_mapping){0};
     }
 }
 
@@ -101,24 +167,35 @@ int nv_decoder_reserve_aux(nv_decoder *dec, uint64_t bytes)
 
 void nv_decoder_release(nv_decoder *dec)
 {
-    if (dec->present) {
-        channel_destroy(dec->present);
-    }
-    if (dec->reconstruct) {
-        channel_destroy(dec->reconstruct);
-    }
-    if (dec->channel) {
-        channel_destroy(dec->channel);
-    }
-    if (dec->done) {
-        rm_semaphore_destroy(dec->done);
-    }
-    release_aux(dec);
-    release_input(dec);
+    nv_decoder_guard guard;
+    nv_decoder_detach(dec, &guard);
+    nv_decoder_guard_release(&guard);
     *dec = (nv_decoder){
         .ops = dec->ops, .dev = dec->dev,
         .coded = dec->coded,
     };
+}
+
+bool nv_decoder_cancel(nv_decoder *dec, nv_channel *const *queued,
+                       unsigned count)
+{
+    bool stopped = true;
+    for (unsigned i = 0; i < count; ++i) {
+        if (queued[i] && channel_stop(queued[i], true)) {
+            stopped = false;
+        }
+    }
+    if (stopped) {
+        nv_decoder_close(dec);
+        dec->failed = true;
+        return true;
+    }
+    /* RM could not prove the channel is idle. Keep every channel and
+     * GPU-visible allocation alive until teardown. */
+    dec->failed = true;
+    nv_decoder_detach(dec, &dec->guard);
+    dec->quarantined = true;
+    return false;
 }
 
 int nv_decoder_reserve(nv_decoder *dec, uint64_t bytes)

@@ -665,12 +665,27 @@ out:
     return rc;
 }
 
+int channel_stop(nv_channel *ch, bool immediate)
+{
+    if (!ch) {
+        return -EINVAL;
+    }
+    NVA06F_CTRL_STOP_CHANNEL_PARAMS params = {
+        .bImmediate = immediate ? NV_TRUE : NV_FALSE,
+    };
+    pthread_mutex_lock(&ch->lock);
+    int rc = rm_object_control(&ch->object, NVA06F_CTRL_CMD_STOP_CHANNEL,
+                               &params, sizeof params);
+    pthread_mutex_unlock(&ch->lock);
+    return rc;
+}
+
 int channel_destroy(nv_channel *ch)
 {
     if (!ch) {
         return -EINVAL;
     }
-    /* Callers drain their fences before destroying a channel. */
+    /* Callers drain their fences or stop the channel before destroying it. */
     release_channel(ch);
     pthread_mutex_destroy(&ch->lock);
     free(ch);

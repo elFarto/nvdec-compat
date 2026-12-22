@@ -266,7 +266,9 @@ void rm_memory_unref(rm_memory *memory)
     if (!last) {
         return;
     }
-    rm_object_free(&memory->object);
+    if (!memory->dev->abandoned) {
+        rm_object_free(&memory->object);
+    }
     if (memory->shared) {
         munmap(memory->shared, memory->size);
     }
@@ -438,6 +440,10 @@ void rm_memory_gpu_unmap(rm_device *dev, rm_gpu_mapping *map)
     if (!dev || !map || !map->space || !map->va) {
         return;
     }
+    if (dev->abandoned) {
+        *map = (rm_gpu_mapping){0};
+        return;
+    }
     rm_va_space *space = map->space;
     pthread_mutex_lock(&dev->rm_lock);
     for (rm_gpu_mapping *it = space->mappings; it; it = it->next) {
@@ -497,6 +503,9 @@ int rm_tlb_invalidate(rm_device *dev)
     if (!dev) {
         return -EINVAL;
     }
+    if (dev->abandoned) {
+        return 0;
+    }
     pthread_mutex_lock(&dev->rm_lock);
     int rc = invalidate_tlb_locked(dev);
     pthread_mutex_unlock(&dev->rm_lock);
@@ -507,6 +516,9 @@ int rm_tlb_invalidate_if_pending(rm_device *dev)
 {
     if (!dev) {
         return -EINVAL;
+    }
+    if (dev->abandoned) {
+        return 0;
     }
     pthread_mutex_lock(&dev->rm_lock);
     int rc = 0;

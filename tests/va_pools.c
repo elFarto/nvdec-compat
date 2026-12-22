@@ -9,6 +9,7 @@
 #include "context.h"
 #include "rm/video_classes.h"
 #include "driver.h"
+#include "quarantine.h"
 #include "submit.h"
 
 #define CHECK(cond)                                                        \
@@ -210,6 +211,27 @@ int main(void)
     CHECK(!decoder->decoder.opened);
     CHECK(table.vaDestroyContext(&ctx, context) == VA_STATUS_SUCCESS);
     CHECK(table.vaDestroyConfig(&ctx, config) == VA_STATUS_SUCCESS);
+
+    /* Quarantine keeps picture surfaces and provisional storages alive. */
+    nv_surface *held = NULL;
+    nv_surface_desc held_desc = {
+        .width = 64, .height = 64, .fourcc = DRM_FORMAT_NV12,
+    };
+    CHECK(surface_create(&dev, &held_desc, &held) == 0);
+    nv_surface_storage *held_storage = calloc(1, sizeof *held_storage);
+    CHECK(held_storage);
+    held_storage->objects[0].prime_fd = -1;
+    atomic_init(&held_storage->refs, 1);
+    nv_picture held_pic = { .target = held };
+    nv_surface_update held_update = { .decode = held_storage };
+    nv_decoder_guard guard = {0};
+    uint32_t held_refs = held->refs;
+    nv_quarantine_add(&drv, &held_pic, &held_update, NULL, &guard);
+    CHECK(held->refs == held_refs + 1 && held_storage->refs == 2);
+    CHECK(drv.quarantine != NULL);
+    nv_quarantine_release_all(&drv);
+    CHECK(held->refs == held_refs && drv.quarantine == NULL);
+    surface_unref(held);
 
     nv_va_pool_fini(&drv.contexts, nv_va_context_free);
     nv_va_pool_fini(&drv.buffers, nv_va_buffer_free);

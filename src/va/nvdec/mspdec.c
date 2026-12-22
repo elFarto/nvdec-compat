@@ -160,20 +160,28 @@ int mspdec_submit(nv_decoder *dec, const mspdec_job *job)
         return job->present.error;
     }
     ++dec->sequence;
+    nv_channel *queued[3];
+    unsigned queued_count = 0;
     int rc = mspdec_execute(dec, dec->channel, MSPDEC_PARSED, &job->parse);
-    if (!rc) {
-        rc = mspdec_execute(dec, dec->reconstruct, MSPDEC_RECONSTRUCTED, &job->reconstruct);
+    if (rc) {
+        /* Nothing was queued; keep every channel for a later frame. */
+        return rc;
     }
+    queued[queued_count++] = dec->channel;
+    rc = mspdec_execute(dec, dec->reconstruct, MSPDEC_RECONSTRUCTED, &job->reconstruct);
     if (!rc) {
+        queued[queued_count++] = dec->reconstruct;
         rc = mspdec_execute(dec, dec->present, MSPDEC_PRESENTED, &job->present);
+        if (!rc) {
+            queued[queued_count++] = dec->present;
+        }
     }
     if (!rc) {
         rc = rm_semaphore_wait(dec->done, MSPDEC_PRESENTED, dec->sequence, 2000);
     }
     if (rc) {
-        /* A partially queued job may still own the picture's surfaces. */
-        nv_decoder_close(dec);
-        dec->failed = true;
+        /* A partially queued or timed-out job may still own the picture. */
+        nv_decoder_cancel(dec, queued, queued_count);
     }
     return rc;
 }

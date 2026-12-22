@@ -118,6 +118,11 @@ int channel_create(nv_channel **out, rm_device *dev,
 int channel_set_engine(nv_channel *ch, uint32_t subch, uint32_t cls,
                        const void *params, size_t size,
                        nv_engine *out);
+/* Disable, unbind and remove the channel from its runlist. If it is busy and
+ * immediate is set, RM force-preempts it, falling back to a channel reset if
+ * preemption times out. On success no queued command can still access GPU
+ * memory; the channel must then be recreated before further submissions. */
+int channel_stop(nv_channel *ch, bool immediate);
 int channel_destroy(nv_channel *ch);
 
 int channel_submit(nv_channel *ch, const uint32_t *words, size_t count);

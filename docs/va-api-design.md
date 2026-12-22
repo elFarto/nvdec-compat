@@ -973,9 +973,15 @@ a concrete upload use case warrants it.
    semaphore and check available hardware status before publishing success.
 6. **Retire.** After an accepted write, advance the generation and record
    the writer and durable result. Mark failed writes unusable as references.
-   Release surface locks and picture pins after completion. On timeout
-   quarantine the job and its resources as described below. Abort unfinished
-   pictures without submitting. No worker thread is required.
+   Release surface locks and picture pins after completion. A picture that
+   completes but fails firmware status checks returns the error without
+   closing the channel. On a wait timeout or partial submission failure,
+   stop only channels that may have queued work using RM
+   `NVA06F_CTRL_CMD_STOP_CHANNEL` with `bImmediate`; destroy them after a
+   successful stop. If RM cannot confirm the stop, quarantine the decoder
+   channels, workspace and every GPU-visible surface storage until RM client
+   teardown. Abort unfinished pictures without submitting. No worker thread
+   is required.
 
 Use the context lock before surface locks. Never hold the display or pool
 lock across RM calls or GPU waits. `vaSyncSurface` serialises with an active
@@ -1043,10 +1049,13 @@ Close the copy channel, release mappings and RM objects, close owned fds, destro
 and locks, and clear driver data. Never close fds returned to clients.
 
 Constructors unwind acquired resources in reverse order on failure.
-A timeout is not proof that DMA has stopped. Mark the affected channel
-failed, fail queued dependencies and retain GPU-visible memory until
-channel shutdown or device teardown establishes quiescence. Verify the RM
-failure path before enabling recovery or reuse.
+A timeout is not proof that DMA has stopped. `NVA06F_CTRL_CMD_STOP_CHANNEL`
+disables and unbinds a channel, removes it from its runlist, force-preempts
+it when busy and falls back to a channel reset if preemption times out. If
+that control fails, mark the affected channel failed, fail queued
+dependencies and quarantine the decoder channels, workspace and referenced
+surface storages until RM client teardown establishes quiescence. Verify
+the RM failure path before enabling recovery or reuse.
 
 ## Reuse from nvidia-vaapi-driver
 
@@ -1223,6 +1232,10 @@ ffmpeg -xerror -init_hw_device "drm=out:$node" -filter_hw_device out \
 - Exercise imported surfaces, repeated exports, partial allocation failures
   and termination with live objects. Check RM handles, mappings and fd
   counts across repeated create/destroy cycles on Pascal and Blackwell.
+- Run `tests/check-rm-timeout.sh build/backend` to stall a live NVDEC
+  channel with an unsatisfied host acquire, observe the 2 s wait timeout,
+  confirm `STOP_CHANNEL` stops it without quarantine and verify a fresh
+  channel completes a host release. Verified on RTX 5070 with 620.85.02.
 
 [old]: https://github.com/elFarto/nvidia-vaapi-driver/tree/c599fb8790d0bdaadf4f695bd52be6ce61962af9
 [license]: https://github.com/elFarto/nvidia-vaapi-driver/blob/c599fb8790d0bdaadf4f695bd52be6ce61962af9/COPYING

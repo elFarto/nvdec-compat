@@ -25,6 +25,7 @@
 #include <classes/host/clc46f.h>
 #include <classes/video/clc9b0.h>
 #include <ctrl/ctrl906f.h>
+#include <ctrl/ctrla06f/ctrla06fgpfifo.h>
 #include <ctrl/ctrlc36f.h>
 
 #include <drm_fourcc.h>
@@ -80,6 +81,10 @@ typedef struct fake_abi_state {
     uint32_t last_map_dma_flags;
     NvHandle last_dma_handle;
     NvHandle last_mem_handle;
+    uint32_t stop_count;
+    int stop_result;
+    bool have_stop;
+    NVA06F_CTRL_STOP_CHANNEL_PARAMS last_stop;
 } fake_abi_state;
 
 static fake_abi_state fake;
@@ -158,6 +163,12 @@ static int fake_control(rm_device *dev, NvHandle object, uint32_t cmd,
                size >= sizeof(NVC36F_CTRL_CMD_GPFIFO_GET_WORK_SUBMIT_TOKEN_PARAMS)) {
         NVC36F_CTRL_CMD_GPFIFO_GET_WORK_SUBMIT_TOKEN_PARAMS *token = params;
         token->workSubmitToken = 0x55;
+    } else if (cmd == NVA06F_CTRL_CMD_STOP_CHANNEL &&
+               size == sizeof fake.last_stop && params) {
+        memcpy(&fake.last_stop, params, sizeof fake.last_stop);
+        fake.have_stop = true;
+        ++fake.stop_count;
+        return fake.stop_result;
     }
     return 0;
 }
@@ -300,6 +311,8 @@ static void kepler_caps(rm_capabilities *caps)
 static void fake_device_init(rm_device *dev, const rm_profile *profile)
 {
     *dev = (rm_device){0};
+    dev->ctl_fd = -1;
+    dev->gpu_fd = -1;
     pthread_mutex_init(&dev->rm_lock, NULL);
     dev->driver.major = 610;
     dev->client = 0x100;
@@ -1246,6 +1259,104 @@ static int test_decode_plans(void)
     return 0;
 }
 
+static int test_abandoned_cleanup(void)
+{
+    fake_reset();
+    rm_capabilities caps = {0};
+    rm_profile profile = {0};
+    ampere_caps(&caps);
+    CHECK_RC(rm_profile_select(&caps, &profile));
+    rm_device dev = {0};
+    fake_device_init(&dev, &profile);
+    CHECK_RC(rm_va_space_create(&dev, &dev.va_space));
+    rm_memory *memory = NULL;
+    CHECK_RC(rm_memory_alloc(&dev, RM_MEMORY_KIND_LOCAL, 0x1000, 0x1000,
+                             0, &memory));
+    rm_gpu_mapping map = {0};
+    CHECK_RC(rm_memory_gpu_map(&dev, (rm_region){
+                                  .memory = memory, .offset = 0, .size = 0x1000,
+                              }, 0, &map));
+    rm_semaphore *semaphore = NULL;
+    CHECK_RC(rm_semaphore_create(&semaphore, &dev, 4));
+
+    rm_disconnect(&dev);
+    CHECK(dev.abandoned && dev.client == 0 && dev.va_space == NULL);
+    uint32_t frees = fake.free_count;
+    uint32_t unmaps = fake.unmap_dma_count;
+    rm_memory_gpu_unmap(&dev, &map);
+    CHECK(map.va == 0);
+    rm_semaphore_destroy(semaphore);
+    rm_memory_unref(memory);
+    CHECK(fake.free_count == frees && fake.unmap_dma_count == unmaps);
+    pthread_mutex_destroy(&dev.rm_lock);
+    return 0;
+}
+
+static int test_decoder_cancel(void)
+{
+    static const nv_decoder_ops fake_ops = {
+        .name = "fake",
+        .close = nv_decoder_release,
+    };
+    fake_reset();
+    rm_capabilities caps = {0};
+    rm_profile profile = {0};
+    ampere_caps(&caps);
+    CHECK_RC(rm_profile_select(&caps, &profile));
+    rm_device dev = {0};
+    fake_device_init(&dev, &profile);
+    dev.backend.channel = rm_channel_ops_select(RM_PROFILE_AMPERE);
+    CHECK_RC(rm_va_space_create(&dev, &dev.va_space));
+    CHECK_RC(rm_error_context_create(&dev, &dev.error));
+    nv_channel_desc desc = { .engine_type = NV2080_ENGINE_TYPE_NVDEC0 };
+    nv_channel *ch = NULL;
+    CHECK_RC(channel_create(&ch, &dev, &desc));
+    rm_semaphore *done = NULL;
+    CHECK_RC(rm_semaphore_create(&done, &dev, 1));
+    nv_decoder dec = {
+        .ops = &fake_ops,
+        .dev = &dev,
+        .opened = true,
+        .channel = ch,
+        .done = done,
+    };
+    nv_channel *queued[] = { ch };
+    CHECK(nv_decoder_cancel(&dec, queued, 1));
+    CHECK(dec.failed && !dec.opened && !dec.quarantined);
+    CHECK(!dec.channel && !dec.done);
+    CHECK(fake.have_stop && fake.last_stop.bImmediate == NV_TRUE);
+    rm_error_context_destroy(dev.error);
+    rm_va_space_destroy(dev.va_space);
+
+    /* A failed stop keeps the channel and semaphore alive for quarantine. */
+    fake_reset();
+    CHECK_RC(rm_va_space_create(&dev, &dev.va_space));
+    CHECK_RC(rm_error_context_create(&dev, &dev.error));
+    ch = NULL;
+    done = NULL;
+    CHECK_RC(channel_create(&ch, &dev, &desc));
+    CHECK_RC(rm_semaphore_create(&done, &dev, 1));
+    dec = (nv_decoder){
+        .ops = &fake_ops,
+        .dev = &dev,
+        .opened = true,
+        .channel = ch,
+        .done = done,
+    };
+    fake.stop_result = -EIO;
+    CHECK(!nv_decoder_cancel(&dec, queued, 1));
+    CHECK(dec.failed && dec.opened && dec.quarantined);
+    CHECK(!dec.channel && !dec.done);
+    CHECK(dec.guard.channel == ch && dec.guard.done == done);
+    rm_disconnect(&dev);
+    uint32_t frees = fake.free_count;
+    uint32_t unmaps = fake.unmap_dma_count;
+    nv_decoder_guard_release(&dec.guard);
+    CHECK(fake.free_count == frees && fake.unmap_dma_count == unmaps);
+    pthread_mutex_destroy(&dev.rm_lock);
+    return 0;
+}
+
 static int test_channel(void)
 {
     fake_reset();
@@ -1320,6 +1431,15 @@ static int test_channel(void)
     CHECK_RC(channel_invalidate_tlb(ch, 0, 0));
     CHECK(fake.invalidate_count == invalidates + 1);
 
+    CHECK(channel_stop(NULL, true) == -EINVAL);
+    fake.stop_result = -EIO;
+    CHECK(channel_stop(ch, true) == -EIO);
+    CHECK(fake.stop_count == 1 && fake.have_stop &&
+          fake.last_stop.bImmediate == NV_TRUE);
+    fake.stop_result = 0;
+    CHECK_RC(channel_stop(ch, false));
+    CHECK(fake.stop_count == 2 && fake.last_stop.bImmediate == NV_FALSE);
+
     nv_engine engine = {0};
     uint32_t before_put = ch->put;
     CHECK_RC(channel_set_engine(ch, 2, NVC9B0_VIDEO_DECODER, NULL, 0,
@@ -1379,6 +1499,8 @@ int main(void)
     rc |= test_memory_and_semaphore();
     rc |= test_surface();
     rc |= test_decode_plans();
+    rc |= test_abandoned_cleanup();
+    rc |= test_decoder_cancel();
     rc |= test_channel();
     if (!rc) {
         puts("rm_layers: PASS");

@@ -53,6 +53,18 @@ typedef struct nv_decoder_ops {
     void (*close)(nv_decoder *dec);
 } nv_decoder_ops;
 
+/* Detached GPU-visible decoder allocations retained when RM could not prove
+ * that a channel stopped. Released only after channel shutdown or device
+ * teardown. */
+typedef struct nv_decoder_guard {
+    rm_device *dev;
+    nv_channel *present, *reconstruct, *channel;
+    rm_semaphore *done;
+    rm_gpu_mapping aux, gpu;
+    rm_memory *memory;
+    rm_cpu_mapping cpu;
+} nv_decoder_guard;
+
 struct nv_decoder {
     const nv_decoder_ops *ops;
     bool opened;
@@ -68,7 +80,9 @@ struct nv_decoder {
     rm_memory *memory;
     rm_cpu_mapping cpu;
     rm_gpu_mapping gpu;
-    bool failed;
+    bool failed;      /* no further submissions until the context is recreated */
+    bool quarantined; /* guard holds resources for the driver to retain */
+    nv_decoder_guard guard;
 };
 
 const nv_decoder_ops *nv_decoder_select(enum nv_decode_codec codec,
@@ -76,7 +90,15 @@ const nv_decoder_ops *nv_decoder_select(enum nv_decode_codec codec,
 int nv_decoder_start(nv_decoder *dec);
 void nv_decoder_close(nv_decoder *dec);
 
+void nv_decoder_detach(nv_decoder *dec, nv_decoder_guard *guard);
+void nv_decoder_guard_release(nv_decoder_guard *guard);
 void nv_decoder_release(nv_decoder *dec);
+/* Cancel queued work after a wait timeout or partial submission failure.
+ * Stops only channels that may have queued commands. Returns true when every
+ * channel stopped cleanly and was destroyed; returns false when resources
+ * were detached into dec->guard for quarantine. Marks dec failed either way. */
+bool nv_decoder_cancel(nv_decoder *dec, nv_channel *const *queued,
+                       unsigned count);
 int nv_decoder_reserve_aux(nv_decoder *dec, uint64_t bytes);
 int nv_decoder_reserve(nv_decoder *dec, uint64_t bytes);
 

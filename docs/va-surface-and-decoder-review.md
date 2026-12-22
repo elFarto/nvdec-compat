@@ -145,8 +145,10 @@ separate exports are views of the same bytes.
    Future grain synthesis can force distinct images even with equal layouts.
 5. Allocate provisional storage and validate the actual mapped addresses.
    Commit only after success. On a pre-submit failure retain the previous
-   image. If a queued write may have damaged it, quiesce the channels before
-   releasing pins and mark affected content failed.
+   image. If a queued write may have damaged it, stop the queued channels
+   with `NVA06F_CTRL_CMD_STOP_CHANNEL` before releasing pins and mark
+   affected content failed. If RM cannot confirm the stop, quarantine the
+   channels, workspace and affected surface storages until device teardown.
 
 ### Export timing
 
@@ -228,8 +230,10 @@ for first export after decode.
 5. Backend `decode` owns engine ordering. Keep MSVLD → MSPDEC → MSPPP
    and NVDEC → C1B5 GPU dependencies with a single final CPU wait.
    Direct output waits for decode alone. Distinguish rejection before
-   submission from possible partial execution via the decoder failure state.
-   Common submission commits the result and unlocks. The adapter's existing
+   submission from possible partial execution via the decoder failure state;
+   completed pictures with firmware status errors return the error without
+   closing the channel. Common submission commits the result, quarantines
+   unstopped channels when needed and unlocks. The adapter's existing
    `release` callback commits matrices only on success and drops picture pins.
 
 ## Migration and checks

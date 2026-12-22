@@ -393,7 +393,9 @@ void rm_object_free(rm_object *obj)
     if (!obj || !obj->dev || !obj->handle) {
         return;
     }
-    rm_free(obj->dev, obj->parent, obj->handle);
+    if (!obj->dev->abandoned) {
+        rm_free(obj->dev, obj->parent, obj->handle);
+    }
     obj->handle = 0;
 }
 

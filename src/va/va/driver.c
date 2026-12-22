@@ -1,6 +1,7 @@
 #include "driver.h"
 #include "buffer.h"
 #include "context.h"
+#include "quarantine.h"
 
 #include <errno.h>
 #include <stdlib.h>
@@ -230,7 +231,13 @@ void nv_driver_close(nv_driver *drv)
     nv_va_pool_fini(&drv->buffers, nv_va_buffer_free);
     nv_va_pool_fini(&drv->configs, free);
     nv_va_surface_pool_fini(&drv->surfaces);
-    rm_close(drv->rm);
+    if (drv->rm) {
+        rm_disconnect(drv->rm);
+        nv_quarantine_release_all(drv);
+        rm_device_free(drv->rm);
+    } else {
+        nv_quarantine_release_all(drv);
+    }
     pthread_mutex_destroy(&drv->export_lock);
     pthread_mutex_destroy(&drv->lock);
     free(drv);

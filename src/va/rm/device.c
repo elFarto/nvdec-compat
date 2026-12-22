@@ -191,7 +191,7 @@ err:
     return rc;
 }
 
-void rm_close(rm_device *dev)
+void rm_disconnect(rm_device *dev)
 {
     if (!dev) {
         return;
@@ -206,15 +206,35 @@ void rm_close(rm_device *dev)
     }
     if (dev->client) {
         rm_free(dev, dev->client, dev->client);
+        dev->client = 0;
     }
     if (dev->gpu_fd >= 0) {
         close(dev->gpu_fd);
+        dev->gpu_fd = -1;
     }
     if (dev->ctl_fd >= 0) {
         close(dev->ctl_fd);
+        dev->ctl_fd = -1;
+    }
+    dev->abandoned = true;
+}
+
+void rm_device_free(rm_device *dev)
+{
+    if (!dev) {
+        return;
     }
     pthread_mutex_destroy(&dev->rm_lock);
     free(dev);
+}
+
+void rm_close(rm_device *dev)
+{
+    if (!dev) {
+        return;
+    }
+    rm_disconnect(dev);
+    rm_device_free(dev);
 }
 
 const char *rm_error_string(int rc)

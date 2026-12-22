@@ -150,7 +150,6 @@ rm_smoke = executable('rm-smoke', 'tests/rm_smoke.c', rm_sources,
   ],
   build_by_default: false,
 )
-alias_target('tools', egl_modifiers, rm_smoke)
 
 presentation_sources = files(
   'src/va/video/plan.c',
@@ -196,6 +195,7 @@ va_sources = files(
   'src/va/va/export_desc.c',
   'src/va/va/gpu_select.c',
   'src/va/va/log.c',
+  'src/va/va/quarantine.c',
   'src/va/va/surface.c',
   'src/va/va/vtable.c',
   'src/va/drm/device.c',
@@ -206,6 +206,20 @@ va_sources = files(
   'src/va/rm/profile.c',
   'src/va/rm/semaphore.c',
 ) + presentation_sources + decoder_sources
+rm_timeout = executable('rm-timeout', 'tests/rm_timeout.c',
+  rm_sources, decoder_sources,
+  'src/va/va/gpu_select.c',
+  'src/va/video/surface.c', 'src/va/video/presentation.c', 'src/va/video/plan.c',
+  'src/va/drm/dmabuf.c',
+  include_directories: [include_directories('src/va', 'src/va/va'), headers, nv_headers],
+  c_args: ['-D_GNU_SOURCE'],
+  dependencies: [
+    dependency('libdrm'),
+    dependency('threads'),
+  ],
+  build_by_default: false,
+)
+alias_target('tools', egl_modifiers, rm_smoke, rm_timeout)
 va_driver = shared_module('nvidia_drv_video', va_sources,
   include_directories: [include_directories('src/va', 'src/va/va'), nv_headers],
   c_args: ['-D_GNU_SOURCE'],

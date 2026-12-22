@@ -65,11 +65,16 @@ typedef struct rm_device {
 
     pthread_mutex_t rm_lock;
     const char *step;
+    bool abandoned; /* RM client is gone; wrapper cleanup must not call RM. */
 } rm_device;
 
 int rm_query_cards(rm_inventory *out);
 int rm_open(rm_device **out, const rm_inventory *inventory,
             const rm_card_info *card);
+/* Tear down the RM client and mappings, then mark the device abandoned so
+ * remaining wrapper objects can be released without further RM calls. */
+void rm_disconnect(rm_device *dev);
+void rm_device_free(rm_device *dev);
 void rm_close(rm_device *dev);
 const char *rm_error_string(int rc);
 

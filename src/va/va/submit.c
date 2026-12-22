@@ -4,6 +4,7 @@
 
 #include "driver.h"
 #include "log.h"
+#include "quarantine.h"
 #include "video/submit.h"
 
 /* Preserve reference slots for the backend, but lock each surface once. */
@@ -92,6 +93,15 @@ VAStatus nv_va_submit_picture(nv_va_context *ctx, const nv_picture *pic)
 
     uint32_t sequence = dec->sequence;
     rc = dec->ops->decode(dec, pic, &bindings);
+    if (dec->quarantined) {
+        /* RM could not prove the failed channels stopped. Keep every storage
+         * this job could touch alive until RM client teardown. */
+        nv_decoder_guard guard = dec->guard;
+        dec->guard = (nv_decoder_guard){0};
+        dec->quarantined = false;
+        nv_quarantine_add(ctx->drv, pic, &update.target,
+                          &update.display_target, &guard);
+    }
     nv_finish_picture_locked(&update, !rc);
     if (rc) {
         NV_LOG(NV_LOG_ERROR, "decode %s: %s (%d)", dec->ops->name, rm_error_string(rc), rc);

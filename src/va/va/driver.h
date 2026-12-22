@@ -14,6 +14,8 @@
 #include "pool.h"
 #include "surface.h"
 
+struct nv_quarantine_node;
+
 typedef struct nv_driver {
     int drm_fd;
     uint32_t decode_minor_number;
@@ -24,6 +26,7 @@ typedef struct nv_driver {
     nv_va_profiles profiles;
     nv_va_pool configs, contexts, buffers;
     nv_va_surface_pool surfaces;
+    struct nv_quarantine_node *quarantine; /* released after RM teardown */
     pthread_mutex_t export_lock;
     int export_drm_fd;
     uint32_t next_id; /* monotonically increasing, 0xffffffff reserved */
