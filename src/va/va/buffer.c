@@ -8,7 +8,11 @@
 void nv_va_buffer_free(void *object)
 {
     nv_va_buffer *buffer = object;
+    if (!buffer) {
+        return;
+    }
     free(buffer->data);
+    pthread_mutex_destroy(&buffer->lock);
     free(buffer);
 }
 
@@ -41,9 +45,13 @@ VAStatus nv_va_buffer_pool_create(nv_driver *drv, VAContextID context,
     if (!buffer) {
         return VA_STATUS_ERROR_ALLOCATION_FAILED;
     }
+    if (pthread_mutex_init(&buffer->lock, NULL)) {
+        free(buffer);
+        return VA_STATUS_ERROR_ALLOCATION_FAILED;
+    }
     buffer->data = calloc(num_elements, size);
     if (!buffer->data) {
-        free(buffer);
+        nv_va_buffer_free(buffer);
         return VA_STATUS_ERROR_ALLOCATION_FAILED;
     }
     if (data) {
@@ -67,51 +75,72 @@ VAStatus nv_va_buffer_pool_create(nv_driver *drv, VAContextID context,
     return status;
 }
 
+static nv_va_buffer *lock_buffer(nv_driver *drv, VABufferID buf_id)
+{
+    if (!drv || !buf_id) {
+        return NULL;
+    }
+    pthread_mutex_lock(&drv->lock);
+    nv_va_buffer *buffer = nv_va_pool_get(&drv->buffers, buf_id);
+    if (buffer) {
+        pthread_mutex_lock(&buffer->lock);
+    }
+    pthread_mutex_unlock(&drv->lock);
+    return buffer;
+}
+
+nv_va_buffer *nv_va_buffer_pool_lock(nv_driver *drv, VABufferID buf_id)
+{
+    return lock_buffer(drv, buf_id);
+}
+
 VAStatus nv_va_buffer_pool_set_count(nv_driver *drv, VABufferID buf_id,
                                      unsigned int num_elements)
 {
-    VAStatus status = VA_STATUS_SUCCESS;
-    pthread_mutex_lock(&drv->lock);
-    nv_va_buffer *buffer = nv_va_pool_get(&drv->buffers, buf_id);
+    nv_va_buffer *buffer = lock_buffer(drv, buf_id);
     if (!buffer) {
-        status = VA_STATUS_ERROR_INVALID_BUFFER;
-    } else if (num_elements > buffer->capacity) {
+        return VA_STATUS_ERROR_INVALID_BUFFER;
+    }
+    VAStatus status = VA_STATUS_SUCCESS;
+    if (num_elements > buffer->capacity) {
         status = VA_STATUS_ERROR_INVALID_PARAMETER;
     } else {
         buffer->count = num_elements;
     }
-    pthread_mutex_unlock(&drv->lock);
+    pthread_mutex_unlock(&buffer->lock);
     return status;
 }
 
 VAStatus nv_va_buffer_pool_map(nv_driver *drv, VABufferID buf_id, void **pbuf)
 {
-    VAStatus status = VA_STATUS_SUCCESS;
-    pthread_mutex_lock(&drv->lock);
-    nv_va_buffer *buffer = nv_va_pool_get(&drv->buffers, buf_id);
+    nv_va_buffer *buffer = lock_buffer(drv, buf_id);
     if (!buffer) {
-        status = VA_STATUS_ERROR_INVALID_BUFFER;
-    } else if (buffer->maps == UINT32_MAX) {
+        return VA_STATUS_ERROR_INVALID_BUFFER;
+    }
+    VAStatus status = VA_STATUS_SUCCESS;
+    if (buffer->maps == UINT32_MAX) {
         status = VA_STATUS_ERROR_MAX_NUM_EXCEEDED;
     } else {
         ++buffer->maps;
         *pbuf = buffer->data;
     }
-    pthread_mutex_unlock(&drv->lock);
+    pthread_mutex_unlock(&buffer->lock);
     return status;
 }
 
 VAStatus nv_va_buffer_pool_unmap(nv_driver *drv, VABufferID buf_id)
 {
+    nv_va_buffer *buffer = lock_buffer(drv, buf_id);
+    if (!buffer) {
+        return VA_STATUS_ERROR_INVALID_BUFFER;
+    }
     VAStatus status = VA_STATUS_SUCCESS;
-    pthread_mutex_lock(&drv->lock);
-    nv_va_buffer *buffer = nv_va_pool_get(&drv->buffers, buf_id);
-    if (!buffer || !buffer->maps) {
+    if (!buffer->maps) {
         status = VA_STATUS_ERROR_INVALID_BUFFER;
     } else {
         --buffer->maps;
     }
-    pthread_mutex_unlock(&drv->lock);
+    pthread_mutex_unlock(&buffer->lock);
     return status;
 }
 
@@ -119,16 +148,14 @@ VAStatus nv_va_buffer_pool_info(nv_driver *drv, VABufferID buf_id,
                                 VABufferType *type, unsigned int *size,
                                 unsigned int *num_elements)
 {
-    pthread_mutex_lock(&drv->lock);
-    const nv_va_buffer *buffer = nv_va_pool_get(&drv->buffers, buf_id);
+    nv_va_buffer *buffer = lock_buffer(drv, buf_id);
     if (!buffer) {
-        pthread_mutex_unlock(&drv->lock);
         return VA_STATUS_ERROR_INVALID_BUFFER;
     }
     *type = buffer->type;
     *size = buffer->size;
     *num_elements = buffer->count;
-    pthread_mutex_unlock(&drv->lock);
+    pthread_mutex_unlock(&buffer->lock);
     return VA_STATUS_SUCCESS;
 }
 
@@ -136,13 +163,18 @@ VAStatus nv_va_buffer_pool_destroy(nv_driver *drv, VABufferID buffer_id)
 {
     pthread_mutex_lock(&drv->lock);
     nv_va_buffer *buffer = nv_va_pool_get(&drv->buffers, buffer_id);
-    if (!buffer || buffer->maps) {
-        VAStatus status = buffer ? VA_STATUS_ERROR_OPERATION_FAILED :
-                                   VA_STATUS_ERROR_INVALID_BUFFER;
+    if (!buffer) {
         pthread_mutex_unlock(&drv->lock);
-        return status;
+        return VA_STATUS_ERROR_INVALID_BUFFER;
+    }
+    pthread_mutex_lock(&buffer->lock);
+    if (buffer->maps) {
+        pthread_mutex_unlock(&buffer->lock);
+        pthread_mutex_unlock(&drv->lock);
+        return VA_STATUS_ERROR_OPERATION_FAILED;
     }
     nv_va_pool_remove(&drv->buffers, buffer_id);
+    pthread_mutex_unlock(&buffer->lock);
     pthread_mutex_unlock(&drv->lock);
     nv_va_buffer_free(buffer);
     return VA_STATUS_SUCCESS;

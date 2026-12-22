@@ -20,6 +20,53 @@
         }                                                                  \
     } while (0)
 
+static uint8_t probe_expected;
+static unsigned probe_calls;
+
+static VAStatus probe_begin(nv_va_context *ctx)
+{
+    (void)ctx;
+    return VA_STATUS_SUCCESS;
+}
+
+static VAStatus probe_process(nv_va_context *ctx, const nv_va_buffer *buffer)
+{
+    /* The parser must run without the driver lock, but with the buffer lock. */
+    if (pthread_mutex_trylock(&ctx->drv->lock) != 0) {
+        return VA_STATUS_ERROR_OPERATION_FAILED;
+    }
+    pthread_mutex_unlock(&ctx->drv->lock);
+    if (pthread_mutex_trylock((pthread_mutex_t *)&buffer->lock) == 0) {
+        pthread_mutex_unlock((pthread_mutex_t *)&buffer->lock);
+        return VA_STATUS_ERROR_OPERATION_FAILED;
+    }
+    if (!buffer->data || ((const uint8_t *)buffer->data)[0] != probe_expected) {
+        return VA_STATUS_ERROR_INVALID_BUFFER;
+    }
+    ++probe_calls;
+    return VA_STATUS_SUCCESS;
+}
+
+static VAStatus probe_finish(nv_va_context *ctx)
+{
+    (void)ctx;
+    return VA_STATUS_ERROR_INVALID_PARAMETER;
+}
+
+static void probe_release(nv_va_context *ctx, bool submitted)
+{
+    (void)ctx;
+    (void)submitted;
+}
+
+static const nv_va_codec_ops probe_codec = {
+    .picture_size = sizeof(nv_picture),
+    .begin = probe_begin,
+    .process_buffer = probe_process,
+    .finish = probe_finish,
+    .release = probe_release,
+};
+
 static void check_buffers(VADriverContextP ctx, VAContextID context)
 {
     const struct VADriverVTable *vt = ctx->vtable;
@@ -209,6 +256,33 @@ int main(void)
     CHECK(nv_va_submit_picture(decoder, &second) == VA_STATUS_ERROR_INVALID_SURFACE);
     pthread_mutex_destroy(&field_target.lock);
     CHECK(!decoder->decoder.opened);
+
+    /* Render parsing runs without drv->lock and pins buffer storage. */
+    const nv_va_codec_ops *saved_codec = decoder->codec;
+    void *saved_state = decoder->state;
+    decoder->codec = &probe_codec;
+    decoder->state = NULL;
+    VASurfaceID probe_surface;
+    CHECK(table.vaCreateSurfaces(&ctx, 64, 64, VA_RT_FORMAT_YUV420, 1,
+                                 &probe_surface) == VA_STATUS_SUCCESS);
+    CHECK(table.vaBeginPicture(&ctx, context, probe_surface) == VA_STATUS_SUCCESS);
+    uint8_t probe_bytes[8] = { 0x6b, 1, 2, 3, 4, 5, 6, 7 };
+    VABufferID probe_buffer;
+    CHECK(table.vaCreateBuffer(&ctx, context, VASliceDataBufferType, 1,
+                               sizeof probe_bytes, probe_bytes,
+                               &probe_buffer) == VA_STATUS_SUCCESS);
+    probe_expected = probe_bytes[0];
+    probe_calls = 0;
+    CHECK(table.vaRenderPicture(&ctx, context, &probe_buffer, 1) ==
+          VA_STATUS_SUCCESS);
+    CHECK(probe_calls == 1);
+    CHECK(table.vaDestroyBuffer(&ctx, probe_buffer) == VA_STATUS_SUCCESS);
+    CHECK(table.vaEndPicture(&ctx, context) ==
+          VA_STATUS_ERROR_INVALID_PARAMETER);
+    CHECK(table.vaDestroySurfaces(&ctx, &probe_surface, 1) == VA_STATUS_SUCCESS);
+    decoder->codec = saved_codec;
+    decoder->state = saved_state;
+
     CHECK(table.vaDestroyContext(&ctx, context) == VA_STATUS_SUCCESS);
     CHECK(table.vaDestroyConfig(&ctx, config) == VA_STATUS_SUCCESS);
 

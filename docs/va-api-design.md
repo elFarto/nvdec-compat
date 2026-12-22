@@ -995,10 +995,13 @@ a concrete upload use case warrants it.
    is required.
 
 Use the context lock before surface locks. Never hold the display or pool
-lock across RM calls or GPU waits. `vaSyncSurface` serialises with an active
-write and returns its stored result. A status query can conservatively
-report rendering when the surface lock is busy. Neither needs to reread a
-recycled hardware semaphore.
+lock across RM calls or GPU waits. `vaRenderPicture` looks up a buffer under
+the driver lock, takes its per-buffer lock, releases the driver lock and
+parses the data under the buffer lock. Buffer metadata, mapping and
+destruction serialise on that lock without blocking unrelated display
+operations. `vaSyncSurface` serialises with an active write and returns its
+stored result. A status query can conservatively report rendering when the
+surface lock is busy. Neither needs to reread a recycled hardware semaphore.
 
 ### Later asynchronous submission
 

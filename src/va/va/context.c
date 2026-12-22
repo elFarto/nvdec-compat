@@ -233,14 +233,17 @@ VAStatus nv_va_context_render(nv_driver *drv, VAContextID id,
 
     VAStatus status = VA_STATUS_SUCCESS;
     for (uint32_t i = 0; i < count; ++i) {
-        pthread_mutex_lock(&drv->lock);
-        const nv_va_buffer *buffer = nv_va_pool_get(&drv->buffers, buffers[i]);
-        if (!buffer || buffer->context != id || buffer->maps || !buffer->count) {
+        nv_va_buffer *buffer = nv_va_buffer_pool_lock(drv, buffers[i]);
+        if (!buffer) {
             status = VA_STATUS_ERROR_INVALID_BUFFER;
         } else {
-            status = ctx->codec->process_buffer(ctx, buffer);
+            if (buffer->context != id || buffer->maps || !buffer->count) {
+                status = VA_STATUS_ERROR_INVALID_BUFFER;
+            } else {
+                status = ctx->codec->process_buffer(ctx, buffer);
+            }
+            pthread_mutex_unlock(&buffer->lock);
         }
-        pthread_mutex_unlock(&drv->lock);
         if (status != VA_STATUS_SUCCESS) {
             release_picture(ctx, false);
             break;
