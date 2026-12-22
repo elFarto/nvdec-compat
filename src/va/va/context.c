@@ -45,9 +45,9 @@ VAStatus nv_va_nv12_attributes(const nv_decode_codec_caps *caps,
           VA_SURFACE_ATTRIB_GETTABLE | VA_SURFACE_ATTRIB_SETTABLE,
           { VAGenericValueTypeInteger, { .i = VA_FOURCC_NV12 } } },
         { VASurfaceAttribMaxWidth, VA_SURFACE_ATTRIB_GETTABLE,
-          { VAGenericValueTypeInteger, { .i = caps->max_width } } },
+          { VAGenericValueTypeInteger, { .i = caps->max_surface_width } } },
         { VASurfaceAttribMaxHeight, VA_SURFACE_ATTRIB_GETTABLE,
-          { VAGenericValueTypeInteger, { .i = caps->max_height } } },
+          { VAGenericValueTypeInteger, { .i = caps->max_surface_height } } },
     };
     unsigned required = sizeof supported / sizeof *supported;
     if (attrs && *count < required) {

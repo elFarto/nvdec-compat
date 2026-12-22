@@ -28,8 +28,11 @@ enum nv_decode_chroma {
 
 typedef struct nv_decode_codec_caps {
     bool supported;
-    uint32_t max_width;
-    uint32_t max_height;
+    uint32_t max_width;  /* maximum coded picture width */
+    uint32_t max_height; /* maximum coded picture height */
+    /* Backend surface limits are not known separately yet. */
+    uint32_t max_surface_width;
+    uint32_t max_surface_height;
     uint8_t max_bit_depth;
     uint32_t chroma;
 } nv_decode_codec_caps;

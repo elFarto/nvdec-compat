@@ -6,6 +6,7 @@
 #include <drm_fourcc.h>
 #include <va/va_drmcommon.h>
 
+#include "context.h"
 #include "driver.h"
 #include "video/plan.h"
 #include "surface.h"
@@ -158,11 +159,63 @@ static void test_desc_parse(rm_device *dev)
           VA_STATUS_ERROR_INVALID_PARAMETER);
 }
 
+static VAStatus test_surface_attributes(const nv_decode_codec_caps *caps,
+                                        VASurfaceAttrib *attrs,
+                                        unsigned *count)
+{
+    (void)caps;
+    const VASurfaceAttrib supported[] = {
+        { VASurfaceAttribPixelFormat,
+          VA_SURFACE_ATTRIB_GETTABLE | VA_SURFACE_ATTRIB_SETTABLE,
+          { VAGenericValueTypeInteger, { .i = VA_FOURCC_NV12 } } },
+    };
+    unsigned required = sizeof supported / sizeof *supported;
+    if (attrs && *count < required) {
+        *count = required;
+        return VA_STATUS_ERROR_MAX_NUM_EXCEEDED;
+    }
+    if (attrs) {
+        memcpy(attrs, supported, sizeof supported);
+    }
+    *count = required;
+    return VA_STATUS_SUCCESS;
+}
+
+static const nv_va_codec_ops test_codec_ops = {
+    .surface_attributes = test_surface_attributes,
+};
+static const nv_decoder_ops test_backend_ops = { .name = "test" };
+
+static void set_test_profiles(nv_driver *drv, uint32_t max_width,
+                              uint32_t max_height)
+{
+    drv->profiles.hardware.codecs[NV_DECODE_CODEC_MPEG2] =
+        (nv_decode_codec_caps){
+            .supported = true,
+            .max_width = max_width, .max_height = max_height,
+            .max_surface_width = max_width,
+            .max_surface_height = max_height,
+        };
+    drv->profiles.frontend[NV_DECODE_CODEC_MPEG2] = &test_codec_ops;
+    drv->profiles.backend[NV_DECODE_CODEC_MPEG2] = &test_backend_ops;
+}
+
 static void test_pool(rm_device *dev)
 {
     nv_va_surface_pool pool = {0};
     nv_driver drv = { .rm = dev };
+    set_test_profiles(&drv, 640, 360);
     CHECK(nv_va_surface_pool_init(&pool) == 0);
+
+    VASurfaceID rejected;
+    CHECK(nv_va_surface_pool_create(&pool, &drv, VA_RT_FORMAT_YUV420,
+                                    640, 361, NULL, 0, 1, &rejected) ==
+          VA_STATUS_ERROR_RESOLUTION_NOT_SUPPORTED);
+    VASurfaceAttrib nv21 = int_attr(VASurfaceAttribPixelFormat, VA_FOURCC_NV21);
+    CHECK(nv_va_surface_pool_create(&pool, &drv, VA_RT_FORMAT_YUV420,
+                                    640, 360, &nv21, 1, 1, &rejected) ==
+          VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT);
+    CHECK(pool.objects.count == 0);
 
     VASurfaceID ids[3] = {0};
     CHECK(nv_va_surface_pool_create(&pool, &drv, VA_RT_FORMAT_YUV420,
@@ -272,6 +325,7 @@ static void test_policy_usage(rm_device *dev)
     dev->card.gpu_id = 1;
     nv_drm_device_info info = { .gpu_id = 1, .generic_page_kind = 6, .sector_layout = 1 };
     nv_driver drv = { .rm = dev };
+    set_test_profiles(&drv, 640, 360);
     nv_presentation_init(&drv.presentation, dev, NV_PRESENTATION_SAME_GPU,
                          &info, false);
 

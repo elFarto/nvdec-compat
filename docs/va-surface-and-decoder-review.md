@@ -209,7 +209,10 @@ for first export after decode.
    and RT format. Intersect hardware capabilities, implemented picture features
    and available output routes. Cache the result on the display.
    Use it for enumeration, config creation, surface attributes and context
-   creation. Distinguish coded limits from padded surface sizes. Pick the
+   creation. Distinguish coded limits from padded surface sizes. Until
+   backend surface limits are known separately, use the maximum picture
+   sizes as the maximum surface sizes; `VAConfigAttribMaxPictureWidth` and
+   `VAConfigAttribMaxPictureHeight` still report the picture limits. Pick the
    first compatible implementation in a documented preference order and
    log it. Avoid reselecting after an execution error.
 3. Store the chosen ops and config on the decoder. Open channels lazily,

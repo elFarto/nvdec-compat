@@ -34,6 +34,9 @@ bool nv_va_profiles_contains(const nv_va_profiles *profiles,
                              VAProfile profile);
 const nv_va_profile_desc *nv_va_profile_find(VAProfile profile,
                                              VAEntrypoint entrypoint);
+VAStatus nv_va_profiles_check_surface(const nv_va_profiles *profiles,
+                                      uint32_t drm_fourcc,
+                                      uint32_t width, uint32_t height);
 int nv_va_config_attrib_value(const nv_va_profile_desc *desc,
                               const nv_layout_caps *layout,
                               const nv_decode_caps *decode_caps,

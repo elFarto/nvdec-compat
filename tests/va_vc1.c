@@ -54,6 +54,12 @@ static void check_references(void)
     dev.profile.layout.supported_fourccs[0] = DRM_FORMAT_NV12;
     dev.profile.layout.fourcc_count = 1;
     nv_driver drv = { .rm = &dev };
+    drv.profiles.hardware.codecs[NV_DECODE_CODEC_VC1] = (nv_decode_codec_caps){
+        .supported = true, .max_width = 2048, .max_height = 2048,
+        .max_surface_width = 2048, .max_surface_height = 2048,
+    };
+    drv.profiles.frontend[NV_DECODE_CODEC_VC1] = &nv_va_vc1_ops;
+    drv.profiles.backend[NV_DECODE_CODEC_VC1] = &nv_vc1_nvdec_ops;
     VASurfaceID ids[3];
     CHECK(!nv_va_surface_pool_init(&drv.surfaces));
     CHECK(!nv_va_surface_pool_create(&drv.surfaces, &drv,

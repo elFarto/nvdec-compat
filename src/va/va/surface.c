@@ -8,6 +8,7 @@
 #include <drm_fourcc.h>
 #include <va/va_drmcommon.h>
 
+#include "context.h"
 #include "driver.h"
 #include "drm/layout.h"
 
@@ -294,6 +295,57 @@ void nv_va_surface_pool_fini(nv_va_surface_pool *pool)
     pthread_mutex_destroy(&pool->lock);
 }
 
+static bool frontend_supports_fourcc(const nv_va_codec_ops *ops,
+                                     const nv_decode_codec_caps *caps,
+                                     uint32_t drm_fourcc)
+{
+    uint32_t va_fourcc = nv_va_fourcc_from_drm(drm_fourcc);
+    if (!va_fourcc || !ops || !ops->surface_attributes) {
+        return false;
+    }
+    VASurfaceAttrib attrs[8];
+    unsigned count = sizeof attrs / sizeof *attrs;
+    if (ops->surface_attributes(caps, attrs, &count) != VA_STATUS_SUCCESS) {
+        return false;
+    }
+    if (count > sizeof attrs / sizeof *attrs) {
+        count = sizeof attrs / sizeof *attrs;
+    }
+    for (unsigned i = 0; i < count; ++i) {
+        if (attrs[i].type == VASurfaceAttribPixelFormat &&
+            attrs[i].value.type == VAGenericValueTypeInteger &&
+            (uint32_t)attrs[i].value.value.i == va_fourcc) {
+            return true;
+        }
+    }
+    return false;
+}
+
+VAStatus nv_va_profiles_check_surface(const nv_va_profiles *profiles,
+                                      uint32_t drm_fourcc,
+                                      uint32_t width, uint32_t height)
+{
+    if (!profiles) {
+        return VA_STATUS_ERROR_INVALID_PARAMETER;
+    }
+    bool have_format = false;
+    for (unsigned i = 0; i < NV_DECODE_CODEC_COUNT; ++i) {
+        const nv_decode_codec_caps *caps = &profiles->hardware.codecs[i];
+        const nv_va_codec_ops *frontend = profiles->frontend[i];
+        if (!caps->supported || !frontend || !profiles->backend[i] ||
+            !frontend_supports_fourcc(frontend, caps, drm_fourcc)) {
+            continue;
+        }
+        have_format = true;
+        if (width <= caps->max_surface_width &&
+            height <= caps->max_surface_height) {
+            return VA_STATUS_SUCCESS;
+        }
+    }
+    return have_format ? VA_STATUS_ERROR_RESOLUTION_NOT_SUPPORTED :
+                         VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT;
+}
+
 static void destroy_created(nv_surface **created, uint32_t count)
 {
     for (uint32_t i = 0; i < count; ++i) {
@@ -322,6 +374,12 @@ VAStatus nv_va_surface_pool_create(nv_va_surface_pool *pool, nv_driver *drv,
         nv_surface_desc desc;
         VAStatus status = nv_va_surface_desc_parse(dev, format, width, height,
                                                    attribs, num_attribs, i, &desc);
+        if (status != VA_STATUS_SUCCESS) {
+            destroy_created(created, i);
+            return status;
+        }
+        status = nv_va_profiles_check_surface(&drv->profiles, desc.fourcc,
+                                              desc.width, desc.height);
         if (status != VA_STATUS_SUCCESS) {
             destroy_created(created, i);
             return status;

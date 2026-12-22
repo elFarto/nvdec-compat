@@ -350,6 +350,7 @@ int main(int argc, char **argv)
     nv_decode_caps caps = {0};
     caps.codecs[NV_DECODE_CODEC_MPEG2] = (nv_decode_codec_caps){
         .supported = true, .max_width = 4096, .max_height = 4096,
+        .max_surface_width = 4096, .max_surface_height = 4096,
         .max_bit_depth = 8, .chroma = NV_DECODE_CHROMA_420,
     };
     CHECK(nv_va_profiles_resolve(&drv.profiles, &dev.profile, &caps, false) == 0);

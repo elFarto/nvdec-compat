@@ -81,6 +81,8 @@ int main(void)
     CHECK(caps.codecs[NV_DECODE_CODEC_MPEG2].supported);
     CHECK(caps.codecs[NV_DECODE_CODEC_MPEG2].max_width == 4032);
     CHECK(caps.codecs[NV_DECODE_CODEC_MPEG2].max_height == 4048);
+    CHECK(caps.codecs[NV_DECODE_CODEC_MPEG2].max_surface_width == 4032);
+    CHECK(caps.codecs[NV_DECODE_CODEC_MPEG2].max_surface_height == 4048);
     CHECK(caps.codecs[NV_DECODE_CODEC_H264].max_width == 4032);
     CHECK(caps.codecs[NV_DECODE_CODEC_H264].max_height == 4080);
     CHECK(!caps.codecs[NV_DECODE_CODEC_HEVC].supported);
@@ -155,6 +157,8 @@ int main(void)
     CHECK(has_profile(&profiles, VAProfileVC1Main));
     CHECK(caps.codecs[NV_DECODE_CODEC_HEVC].max_width == 8192);
     CHECK(caps.codecs[NV_DECODE_CODEC_HEVC].max_height == 8192);
+    CHECK(caps.codecs[NV_DECODE_CODEC_HEVC].max_surface_width == 8192);
+    CHECK(caps.codecs[NV_DECODE_CODEC_HEVC].max_surface_height == 8192);
     CHECK(caps.codecs[NV_DECODE_CODEC_HEVC].max_bit_depth == 12);
     CHECK(caps.codecs[NV_DECODE_CODEC_VP9].max_width == 8192);
     CHECK(caps.codecs[NV_DECODE_CODEC_VP9].max_height == 8192);

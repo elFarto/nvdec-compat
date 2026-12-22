@@ -9,6 +9,7 @@
 
 #define DECODE_CAP(width, height, depth, chroma_mask) \
     { .supported = true, .max_width = (width), .max_height = (height), \
+      .max_surface_width = (width), .max_surface_height = (height), \
       .max_bit_depth = (depth), .chroma = (chroma_mask) }
 
 #define CHROMA_420 NV_DECODE_CHROMA_420
