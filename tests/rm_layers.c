@@ -339,19 +339,14 @@ static void fake_device_init(rm_device *dev, const rm_profile *profile)
     }
 }
 
-static nv_layout_policy simple_layout_caps(void)
+static nv_layout_params simple_layout_params(void)
 {
-    nv_layout_policy caps = {0};
-    caps.supported_fourccs[0] = DRM_FORMAT_NV12;
-    caps.supported_fourccs[1] = DRM_FORMAT_P010;
-    caps.fourcc_count = 2;
-    caps.pitch_alignment = 256;
-    caps.row_alignment = 1;
-    caps.plane_alignment = 256;
-    caps.allocation_alignment = 256;
-    caps.max_width = 8192;
-    caps.max_height = 8192;
-    return caps;
+    return (nv_layout_params){
+        .pitch_alignment = 256,
+        .row_alignment = 1,
+        .plane_alignment = 256,
+        .allocation_alignment = 256,
+    };
 }
 
 static int test_layout(void)
@@ -365,10 +360,9 @@ static int test_layout(void)
     size_t format_count = 0;
     CHECK(nv_format_table(&format_count) != NULL && format_count >= 10);
 
-    nv_layout_policy caps = simple_layout_caps();
+    nv_layout_params params = simple_layout_params();
     nv_layout layout = {0};
-    CHECK_RC(nv_layout_select(&caps, 640, 360, DRM_FORMAT_NV12,
-                              NV_SURFACE_USAGE_DECODE, &layout));
+    CHECK_RC(nv_layout_build(&params, 640, 360, DRM_FORMAT_NV12, &layout));
     CHECK(layout.object_count == 1 && layout.plane_count == 2);
     CHECK(layout.planes[0].pitch == 768 && layout.planes[0].padded_rows == 360);
     CHECK(layout.planes[0].offset == 0);
@@ -377,18 +371,15 @@ static int test_layout(void)
     CHECK(layout.image_size == 768u * 360u + 768u * 180u);
     CHECK(layout.allocation_size == layout.image_size);
 
-    CHECK(nv_layout_select(&caps, 9000, 360, DRM_FORMAT_NV12,
-                           NV_SURFACE_USAGE_DECODE, &layout) == -ERANGE);
-    CHECK(nv_layout_select(&caps, 640, 360, DRM_FORMAT_YUV444,
-                           NV_SURFACE_USAGE_DECODE, &layout) == -ENOTSUP);
-    CHECK(nv_layout_select(&caps, 640, 360, DRM_FORMAT_NV12, 0,
-                           &layout) == -EINVAL);
+    CHECK(nv_layout_build(&params, 640, 360, 0xdeadbeefu, &layout) ==
+          -ENOTSUP);
+    CHECK(nv_layout_build(&params, 0, 360, DRM_FORMAT_NV12, &layout) ==
+          -EINVAL);
 
-    caps.pitch_alignment = 64;
-    caps.row_alignment = 16;
-    caps.plane_alignment = 0x4000;
-    CHECK_RC(nv_layout_select(&caps, 640, 360, DRM_FORMAT_NV12,
-                              NV_SURFACE_USAGE_DECODE, &layout));
+    params.pitch_alignment = 64;
+    params.row_alignment = 16;
+    params.plane_alignment = 0x4000;
+    CHECK_RC(nv_layout_build(&params, 640, 360, DRM_FORMAT_NV12, &layout));
     CHECK(layout.planes[0].pitch == 640);
     CHECK(layout.planes[0].padded_rows == 368);
     CHECK(layout.planes[1].pitch == 640);
@@ -402,14 +393,6 @@ static int test_layout(void)
     invalid = layout;
     invalid.plane_count = 0;
     CHECK(!nv_layout_valid(&invalid));
-    CHECK(nv_layout_validate_surface(&caps, 640, 360, DRM_FORMAT_NV12,
-                                     NV_SURFACE_USAGE_DECODE) == 0);
-    CHECK(nv_layout_validate_surface(&caps, 9000, 360, DRM_FORMAT_NV12,
-                                     NV_SURFACE_USAGE_DECODE) == -ERANGE);
-    CHECK(nv_layout_validate_surface(&caps, 640, 360, DRM_FORMAT_YUV444,
-                                     NV_SURFACE_USAGE_DECODE) == -ENOTSUP);
-    CHECK(nv_layout_validate_surface(&caps, 640, 360, DRM_FORMAT_NV12,
-                                     0) == -EINVAL);
     return 0;
 }
 
@@ -425,18 +408,15 @@ static int test_profile_and_backend(void)
     CHECK(profile.usermode == HOPPER_USERMODE_A);
     CHECK(profile.virtual_ranges);
     CHECK(profile.video_version == 11);
-    nv_layout_policy layout_policy;
-    nv_layout_policy_init(&layout_policy, &profile);
-    CHECK(layout_policy.pitch_alignment == 256);
-    CHECK(layout_policy.fourcc_count == 10);
+    CHECK(profile.surface_fourcc_count == 10);
+    CHECK(profile.max_surface_width == 8192);
 
     ampere_caps(&caps);
     CHECK_RC(rm_profile_select(&caps, &profile));
     CHECK(profile.kind == RM_PROFILE_AMPERE);
     CHECK(profile.decoder == NVC9B0_VIDEO_DECODER);
     CHECK(profile.copy_class == 0);
-    nv_layout_policy_init(&layout_policy, &profile);
-    CHECK(layout_policy.pitch_alignment == 256);
+    CHECK(profile.surface_fourcc_count == 10);
     CHECK_RC(rm_profile_select(&caps, &profile));
     CHECK(profile.kind == RM_PROFILE_AMPERE);
 
@@ -454,8 +434,7 @@ static int test_profile_and_backend(void)
     CHECK(profile.kind == RM_PROFILE_PASCAL);
     CHECK(profile.decoder == NVC2B0_VIDEO_DECODER);
     CHECK(profile.copy_class == PASCAL_DMA_COPY_B);
-    nv_layout_policy_init(&layout_policy, &profile);
-    CHECK(layout_policy.fourcc_count == 1);
+    CHECK(profile.surface_fourcc_count == 1);
     CHECK_RC(rm_profile_select(&caps, &profile));
 
     kepler_caps(&caps);
@@ -465,8 +444,7 @@ static int test_profile_and_backend(void)
     CHECK(profile.decoder == GK104_MSVLD);
     CHECK(profile.reconstruction_class == GK104_MSPDEC);
     CHECK(!profile.virtual_ranges);
-    nv_layout_policy_init(&layout_policy, &profile);
-    CHECK(layout_policy.max_width == 4096);
+    CHECK(profile.max_surface_width == 4096);
     caps.implementation = 3;
     CHECK(rm_profile_select(&caps, &profile) == -ENOTSUP);
 
@@ -831,8 +809,6 @@ static int test_surface(void)
     rm_device dev = {0};
     fake_device_init(&dev, &profile);
     CHECK_RC(rm_va_space_create(&dev, &dev.va_space));
-    nv_layout_policy layout_policy;
-    nv_layout_policy_init(&layout_policy, &dev.profile);
 
     uint32_t allocations = fake.alloc_count;
     nv_surface *surface = NULL;
@@ -842,7 +818,7 @@ static int test_surface(void)
         .fourcc = DRM_FORMAT_NV12,
         .usage = NV_SURFACE_USAGE_DECODE | NV_SURFACE_USAGE_REFERENCE,
     };
-    CHECK_RC(surface_create(&dev, &layout_policy, &desc, &surface));
+    CHECK_RC(surface_create(&dev, &desc, &surface));
     CHECK(surface && surface->generation == 1 && surface->refs == 1);
     CHECK(surface->width == desc.width && surface->height == desc.height);
     CHECK(surface->fourcc == desc.fourcc && surface->usage == desc.usage);
@@ -851,14 +827,13 @@ static int test_surface(void)
     CHECK(fake.alloc_count == allocations);
 
     nv_layout layout = {0};
-    CHECK_RC(nv_layout_select(&layout_policy, desc.width,
-                              desc.height, desc.fourcc, desc.usage,
-                              &layout));
+    CHECK_RC(nv_layout_build(nv_layout_default_params(), desc.width,
+                             desc.height, desc.fourcc, &layout));
     layout.modifier = 0x1234;
     nv_surface_alloc req = {
         .kind = RM_MEMORY_KIND_LOCAL,
         .layout = layout,
-        .alignment = layout_policy.allocation_alignment,
+        .alignment = NV_LAYOUT_DEFAULT_ALLOCATION_ALIGNMENT,
         .memory_flags = RM_MEMORY_IMAGE | RM_MEMORY_WRITE_COMBINE,
         .exportable = true,
         .cpu_map = true,
@@ -917,13 +892,12 @@ static int test_surface(void)
 
     pascal_caps(&caps);
     CHECK_RC(rm_profile_select(&caps, &dev.profile));
-    nv_layout_policy_init(&layout_policy, &dev.profile);
     nv_presentation_policy policy;
     nv_drm_device_info info = { .gpu_id = dev.card.gpu_id };
-    nv_presentation_init(&policy, &dev, &layout_policy, NV_PRESENTATION_SAME_GPU, &info, false);
+    nv_presentation_init(&policy, &dev, NV_PRESENTATION_SAME_GPU, &info, false);
     nv_decoder dec = {
         .dev = &dev,
-        .ops = nv_decoder_select(NV_DECODE_CODEC_MPEG2, &dev.profile, &layout_policy, false),
+        .ops = nv_decoder_select(NV_DECODE_CODEC_MPEG2, &dev.profile, false),
     };
     CHECK(dec.ops);
     for (int first = 0; first < 3; ++first) {
@@ -931,7 +905,7 @@ static int test_surface(void)
         maps = fake.map_dma_count;
         frees = fake.free_count;
         unmaps = fake.unmap_dma_count;
-        CHECK_RC(surface_create(&dev, &layout_policy, &desc, &surface));
+        CHECK_RC(surface_create(&dev, &desc, &surface));
         pthread_mutex_lock(&surface->lock);
         nv_picture pic = { .coded = { desc.width, desc.height }, .target = surface };
         nv_bindings bindings;
@@ -966,10 +940,10 @@ static int test_surface(void)
         CHECK(fake.free_count == frees + 1 && fake.unmap_dma_count == unmaps + 1);
     }
     desc.fourcc = DRM_FORMAT_P010;
-    CHECK(surface_create(&dev, &layout_policy, &desc, &surface) == -ENOTSUP);
+    CHECK(surface_create(&dev, &desc, &surface) == -ENOTSUP);
     desc.fourcc = DRM_FORMAT_NV12;
     desc.width = 9000;
-    CHECK(surface_create(&dev, &layout_policy, &desc, &surface) == -ERANGE);
+    CHECK(surface_create(&dev, &desc, &surface) == -ERANGE);
     desc.width = 640;
 
     nv_surface_alloc invalid_req = req;
@@ -994,11 +968,9 @@ static int test_decode_plans(void)
     rm_device dev;
     fake_device_init(&dev, &profile);
     CHECK_RC(rm_va_space_create(&dev, &dev.va_space));
-    nv_layout_policy layout_policy;
-    nv_layout_policy_init(&layout_policy, &dev.profile);
     nv_decoder dec = {
         .dev = &dev,
-        .ops = nv_decoder_select(NV_DECODE_CODEC_MPEG2, &dev.profile, &layout_policy, false),
+        .ops = nv_decoder_select(NV_DECODE_CODEC_MPEG2, &dev.profile, false),
     };
     CHECK(dec.ops);
     nv_surface_desc desc = {
@@ -1008,11 +980,11 @@ static int test_decode_plans(void)
     nv_picture pic = { .coded = { 640, 360 } };
     nv_presentation_policy policy;
     nv_drm_device_info info = { .gpu_id = dev.card.gpu_id };
-    nv_presentation_init(&policy, &dev, &layout_policy, NV_PRESENTATION_SAME_GPU, &info, false);
+    nv_presentation_init(&policy, &dev, NV_PRESENTATION_SAME_GPU, &info, false);
     nv_bindings bindings;
     nv_decode_plan plan;
     nv_surface_alloc tiled;
-    CHECK_RC(surface_create(&dev, &layout_policy, &desc, &pic.target));
+    CHECK_RC(surface_create(&dev, &desc, &pic.target));
     pthread_mutex_lock(&pic.target->lock);
     CHECK_RC(nv_presentation_default(&policy, pic.target, &tiled));
     nv_surface_plan export_plan;
@@ -1085,8 +1057,8 @@ static int test_decode_plans(void)
     nv_decoder_ops dual = *single;
     dual.plan = nvdec_plan_display_nv12;
     dec.ops = &dual;
-    CHECK_RC(surface_create(&dev, &layout_policy, &desc, &pic.target));
-    CHECK_RC(surface_create(&dev, &layout_policy, &desc, &pic.display_target));
+    CHECK_RC(surface_create(&dev, &desc, &pic.target));
+    CHECK_RC(surface_create(&dev, &desc, &pic.display_target));
     pthread_mutex_lock(&pic.target->lock);
     pthread_mutex_lock(&pic.display_target->lock);
     uint32_t before = fake.free_count;
@@ -1128,9 +1100,9 @@ static int test_decode_plans(void)
 
     /* A linear consumer needs a third image. Roll back a failed display
      * allocation without replacing the pre-exported presentation. */
-    nv_presentation_init(&policy, &dev, &layout_policy, NV_PRESENTATION_OTHER_NVIDIA, NULL, false);
+    nv_presentation_init(&policy, &dev, NV_PRESENTATION_OTHER_NVIDIA, NULL, false);
     dec.ops = &dual;
-    CHECK_RC(surface_create(&dev, &layout_policy, &desc, &pic.target));
+    CHECK_RC(surface_create(&dev, &desc, &pic.target));
     pthread_mutex_lock(&pic.target->lock);
     CHECK_RC(prepare_export(&policy, pic.target));
     visible = pic.target->presentation;
@@ -1161,7 +1133,7 @@ static int test_decode_plans(void)
     CHECK(words[14] == (uint32_t)bindings.display.va);
     CHECK(words[16] == (uint32_t)bindings.presentation.va);
 
-    CHECK_RC(surface_create(&dev, &layout_policy, &desc, &pic.display_target));
+    CHECK_RC(surface_create(&dev, &desc, &pic.display_target));
     pthread_mutex_lock(&pic.display_target->lock);
     CHECK_RC(prepare_and_commit(&policy, &dec, &pic, &bindings));
     CHECK(bindings.clean_output == NV_OUTPUT_COPY && bindings.output == NV_OUTPUT_COPY);
@@ -1187,8 +1159,8 @@ static int test_decode_plans(void)
     dec.ops = single;
 
     /* Two export objects still form one contiguous decoder address range. */
-    nv_presentation_init(&policy, &dev, &layout_policy, NV_PRESENTATION_SAME_GPU, &info, true);
-    CHECK_RC(surface_create(&dev, &layout_policy, &desc, &pic.target));
+    nv_presentation_init(&policy, &dev, NV_PRESENTATION_SAME_GPU, &info, true);
+    CHECK_RC(surface_create(&dev, &desc, &pic.target));
     pthread_mutex_lock(&pic.target->lock);
     nv_surface_alloc split;
     CHECK_RC(nv_presentation_default(&policy, pic.target, &split));
@@ -1218,9 +1190,9 @@ static int test_decode_plans(void)
 
     /* Same decoder, different destination. Reject an unavailable conversion
      * before touching the target, then bind a private block-linear image. */
-    nv_presentation_init(&policy, &dev, &layout_policy, NV_PRESENTATION_OTHER_NVIDIA, NULL, true);
+    nv_presentation_init(&policy, &dev, NV_PRESENTATION_OTHER_NVIDIA, NULL, true);
     CHECK(!policy.split_planes);
-    CHECK_RC(surface_create(&dev, &layout_policy, &desc, &pic.target));
+    CHECK_RC(surface_create(&dev, &desc, &pic.target));
     pthread_mutex_lock(&pic.target->lock);
     dev.profile.copy_class = 0;
     allocations = fake.alloc_count;
@@ -1247,8 +1219,8 @@ static int test_decode_plans(void)
     pthread_mutex_unlock(&pic.target->lock);
     surface_unref(pic.target);
 
-    nv_presentation_init(&policy, &dev, &layout_policy, NV_PRESENTATION_FOREIGN, NULL, false);
-    CHECK_RC(surface_create(&dev, &layout_policy, &desc, &pic.target));
+    nv_presentation_init(&policy, &dev, NV_PRESENTATION_FOREIGN, NULL, false);
+    CHECK_RC(surface_create(&dev, &desc, &pic.target));
     pthread_mutex_lock(&pic.target->lock);
     CHECK_RC(prepare_export(&policy, pic.target));
     nv_surface_storage *published = pic.target->presentation;
@@ -1263,13 +1235,12 @@ static int test_decode_plans(void)
     add_engine(&caps, NV2080_ENGINE_TYPE_PPP);
     add_class(&caps, GF100_MSPPP);
     CHECK_RC(rm_profile_select(&caps, &dev.profile));
-    nv_layout_policy_init(&layout_policy, &dev.profile);
-    dec.ops = nv_decoder_select(NV_DECODE_CODEC_MPEG2, &dev.profile, &layout_policy, false);
+    dec.ops = nv_decoder_select(NV_DECODE_CODEC_MPEG2, &dev.profile, false);
     CHECK(dec.ops);
     const nv_presentation_mode consumers[] = { NV_PRESENTATION_FOREIGN, NV_PRESENTATION_OTHER_NVIDIA };
     for (unsigned i = 0; i < sizeof consumers / sizeof *consumers; ++i) {
-        nv_presentation_init(&policy, &dev, &layout_policy, consumers[i], NULL, false);
-        CHECK_RC(surface_create(&dev, &layout_policy, &desc, &pic.target));
+        nv_presentation_init(&policy, &dev, consumers[i], NULL, false);
+        CHECK_RC(surface_create(&dev, &desc, &pic.target));
         pthread_mutex_lock(&pic.target->lock);
         CHECK_RC(prepare_and_commit(&policy, &dec, &pic, &bindings));
         CHECK(bindings.output == NV_OUTPUT_MSPPP && bindings.presentation.va != bindings.target.va);
@@ -1278,8 +1249,8 @@ static int test_decode_plans(void)
         pthread_mutex_unlock(&pic.target->lock);
         surface_unref(pic.target);
     }
-    nv_presentation_init(&policy, &dev, &layout_policy, NV_PRESENTATION_SAME_GPU, &info, false);
-    CHECK_RC(surface_create(&dev, &layout_policy, &desc, &pic.target));
+    nv_presentation_init(&policy, &dev, NV_PRESENTATION_SAME_GPU, &info, false);
+    CHECK_RC(surface_create(&dev, &desc, &pic.target));
     pthread_mutex_lock(&pic.target->lock);
     CHECK(dec.ops->plan(&dec, &pic, &tiled, NULL, &plan) == -ENOTSUP);
     CHECK_RC(prepare_export(&policy, pic.target));

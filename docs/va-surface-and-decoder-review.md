@@ -19,12 +19,14 @@ selects the default allocation for both submission and export.
 The [common planner](../src/va/video/plan.c) selects storage for both
 operations, considers the full modifier list and asks the backend to check
 the destination and references. Staging defers slot changes until success.
-Format and layout capabilities now live in the video-side
-[layout policy](../src/va/video/layout_policy.h); `rm_profile` carries only
-hardware and protocol facts. `surface_create` validates the surface request
-without computing a discarded layout, and `surface_storage_alloc` validates
-the immutable layout it is about to allocate. Standalone conversion after
-decode and external imports remain proposals.
+Static GPU-family surface formats and maximum surface dimensions live in the
+profile paths and are exposed through `rm_profile` as hardware capabilities.
+`drm/layout.c` computes plane geometry from explicit alignment parameters, and
+the presentation policy owns placement, modifier and NV12 padding rules.
+`surface_create` validates the surface request without computing a discarded
+layout, and `surface_storage_alloc` validates the immutable layout it is about
+to allocate. Standalone conversion after decode and external imports remain
+proposals.
 
 ## Findings at the reviewed revision
 

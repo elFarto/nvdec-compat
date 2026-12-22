@@ -145,18 +145,21 @@ bool surface_allows_modifier(const nv_surface *surface, uint64_t modifier)
     return !surface->modifier_count;
 }
 
-int surface_create(rm_device *dev, const nv_layout_policy *layout,
-                   const nv_surface_desc *desc, nv_surface **out)
+int surface_create(rm_device *dev, const nv_surface_desc *desc,
+                   nv_surface **out)
 {
-    if (!dev || !layout || !desc || !out || !desc->width || !desc->height ||
+    if (!dev || !desc || !out || !desc->width || !desc->height ||
         (desc->modifier_count && !desc->modifiers)) {
         return -EINVAL;
     }
-    int rc = nv_layout_validate_surface(layout, desc->width, desc->height,
-                                        desc->fourcc,
-                                        desc->usage | NV_SURFACE_USAGE_EXPORT);
-    if (rc) {
-        return rc;
+    if ((dev->profile.max_surface_width &&
+         desc->width > dev->profile.max_surface_width) ||
+        (dev->profile.max_surface_height &&
+         desc->height > dev->profile.max_surface_height)) {
+        return -ERANGE;
+    }
+    if (!rm_profile_supports_fourcc(&dev->profile, desc->fourcc)) {
+        return -ENOTSUP;
     }
 
     nv_surface *surface = calloc(1, sizeof *surface);

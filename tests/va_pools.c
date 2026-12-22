@@ -125,12 +125,11 @@ static void check_buffers(VADriverContextP ctx, VAContextID context)
 
 int main(void)
 {
+    static const uint32_t nv12_formats[] = { DRM_FORMAT_NV12 };
     rm_device dev = {0};
-    nv_layout_policy layout = {
-        .supported_fourccs = { DRM_FORMAT_NV12 },
-        .fourcc_count = 1,
-    };
-    nv_driver drv = { .rm = &dev, .layout = layout };
+    dev.profile.surface_fourccs = nv12_formats;
+    dev.profile.surface_fourcc_count = 1;
+    nv_driver drv = { .rm = &dev };
     struct VADriverVTable table;
     struct VADriverContext ctx = { .vtable = &table };
     nv_va_init_vtable(&ctx, &drv);
@@ -138,7 +137,7 @@ int main(void)
     CHECK(nv_va_surface_pool_init(&drv.surfaces) == 0);
     dev.profile.decoder = NVCFB0_VIDEO_DECODER;
     nv_drm_device_info info = {0};
-    nv_presentation_init(&drv.presentation, &dev, &drv.layout, NV_PRESENTATION_SAME_GPU, &info, false);
+    nv_presentation_init(&drv.presentation, &dev, NV_PRESENTATION_SAME_GPU, &info, false);
     nv_decode_caps caps = {0};
     caps.codecs[NV_DECODE_CODEC_MPEG2] = (nv_decode_codec_caps){
         .supported = true, .max_width = 4096, .max_height = 4096,
@@ -146,7 +145,7 @@ int main(void)
         .max_bit_depth = 8, .chroma = NV_DECODE_CHROMA_420,
     };
     caps.codecs[NV_DECODE_CODEC_HEVC] = caps.codecs[NV_DECODE_CODEC_MPEG2];
-    CHECK(nv_va_profiles_resolve(&drv.profiles, &dev.profile, &drv.layout, &caps, false) == 0);
+    CHECK(nv_va_profiles_resolve(&drv.profiles, &dev.profile, &caps, false) == 0);
 
     struct VADriverContext empty = {0};
     CHECK(table.vaBeginPicture(&empty, VA_INVALID_ID, VA_INVALID_SURFACE) ==
@@ -226,7 +225,7 @@ int main(void)
     dev.profile.decoder = GK104_MSVLD;
     dev.profile.reconstruction_class = GK104_MSPDEC;
     dev.profile.presentation_class = GF100_MSPPP;
-    CHECK(nv_va_profiles_resolve(&drv.profiles, &dev.profile, &drv.layout, &caps, false) == 0);
+    CHECK(nv_va_profiles_resolve(&drv.profiles, &dev.profile, &caps, false) == 0);
     CHECK(table.vaCreateConfig(&ctx, VAProfileMPEG2Main, VAEntrypointVLD,
                                NULL, 0, &config) == VA_STATUS_SUCCESS);
     attr.type = VAConfigAttribMaxPictureWidth;
@@ -293,7 +292,7 @@ int main(void)
     nv_surface_desc held_desc = {
         .width = 64, .height = 64, .fourcc = DRM_FORMAT_NV12,
     };
-    CHECK(surface_create(&dev, &drv.layout, &held_desc, &held) == 0);
+    CHECK(surface_create(&dev, &held_desc, &held) == 0);
     nv_surface_storage *held_storage = calloc(1, sizeof *held_storage);
     CHECK(held_storage);
     held_storage->objects[0].prime_fd = -1;

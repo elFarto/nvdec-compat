@@ -10,10 +10,9 @@
 #include <classes/dma-copy/clc1b5.h>
 #include <classes/video/clc9b0.h>
 
-bool nvdec_probe_nv12(const rm_profile *profile, const nv_layout_policy *layout,
-                      bool cross_gpu)
+bool nvdec_probe_nv12(const rm_profile *profile, bool cross_gpu)
 {
-    if (!nv_layout_supports_fourcc(layout, DRM_FORMAT_NV12) ||
+    if (!rm_profile_supports_fourcc(profile, DRM_FORMAT_NV12) ||
         profile->reconstruction_class ||
         (cross_gpu && profile->copy_class != PASCAL_DMA_COPY_B)) {
         return false;

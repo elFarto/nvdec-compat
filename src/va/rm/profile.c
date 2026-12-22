@@ -3,6 +3,8 @@
 #include <errno.h>
 #include <string.h>
 
+#include <drm_fourcc.h>
+
 #include <class/cl2080.h>
 #include <class/cla06f.h>
 #include <class/clc06f.h>
@@ -23,6 +25,22 @@ _Static_assert(RM_MAX_CLASSES >= NV0080_CTRL_GPU_CLASSLIST_MAX_SIZE,
                "class snapshot size");
 _Static_assert(RM_MAX_ENGINES >= NV2080_GPU_MAX_ENGINES_LIST_SIZE,
                "engine snapshot size");
+
+static const uint32_t formats_kepler[] = {
+    DRM_FORMAT_NV12,
+};
+
+static const uint32_t formats_pascal[] = {
+    DRM_FORMAT_NV12,
+};
+
+static const uint32_t formats_modern[] = {
+    DRM_FORMAT_NV12, DRM_FORMAT_NV21, DRM_FORMAT_NV16, DRM_FORMAT_NV61,
+    DRM_FORMAT_P010, DRM_FORMAT_P012, DRM_FORMAT_P016, DRM_FORMAT_P210,
+    DRM_FORMAT_YUV420, DRM_FORMAT_YUV444,
+};
+
+#define NV_ARRAY_SIZE(a) (sizeof(a) / sizeof *(a))
 
 static bool gpu_has_class(const rm_capabilities *caps, uint32_t cls)
 {
@@ -114,6 +132,10 @@ static const profile_path profile_paths[] = {
                 .wide_addresses = true, .extended_setup = true,
                 .vp9_firmware_parser = true,
             },
+            .surface_fourccs = formats_modern,
+            .surface_fourcc_count = NV_ARRAY_SIZE(formats_modern),
+            .max_surface_width = 8192,
+            .max_surface_height = 8192,
         },
     },
     {
@@ -125,6 +147,10 @@ static const profile_path profile_paths[] = {
             .decoder = NVB8B0_VIDEO_DECODER, .engine = NV2080_ENGINE_TYPE_NVDEC0,
             .virtual_ranges = true,
             .video = { .intra_top = true },
+            .surface_fourccs = formats_modern,
+            .surface_fourcc_count = NV_ARRAY_SIZE(formats_modern),
+            .max_surface_width = 8192,
+            .max_surface_height = 8192,
         },
     },
     {
@@ -136,6 +162,10 @@ static const profile_path profile_paths[] = {
             .decoder = NVC9B0_VIDEO_DECODER, .engine = NV2080_ENGINE_TYPE_NVDEC0,
             .virtual_ranges = true,
             .video = { .intra_top = true },
+            .surface_fourccs = formats_modern,
+            .surface_fourcc_count = NV_ARRAY_SIZE(formats_modern),
+            .max_surface_width = 8192,
+            .max_surface_height = 8192,
         },
     },
     {
@@ -147,6 +177,10 @@ static const profile_path profile_paths[] = {
             .decoder = NVC7B0_VIDEO_DECODER, .engine = NV2080_ENGINE_TYPE_NVDEC0,
             .virtual_ranges = true,
             .video = { .intra_top = true },
+            .surface_fourccs = formats_modern,
+            .surface_fourcc_count = NV_ARRAY_SIZE(formats_modern),
+            .max_surface_width = 8192,
+            .max_surface_height = 8192,
         },
     },
     {
@@ -158,6 +192,10 @@ static const profile_path profile_paths[] = {
             .decoder = NVC6B0_VIDEO_DECODER, .engine = NV2080_ENGINE_TYPE_NVDEC0,
             .virtual_ranges = true,
             .video = { .intra_top = true },
+            .surface_fourccs = formats_modern,
+            .surface_fourcc_count = NV_ARRAY_SIZE(formats_modern),
+            .max_surface_width = 8192,
+            .max_surface_height = 8192,
         },
     },
     {
@@ -169,6 +207,10 @@ static const profile_path profile_paths[] = {
             .kind = RM_PROFILE_PASCAL, .video_version = 8, /* VP8 */
             .fifo = PASCAL_CHANNEL_GPFIFO_A, .decoder = NVC2B0_VIDEO_DECODER,
             .engine = NV2080_ENGINE_TYPE_NVDEC0, .virtual_ranges = true,
+            .surface_fourccs = formats_pascal,
+            .surface_fourcc_count = NV_ARRAY_SIZE(formats_pascal),
+            .max_surface_width = 8192,
+            .max_surface_height = 8192,
         },
     },
     {
@@ -181,6 +223,10 @@ static const profile_path profile_paths[] = {
             .fifo = KEPLER_CHANNEL_GPFIFO_A, .decoder = GK104_MSVLD,
             .engine = NV2080_ENGINE_TYPE_BSP,
             .reconstruction_class = GK104_MSPDEC, .virtual_ranges = false,
+            .surface_fourccs = formats_kepler,
+            .surface_fourcc_count = NV_ARRAY_SIZE(formats_kepler),
+            .max_surface_width = 4096,
+            .max_surface_height = 4096,
         },
     },
 };

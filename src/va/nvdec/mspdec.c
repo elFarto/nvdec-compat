@@ -20,11 +20,10 @@ enum {
     MSPPP_LINEAR = 1u << 12, MSPPP_CAPS = 1u << 4,
 };
 
-bool mspdec_probe(const rm_profile *profile, const nv_layout_policy *layout,
-                  bool cross_gpu)
+bool mspdec_probe(const rm_profile *profile, bool cross_gpu)
 {
     (void)cross_gpu;
-    return nv_layout_supports_fourcc(layout, DRM_FORMAT_NV12) &&
+    return rm_profile_supports_fourcc(profile, DRM_FORMAT_NV12) &&
            profile->decoder == GK104_MSVLD &&
            profile->reconstruction_class == GK104_MSPDEC &&
            profile->presentation_class == GF100_MSPPP;

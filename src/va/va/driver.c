@@ -149,10 +149,8 @@ int nv_driver_open(VADriverContextP ctx, nv_driver **out)
         return rc;
     }
 
-    nv_layout_policy layout = {0};
-    nv_layout_policy_init(&layout, &rm->profile);
     nv_va_profiles profiles = {0};
-    rc = nv_va_profiles_resolve(&profiles, &rm->profile, &layout, &decode_caps,
+    rc = nv_va_profiles_resolve(&profiles, &rm->profile, &decode_caps,
                                  selection.presentation != NV_PRESENTATION_SAME_GPU);
     if (rc) {
         NV_LOG(NV_LOG_ERROR, "failed to resolve VA profiles: %s",
@@ -167,10 +165,8 @@ int nv_driver_open(VADriverContextP ctx, nv_driver **out)
         return -ENOMEM;
     }
     drv->drm_fd = drm->fd;
-    drv->layout = layout;
     const char *split = getenv("NVD_SPLIT_PLANES");
-    nv_presentation_init(&drv->presentation, rm, &drv->layout,
-                         selection.presentation,
+    nv_presentation_init(&drv->presentation, rm, selection.presentation,
                          nvidia_fd ? &info : NULL, split && !strcmp(split, "1"));
     if (drv->presentation.split_planes) {
         NV_LOG(NV_LOG_INFO, "using separate DMA-BUF objects for tiled NV12 planes");

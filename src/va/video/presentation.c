@@ -9,7 +9,6 @@
 #include "drm/dmabuf.h"
 
 void nv_presentation_init(nv_presentation_policy *policy, const rm_device *dev,
-                          const nv_layout_policy *layout,
                           nv_presentation_mode mode, const nv_drm_device_info *consumer,
                           bool split_planes)
 {
@@ -19,9 +18,6 @@ void nv_presentation_init(nv_presentation_policy *policy, const rm_device *dev,
         .nv12_path = NV_PRESENT_GENERIC,
         .nv12_modifier = DRM_FORMAT_MOD_LINEAR,
     };
-    if (layout) {
-        policy->layout = *layout;
-    }
     if (profile->kind == RM_PROFILE_KEPLER || mode != NV_PRESENTATION_SAME_GPU) {
         policy->nv12_path = NV_PRESENT_LINEAR_NV12;
     } else if (consumer && consumer->gpu_id == dev->card.gpu_id && profile->decoder &&
@@ -59,26 +55,26 @@ int nv_presentation_default(const nv_presentation_policy *policy, const nv_surfa
         return -ENOTSUP;
     }
 
-    nv_layout_policy caps = policy->layout;
+    nv_layout_params params = *nv_layout_default_params();
     uint32_t rows = surface->height;
     if (path != NV_PRESENT_GENERIC || surface->fourcc == DRM_FORMAT_NV12) {
         /* Pad both fields independently, preserving the advertised extent. */
-        caps.pitch_alignment = 64;
-        caps.row_alignment = 32;
-        caps.plane_alignment = 256;
-        caps.allocation_alignment = 65536;
+        params.pitch_alignment = 64;
+        params.row_alignment = 32;
+        params.plane_alignment = 256;
+        params.allocation_alignment = 65536;
         rows = (rows + 63u) & ~63u;
     }
     nv_surface_alloc req = {
         .image_kind = NV_IMAGE_LINEAR,
         .kind = RM_MEMORY_KIND_LOCAL,
-        .alignment = caps.allocation_alignment,
+        .alignment = params.allocation_alignment,
         .memory_flags = RM_MEMORY_IMAGE | RM_MEMORY_PERSISTENT |
                         RM_MEMORY_CONTIGUOUS | RM_MEMORY_IGNORE_BANK,
         .exportable = true,
     };
-    int rc = nv_layout_select(&caps, surface->width, rows, surface->fourcc,
-                              surface->usage | NV_SURFACE_USAGE_EXPORT, &req.layout);
+    int rc = nv_layout_build(&params, surface->width, rows, surface->fourcc,
+                             &req.layout);
     if (rc) {
         return rc;
     }

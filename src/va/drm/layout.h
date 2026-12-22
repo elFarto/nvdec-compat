@@ -46,6 +46,15 @@ typedef struct nv_layout {
     uint64_t allocation_size;
 } nv_layout;
 
+typedef struct nv_layout_params {
+    uint32_t pitch_alignment;
+    uint32_t row_alignment;
+    uint32_t plane_alignment;
+    uint64_t allocation_alignment;
+} nv_layout_params;
+
+#define NV_LAYOUT_DEFAULT_ALLOCATION_ALIGNMENT 0x100u
+
 const nv_format *nv_format_find(uint32_t fourcc);
 const nv_format *nv_format_table(size_t *count);
 
@@ -57,5 +66,9 @@ static inline bool nv_layout_covers(const nv_layout *layout, uint32_t width, uin
 /* Physical plane geometry only. Check logical coverage and tiling separately. */
 bool nv_layout_same_geometry(const nv_layout *a, const nv_layout *b);
 bool nv_layout_valid(const nv_layout *layout);
+const nv_layout_params *nv_layout_default_params(void);
+int nv_layout_build(const nv_layout_params *params,
+                    uint32_t width, uint32_t height,
+                    uint32_t fourcc, nv_layout *out);
 
 #endif

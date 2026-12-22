@@ -132,14 +132,14 @@ static bool read_int_attr(const VASurfaceAttrib *attr, uint32_t *value)
     return true;
 }
 
-VAStatus nv_va_surface_desc_parse(const nv_layout_policy *layout,
+VAStatus nv_va_surface_desc_parse(const rm_profile *profile,
                                   uint32_t format,
                                   uint32_t width, uint32_t height,
                                   const VASurfaceAttrib *attribs,
                                   uint32_t num_attribs, uint32_t index,
                                   nv_surface_desc *out)
 {
-    if (!layout || !out || !width || !height ||
+    if (!profile || !out || !width || !height ||
         (num_attribs > 0 && !attribs)) {
         return VA_STATUS_ERROR_INVALID_PARAMETER;
     }
@@ -152,7 +152,7 @@ VAStatus nv_va_surface_desc_parse(const nv_layout_policy *layout,
 
     uint32_t fourcc = 0;
     for (size_t i = 0; i < candidate_count; ++i) {
-        if (nv_layout_supports_fourcc(layout, candidates[i])) {
+        if (rm_profile_supports_fourcc(profile, candidates[i])) {
             fourcc = candidates[i];
             break;
         }
@@ -227,7 +227,7 @@ VAStatus nv_va_surface_desc_parse(const nv_layout_policy *layout,
         uint32_t drm_fourcc = 0;
         if (!map_va_fourcc(pixel_format, &drm_fourcc) ||
             !candidates_contain(candidates, candidate_count, drm_fourcc) ||
-            !nv_layout_supports_fourcc(layout, drm_fourcc)) {
+            !rm_profile_supports_fourcc(profile, drm_fourcc)) {
             return VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT;
         }
         fourcc = drm_fourcc;
@@ -373,7 +373,7 @@ VAStatus nv_va_surface_pool_create(nv_va_surface_pool *pool, nv_driver *drv,
     }
     for (uint32_t i = 0; i < count; ++i) {
         nv_surface_desc desc;
-        VAStatus status = nv_va_surface_desc_parse(&drv->layout, format, width, height,
+        VAStatus status = nv_va_surface_desc_parse(&dev->profile, format, width, height,
                                                    attribs, num_attribs, i, &desc);
         if (status != VA_STATUS_SUCCESS) {
             destroy_created(created, i);
@@ -386,7 +386,7 @@ VAStatus nv_va_surface_pool_create(nv_va_surface_pool *pool, nv_driver *drv,
             return status;
         }
         nv_presentation_surface_usage(&drv->presentation, &desc);
-        int rc = surface_create(dev, &drv->layout, &desc, &created[i]);
+        int rc = surface_create(dev, &desc, &created[i]);
         if (rc) {
             destroy_created(created, i);
             return status_from_rc(rc);

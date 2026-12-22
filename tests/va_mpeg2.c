@@ -340,22 +340,21 @@ static void check_mspdec_workspace(void)
 int main(int argc, char **argv)
 {
     check_mspdec_workspace();
+    static const uint32_t nv12_formats[] = { DRM_FORMAT_NV12 };
     rm_device dev = {0};
-    nv_layout_policy layout = {
-        .supported_fourccs = { DRM_FORMAT_NV12 },
-        .fourcc_count = 1,
-    };
-    nv_driver drv = { .rm = &dev, .layout = layout };
+    dev.profile.surface_fourccs = nv12_formats;
+    dev.profile.surface_fourcc_count = 1;
+    nv_driver drv = { .rm = &dev };
     dev.profile.decoder = NVCFB0_VIDEO_DECODER;
     nv_drm_device_info info = {0};
-    nv_presentation_init(&drv.presentation, &dev, &drv.layout, NV_PRESENTATION_SAME_GPU, &info, false);
+    nv_presentation_init(&drv.presentation, &dev, NV_PRESENTATION_SAME_GPU, &info, false);
     nv_decode_caps caps = {0};
     caps.codecs[NV_DECODE_CODEC_MPEG2] = (nv_decode_codec_caps){
         .supported = true, .max_width = 4096, .max_height = 4096,
         .max_surface_width = 4096, .max_surface_height = 4096,
         .max_bit_depth = 8, .chroma = NV_DECODE_CHROMA_420,
     };
-    CHECK(nv_va_profiles_resolve(&drv.profiles, &dev.profile, &drv.layout, &caps, false) == 0);
+    CHECK(nv_va_profiles_resolve(&drv.profiles, &dev.profile, &caps, false) == 0);
     CHECK(pthread_mutex_init(&dev.rm_lock, NULL) == 0);
     CHECK(pthread_mutex_init(&drv.lock, NULL) == 0);
     CHECK(nv_va_surface_pool_init(&drv.surfaces) == 0);

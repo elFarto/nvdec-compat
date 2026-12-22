@@ -48,8 +48,7 @@ int mspdec_plan_nv12(const nv_decoder *dec, const nv_picture *pic,
                      const nv_surface_alloc *dst, const nv_surface_alloc *display_dst,
                      nv_decode_plan *out);
 int mspdec_open(nv_decoder *dec);
-bool mspdec_probe(const rm_profile *profile,
-                  const nv_layout_policy *layout, bool cross_gpu);
+bool mspdec_probe(const rm_profile *profile, bool cross_gpu);
 
 /* Offsets are bytes in the input mapping. temp is an absolute GPU VA. */
 typedef struct mspdec_config {

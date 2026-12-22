@@ -12,9 +12,7 @@
 #include "nvdec/vc1_mspdec.h"
 
 const nv_decoder_ops *nv_decoder_select(enum nv_decode_codec codec,
-                                        const rm_profile *profile,
-                                        const nv_layout_policy *layout,
-                                        bool cross_gpu)
+                                        const rm_profile *profile, bool cross_gpu)
 {
     static const nv_decoder_ops *const backends[] = {
         &nv_mpeg2_nvdec_ops,
@@ -28,7 +26,7 @@ const nv_decoder_ops *nv_decoder_select(enum nv_decode_codec codec,
     };
     for (size_t i = 0; i < sizeof backends / sizeof *backends; ++i) {
         const nv_decoder_ops *ops = backends[i];
-        if (ops->codec == codec && ops->probe(profile, layout, cross_gpu)) {
+        if (ops->codec == codec && ops->probe(profile, cross_gpu)) {
             return ops;
         }
     }

@@ -50,12 +50,11 @@ static VAStatus send_buffer(nv_va_context *ctx, VABufferType type,
 
 static void check_references(void)
 {
+    static const uint32_t nv12_formats[] = { DRM_FORMAT_NV12 };
     rm_device dev = {0};
-    nv_layout_policy layout = {
-        .supported_fourccs = { DRM_FORMAT_NV12 },
-        .fourcc_count = 1,
-    };
-    nv_driver drv = { .rm = &dev, .layout = layout };
+    dev.profile.surface_fourccs = nv12_formats;
+    dev.profile.surface_fourcc_count = 1;
+    nv_driver drv = { .rm = &dev };
     drv.profiles.hardware.codecs[NV_DECODE_CODEC_VC1] = (nv_decode_codec_caps){
         .supported = true, .max_width = 2048, .max_height = 2048,
         .max_surface_width = 2048, .max_surface_height = 2048,

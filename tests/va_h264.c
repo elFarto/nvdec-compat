@@ -111,12 +111,11 @@ static void check_fields(nv_driver *drv, VASurfaceID target)
 int main(void)
 {
     check_workspace();
+    static const uint32_t nv12_formats[] = { DRM_FORMAT_NV12 };
     rm_device dev = {0};
-    nv_layout_policy layout = {
-        .supported_fourccs = { DRM_FORMAT_NV12 },
-        .fourcc_count = 1,
-    };
-    nv_driver drv = { .rm = &dev, .layout = layout };
+    dev.profile.surface_fourccs = nv12_formats;
+    dev.profile.surface_fourcc_count = 1;
+    nv_driver drv = { .rm = &dev };
     drv.profiles.hardware.codecs[NV_DECODE_CODEC_H264] = (nv_decode_codec_caps){
         .supported = true, .max_width = 4096, .max_height = 4096,
         .max_surface_width = 4096, .max_surface_height = 4096,

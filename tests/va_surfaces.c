@@ -22,20 +22,17 @@ static int failures;
         }                                                             \
     } while (0)
 
-static void init_device(rm_device *dev, nv_layout_policy *layout)
+static const uint32_t test_formats[] = {
+    DRM_FORMAT_NV12, DRM_FORMAT_NV21, DRM_FORMAT_P010, DRM_FORMAT_YUV444,
+};
+
+static void init_device(rm_device *dev)
 {
     *dev = (rm_device){0};
-    *layout = (nv_layout_policy){
-        .supported_fourccs = { DRM_FORMAT_NV12, DRM_FORMAT_NV21,
-                               DRM_FORMAT_P010, DRM_FORMAT_YUV444 },
-        .fourcc_count = 4,
-        .pitch_alignment = 256,
-        .row_alignment = 16,
-        .plane_alignment = 0x1000,
-        .allocation_alignment = 0x1000,
-        .max_width = 4096,
-        .max_height = 4096,
-    };
+    dev->profile.surface_fourccs = test_formats;
+    dev->profile.surface_fourcc_count = 4;
+    dev->profile.max_surface_width = 4096;
+    dev->profile.max_surface_height = 4096;
     pthread_mutex_init(&dev->rm_lock, NULL);
 }
 
@@ -48,10 +45,10 @@ static VASurfaceAttrib int_attr(VASurfaceAttribType type, int32_t value)
     return attr;
 }
 
-static void test_desc_parse(const nv_layout_policy *layout)
+static void test_desc_parse(const rm_profile *profile)
 {
     nv_surface_desc desc = {0};
-    CHECK(nv_va_surface_desc_parse(layout, VA_RT_FORMAT_YUV420, 640, 360,
+    CHECK(nv_va_surface_desc_parse(profile, VA_RT_FORMAT_YUV420, 640, 360,
                                    NULL, 0, 0, &desc) == VA_STATUS_SUCCESS);
     CHECK(desc.width == 640 && desc.height == 360);
     CHECK(desc.fourcc == DRM_FORMAT_NV12);
@@ -61,20 +58,20 @@ static void test_desc_parse(const nv_layout_policy *layout)
 
     VASurfaceAttrib attrs[4] = {0};
     attrs[0] = int_attr(VASurfaceAttribPixelFormat, VA_FOURCC_NV21);
-    CHECK(nv_va_surface_desc_parse(layout, VA_RT_FORMAT_YUV420, 640, 360,
+    CHECK(nv_va_surface_desc_parse(profile, VA_RT_FORMAT_YUV420, 640, 360,
                                    attrs, 1, 0, &desc) == VA_STATUS_SUCCESS);
     CHECK(desc.fourcc == DRM_FORMAT_NV21);
 
     attrs[0] = int_attr(VASurfaceAttribPixelFormat, VA_FOURCC_P010);
-    CHECK(nv_va_surface_desc_parse(layout, VA_RT_FORMAT_YUV420, 640, 360,
+    CHECK(nv_va_surface_desc_parse(profile, VA_RT_FORMAT_YUV420, 640, 360,
                                    attrs, 1, 0, &desc) ==
           VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT);
     attrs[0] = int_attr(VASurfaceAttribPixelFormat, VA_FOURCC_I420);
-    CHECK(nv_va_surface_desc_parse(layout, VA_RT_FORMAT_YUV420, 640, 360,
+    CHECK(nv_va_surface_desc_parse(profile, VA_RT_FORMAT_YUV420, 640, 360,
                                    attrs, 1, 0, &desc) ==
           VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT);
     attrs[0] = int_attr(VASurfaceAttribPixelFormat, VA_FOURCC_444P);
-    CHECK(nv_va_surface_desc_parse(layout, VA_RT_FORMAT_YUV444, 640, 360,
+    CHECK(nv_va_surface_desc_parse(profile, VA_RT_FORMAT_YUV444, 640, 360,
                                    attrs, 1, 0, &desc) == VA_STATUS_SUCCESS);
     CHECK(desc.fourcc == DRM_FORMAT_YUV444);
 
@@ -90,7 +87,7 @@ static void test_desc_parse(const nv_layout_policy *layout)
             .value.p = &modifier_list,
         },
     };
-    CHECK(nv_va_surface_desc_parse(layout, VA_RT_FORMAT_YUV420, 640, 360,
+    CHECK(nv_va_surface_desc_parse(profile, VA_RT_FORMAT_YUV420, 640, 360,
                                    attrs, 1, 0, &desc) == VA_STATUS_SUCCESS);
     CHECK(desc.modifier_count == 1 && desc.modifiers[0] == 0x1234);
 
@@ -99,31 +96,31 @@ static void test_desc_parse(const nv_layout_policy *layout)
         .modifiers = NULL,
     };
     attrs[0].value.value.p = &bad_list;
-    CHECK(nv_va_surface_desc_parse(layout, VA_RT_FORMAT_YUV420, 640, 360,
+    CHECK(nv_va_surface_desc_parse(profile, VA_RT_FORMAT_YUV420, 640, 360,
                                    attrs, 1, 0, &desc) ==
           VA_STATUS_ERROR_INVALID_PARAMETER);
     attrs[0].value.type = VAGenericValueTypeInteger;
-    CHECK(nv_va_surface_desc_parse(layout, VA_RT_FORMAT_YUV420, 640, 360,
+    CHECK(nv_va_surface_desc_parse(profile, VA_RT_FORMAT_YUV420, 640, 360,
                                    attrs, 1, 0, &desc) ==
           VA_STATUS_ERROR_INVALID_PARAMETER);
 
     attrs[0] = int_attr(VASurfaceAttribUsageHint,
                         VA_SURFACE_ATTRIB_USAGE_HINT_DISPLAY);
-    CHECK(nv_va_surface_desc_parse(layout, VA_RT_FORMAT_YUV420, 640, 360,
+    CHECK(nv_va_surface_desc_parse(profile, VA_RT_FORMAT_YUV420, 640, 360,
                                    attrs, 1, 0, &desc) == VA_STATUS_SUCCESS);
     CHECK((desc.usage & NV_SURFACE_USAGE_EXPORT) != 0);
     attrs[0] = int_attr(VASurfaceAttribUsageHint, 0);
-    CHECK(nv_va_surface_desc_parse(layout, VA_RT_FORMAT_YUV420, 640, 360,
+    CHECK(nv_va_surface_desc_parse(profile, VA_RT_FORMAT_YUV420, 640, 360,
                                    attrs, 1, 0, &desc) == VA_STATUS_SUCCESS);
     CHECK((desc.usage & NV_SURFACE_USAGE_EXPORT) == 0);
 
     attrs[0] = int_attr(VASurfaceAttribMemoryType,
                         VA_SURFACE_ATTRIB_MEM_TYPE_VA);
-    CHECK(nv_va_surface_desc_parse(layout, VA_RT_FORMAT_YUV420, 640, 360,
+    CHECK(nv_va_surface_desc_parse(profile, VA_RT_FORMAT_YUV420, 640, 360,
                                    attrs, 1, 0, &desc) == VA_STATUS_SUCCESS);
     attrs[0] = int_attr(VASurfaceAttribMemoryType,
                         VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME);
-    CHECK(nv_va_surface_desc_parse(layout, VA_RT_FORMAT_YUV420, 640, 360,
+    CHECK(nv_va_surface_desc_parse(profile, VA_RT_FORMAT_YUV420, 640, 360,
                                    attrs, 1, 0, &desc) ==
           VA_STATUS_ERROR_UNSUPPORTED_MEMORY_TYPE);
     attrs[0] = (VASurfaceAttrib){
@@ -133,24 +130,24 @@ static void test_desc_parse(const nv_layout_policy *layout)
             .value.p = NULL,
         },
     };
-    CHECK(nv_va_surface_desc_parse(layout, VA_RT_FORMAT_YUV420, 640, 360,
+    CHECK(nv_va_surface_desc_parse(profile, VA_RT_FORMAT_YUV420, 640, 360,
                                    attrs, 1, 0, &desc) ==
           VA_STATUS_ERROR_UNSUPPORTED_MEMORY_TYPE);
 
     attrs[0] = int_attr(VASurfaceAttribPixelFormat, -1);
-    CHECK(nv_va_surface_desc_parse(layout, VA_RT_FORMAT_YUV420, 640, 360,
+    CHECK(nv_va_surface_desc_parse(profile, VA_RT_FORMAT_YUV420, 640, 360,
                                    attrs, 1, 0, &desc) ==
           VA_STATUS_ERROR_INVALID_PARAMETER);
 
-    CHECK(nv_va_surface_desc_parse(layout, VA_RT_FORMAT_YUV420, 0, 360,
+    CHECK(nv_va_surface_desc_parse(profile, VA_RT_FORMAT_YUV420, 0, 360,
                                    NULL, 0, 0, &desc) ==
           VA_STATUS_ERROR_INVALID_PARAMETER);
-    CHECK(nv_va_surface_desc_parse(layout, VA_RT_FORMAT_YUV422, 640, 360,
+    CHECK(nv_va_surface_desc_parse(profile, VA_RT_FORMAT_YUV422, 640, 360,
                                    NULL, 0, 0, &desc) ==
           VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT);
-    CHECK(nv_va_surface_desc_parse(layout, 0, 640, 360, NULL, 0, 0, &desc) ==
+    CHECK(nv_va_surface_desc_parse(profile, 0, 640, 360, NULL, 0, 0, &desc) ==
           VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT);
-    CHECK(nv_va_surface_desc_parse(layout, VA_RT_FORMAT_YUV420, 640, 360,
+    CHECK(nv_va_surface_desc_parse(profile, VA_RT_FORMAT_YUV420, 640, 360,
                                    NULL, 1, 0, &desc) ==
           VA_STATUS_ERROR_INVALID_PARAMETER);
     CHECK(nv_va_surface_desc_parse(NULL, VA_RT_FORMAT_YUV420, 640, 360,
@@ -199,11 +196,19 @@ static void set_test_profiles(nv_driver *drv, uint32_t max_width,
     drv->profiles.backend[NV_DECODE_CODEC_MPEG2] = &test_backend_ops;
 }
 
-static void test_pool(rm_device *dev, const nv_layout_policy *layout)
+static void test_pool(rm_device *dev)
 {
     nv_va_surface_pool pool = {0};
-    nv_driver drv = { .rm = dev, .layout = *layout };
+    dev->profile.kind = RM_PROFILE_PASCAL;
+    dev->profile.decoder = 0xc2b0;
+    dev->card.gpu_id = 1;
+    nv_drm_device_info info = {
+        .gpu_id = 1, .generic_page_kind = 6, .sector_layout = 1,
+    };
+    nv_driver drv = { .rm = dev };
     set_test_profiles(&drv, 640, 360);
+    nv_presentation_init(&drv.presentation, dev,
+                         NV_PRESENTATION_SAME_GPU, &info, false);
     CHECK(nv_va_surface_pool_init(&pool) == 0);
 
     VASurfaceID rejected;
@@ -314,7 +319,7 @@ static void test_pool(rm_device *dev, const nv_layout_policy *layout)
     nv_va_surface_pool_fini(&pool);
 }
 
-static void test_policy_usage(rm_device *dev, const nv_layout_policy *layout)
+static void test_policy_usage(rm_device *dev)
 {
     nv_va_surface_pool pool = {0};
     CHECK(nv_va_surface_pool_init(&pool) == 0);
@@ -323,9 +328,9 @@ static void test_policy_usage(rm_device *dev, const nv_layout_policy *layout)
     dev->profile.reconstruction_class = 0;
     dev->card.gpu_id = 1;
     nv_drm_device_info info = { .gpu_id = 1, .generic_page_kind = 6, .sector_layout = 1 };
-    nv_driver drv = { .rm = dev, .layout = *layout };
+    nv_driver drv = { .rm = dev };
     set_test_profiles(&drv, 640, 360);
-    nv_presentation_init(&drv.presentation, dev, &drv.layout,
+    nv_presentation_init(&drv.presentation, dev,
                          NV_PRESENTATION_SAME_GPU, &info, false);
 
     VASurfaceID id;
@@ -341,7 +346,7 @@ static void test_policy_usage(rm_device *dev, const nv_layout_policy *layout)
     CHECK(nv_va_surface_pool_destroy(&pool, &id, 1) == VA_STATUS_SUCCESS);
 
     /* Linear/system presentation storage cannot serve the decoder directly. */
-    nv_presentation_init(&drv.presentation, dev, &drv.layout,
+    nv_presentation_init(&drv.presentation, dev,
                          NV_PRESENTATION_FOREIGN, NULL, false);
     CHECK(nv_va_surface_pool_create(&pool, &drv, VA_RT_FORMAT_YUV420,
                                     640, 360, &hint, 1, 1, &id) ==
@@ -361,7 +366,7 @@ static void test_policy_usage(rm_device *dev, const nv_layout_policy *layout)
     CHECK(nv_va_surface_pool_destroy(&pool, &id, 1) == VA_STATUS_SUCCESS);
 
     /* A modifier list excluding the native modifier selects generic linear. */
-    nv_presentation_init(&drv.presentation, dev, &drv.layout,
+    nv_presentation_init(&drv.presentation, dev,
                          NV_PRESENTATION_SAME_GPU, &info, false);
     uint64_t modifiers[] = { DRM_FORMAT_MOD_LINEAR };
     VADRMFormatModifierList lists = {
@@ -393,7 +398,7 @@ static void test_policy_usage(rm_device *dev, const nv_layout_policy *layout)
     nv_va_surface_pool_fini(&pool);
 }
 
-static void test_nv12_presentation(rm_device *dev, const nv_layout_policy *layout)
+static void test_nv12_presentation(rm_device *dev)
 {
     nv_drm_device_info info = { .gpu_id = 1, .generic_page_kind = 6, .sector_layout = 1 };
     dev->card.gpu_id = info.gpu_id;
@@ -420,7 +425,7 @@ static void test_nv12_presentation(rm_device *dev, const nv_layout_policy *layou
         dev->profile.kind = cases[i].profile;
         nv_presentation_mode mode = cases[i].mode;
         info.gpu_id = mode == NV_PRESENTATION_SAME_GPU ? 1 : 2;
-        nv_presentation_init(&policy, dev, layout, mode,
+        nv_presentation_init(&policy, dev, mode,
                              mode == NV_PRESENTATION_FOREIGN ? NULL : &info, false);
         CHECK(nv_presentation_default(&policy, &surface, &spec) == 0);
         CHECK(spec.kind == cases[i].memory && spec.exportable);
@@ -446,12 +451,12 @@ static void test_nv12_presentation(rm_device *dev, const nv_layout_policy *layou
     }
 
     dev->profile.copy_class = 0;
-    nv_presentation_init(&policy, dev, layout, NV_PRESENTATION_FOREIGN, NULL, false);
+    nv_presentation_init(&policy, dev, NV_PRESENTATION_FOREIGN, NULL, false);
     CHECK(policy.nv12_path == NV_PRESENT_LINEAR_NV12);
-    nv_presentation_init(&policy, dev, layout, NV_PRESENTATION_SAME_GPU, &info, false);
+    nv_presentation_init(&policy, dev, NV_PRESENTATION_SAME_GPU, &info, false);
     CHECK(policy.nv12_path == NV_PRESENT_GENERIC);
     info.gpu_id = 1;
-    nv_presentation_init(&policy, dev, layout, NV_PRESENTATION_SAME_GPU, &info, false);
+    nv_presentation_init(&policy, dev, NV_PRESENTATION_SAME_GPU, &info, false);
     uint64_t modifiers[] = {0x1234, DRM_FORMAT_MOD_LINEAR, policy.nv12_modifier};
     surface.modifiers = modifiers;
     surface.modifier_count = 3;
@@ -478,12 +483,11 @@ static void test_nv12_presentation(rm_device *dev, const nv_layout_policy *layou
 int main(void)
 {
     rm_device dev = {0};
-    nv_layout_policy layout;
-    init_device(&dev, &layout);
-    test_desc_parse(&layout);
-    test_pool(&dev, &layout);
-    test_policy_usage(&dev, &layout);
-    test_nv12_presentation(&dev, &layout);
+    init_device(&dev);
+    test_desc_parse(&dev.profile);
+    test_pool(&dev);
+    test_policy_usage(&dev);
+    test_nv12_presentation(&dev);
     pthread_mutex_destroy(&dev.rm_lock);
 
     if (failures) {

@@ -40,7 +40,25 @@ typedef struct rm_profile {
     uint32_t presentation_class; /* Optional MSPPP channel on GK104. */
     nvdec_config video;
     bool virtual_ranges;
+    const uint32_t *surface_fourccs;
+    uint32_t surface_fourcc_count;
+    uint32_t max_surface_width;
+    uint32_t max_surface_height;
 } rm_profile;
+
+static inline bool rm_profile_supports_fourcc(const rm_profile *profile,
+                                              uint32_t fourcc)
+{
+    if (!profile || !profile->surface_fourccs) {
+        return false;
+    }
+    for (uint32_t i = 0; i < profile->surface_fourcc_count; ++i) {
+        if (profile->surface_fourccs[i] == fourcc) {
+            return true;
+        }
+    }
+    return false;
+}
 
 /* Snapshot of the device queries used for profile selection. */
 typedef struct rm_capabilities {

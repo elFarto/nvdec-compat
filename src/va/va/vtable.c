@@ -95,7 +95,7 @@ static VAStatus nv_va_get_config_attributes(VADriverContextP ctx,
 
     for (int i = 0; i < num_attribs; ++i) {
         uint32_t value = 0;
-        int rc = nv_va_config_attrib_value(desc, &drv->layout,
+        int rc = nv_va_config_attrib_value(desc, &drv->rm->profile,
                                            &drv->profiles.hardware,
                                            attrib_list[i].type, &value);
         if (rc) {
