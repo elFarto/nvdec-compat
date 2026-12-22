@@ -11,6 +11,7 @@
 #include "gpu_select.h"
 #include "rm/decode_caps.h"
 #include "rm/device.h"
+#include "video/layout_policy.h"
 #include "pool.h"
 #include "surface.h"
 
@@ -19,6 +20,7 @@ struct nv_quarantine_node;
 typedef struct nv_driver {
     int drm_fd;
     uint32_t decode_minor_number;
+    nv_layout_policy layout;
     nv_presentation_policy presentation;
     const char *gpu_source;
 

@@ -3,6 +3,7 @@
 
 #include "drm/device.h"
 #include "video/surface.h"
+#include "video/layout_policy.h"
 
 typedef enum nv_presentation_mode {
     NV_PRESENTATION_SAME_GPU,
@@ -19,13 +20,14 @@ enum nv_presentation_layout {
 /* Fixed at display creation. The consumer can differ from the RM device. */
 typedef struct nv_presentation_policy {
     nv_presentation_mode mode;
-    nv_layout_caps layout;
+    nv_layout_policy layout;
     enum nv_presentation_layout nv12_path;
     uint64_t nv12_modifier;
     bool split_planes;
 } nv_presentation_policy;
 
 void nv_presentation_init(nv_presentation_policy *policy, const rm_device *dev,
+                          const nv_layout_policy *layout,
                           nv_presentation_mode mode, const nv_drm_device_info *consumer,
                           bool split_planes);
 int nv_presentation_default(const nv_presentation_policy *policy, const nv_surface *surface,

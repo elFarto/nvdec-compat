@@ -16,6 +16,7 @@
 #include "rm/decode_caps.h"
 #include "rm/device.h"
 #include "rm/profile.h"
+#include "video/layout_policy.h"
 
 static int failures;
 
@@ -39,14 +40,14 @@ static const uint32_t modern_formats[] = {
     DRM_FORMAT_YUV444,
 };
 
-static void set_formats(rm_profile *profile, const uint32_t *formats,
+static void set_formats(nv_layout_policy *layout, const uint32_t *formats,
                         uint32_t count)
 {
-    profile->layout = (nv_layout_caps){0};
+    *layout = (nv_layout_policy){0};
     for (uint32_t i = 0; i < count; ++i) {
-        profile->layout.supported_fourccs[i] = formats[i];
+        layout->supported_fourccs[i] = formats[i];
     }
-    profile->layout.fourcc_count = count;
+    layout->fourcc_count = count;
 }
 
 static bool has_profile(const nv_va_profiles *profiles, VAProfile profile)
@@ -66,6 +67,7 @@ static void check_no_duplicates(const nv_va_profiles *profiles)
 int main(void)
 {
     rm_device dev = {0};
+    nv_layout_policy layout = {0};
     nv_decode_caps caps = {0};
     nv_va_profiles profiles = {0};
 
@@ -89,8 +91,8 @@ int main(void)
     CHECK(!caps.codecs[NV_DECODE_CODEC_VP9].supported);
     CHECK(!caps.codecs[NV_DECODE_CODEC_AV1].supported);
 
-    set_formats(&dev.profile, nv12_formats, 1);
-    CHECK(nv_va_profiles_resolve(&profiles, &dev.profile, &caps, false) == 0);
+    set_formats(&layout, nv12_formats, 1);
+    CHECK(nv_va_profiles_resolve(&profiles, &dev.profile, &layout, &caps, false) == 0);
     CHECK(!profiles.count);
     rm_capabilities kepler = {
         .architecture = 0xe0, .implementation = 4,
@@ -101,12 +103,12 @@ int main(void)
     };
     CHECK(rm_profile_select(&kepler, &dev.profile) == 0);
     CHECK(!dev.profile.presentation_class);
-    CHECK(nv_va_profiles_resolve(&profiles, &dev.profile, &caps, false) == 0);
+    CHECK(nv_va_profiles_resolve(&profiles, &dev.profile, &layout, &caps, false) == 0);
     CHECK(!profiles.count);
     kepler.engine_count = 3;
     CHECK(rm_profile_select(&kepler, &dev.profile) == 0);
     CHECK(dev.profile.presentation_class == GF100_MSPPP);
-    CHECK(nv_va_profiles_resolve(&profiles, &dev.profile, &caps, true) == 0);
+    CHECK(nv_va_profiles_resolve(&profiles, &dev.profile, &layout, &caps, true) == 0);
     CHECK(profiles.count == 11);
     CHECK(has_profile(&profiles, VAProfileH263Baseline));
     CHECK(has_profile(&profiles, VAProfileVC1Advanced));
@@ -114,7 +116,7 @@ int main(void)
     CHECK(has_profile(&profiles, VAProfileVC1Main));
     CHECK(profiles.hardware.codecs[NV_DECODE_CODEC_MPEG2].max_width == 4032);
     CHECK(profiles.hardware.codecs[NV_DECODE_CODEC_MPEG2].max_height == 4048);
-    CHECK(nv_va_profiles_resolve(&profiles, &dev.profile, &caps, false) == 0);
+    CHECK(nv_va_profiles_resolve(&profiles, &dev.profile, &layout, &caps, false) == 0);
     CHECK(profiles.count == 11);
     CHECK(has_profile(&profiles, VAProfileH263Baseline));
     CHECK(has_profile(&profiles, VAProfileVC1Advanced));
@@ -131,23 +133,23 @@ int main(void)
                                                             VAEntrypointVLD);
         uint32_t value = 0;
         CHECK(hevc != NULL);
-        CHECK(nv_va_config_attrib_value(hevc, &dev.profile.layout, &caps,
+        CHECK(nv_va_config_attrib_value(hevc, &layout, &caps,
                                         VAConfigAttribMaxPictureWidth,
                                         &value) == 0);
         CHECK(value == VA_ATTRIB_NOT_SUPPORTED);
-        CHECK(nv_va_config_attrib_value(hevc, &dev.profile.layout, &caps,
+        CHECK(nv_va_config_attrib_value(hevc, &layout, &caps,
                                         VAConfigAttribRTFormat,
                                         &value) == 0);
         CHECK(value == VA_ATTRIB_NOT_SUPPORTED);
     }
 
     dev.profile = (rm_profile){ .decoder = NVC2B0_VIDEO_DECODER };
-    set_formats(&dev.profile, nv12_formats, 1);
+    set_formats(&layout, nv12_formats, 1);
     CHECK(rm_decode_caps_resolve(8, NULL, 0, &caps) == 0);
-    CHECK(nv_va_profiles_resolve(&profiles, &dev.profile, &caps, true) == 0);
+    CHECK(nv_va_profiles_resolve(&profiles, &dev.profile, &layout, &caps, true) == 0);
     CHECK(!profiles.count);
     dev.profile.copy_class = PASCAL_DMA_COPY_B;
-    CHECK(nv_va_profiles_resolve(&profiles, &dev.profile, &caps, true) == 0);
+    CHECK(nv_va_profiles_resolve(&profiles, &dev.profile, &layout, &caps, true) == 0);
     CHECK(profiles.count == 11);
     CHECK(has_profile(&profiles, VAProfileH263Baseline));
     CHECK(has_profile(&profiles, VAProfileMPEG4Simple));
@@ -166,7 +168,7 @@ int main(void)
     CHECK(caps.codecs[NV_DECODE_CODEC_VP8].supported);
     CHECK(!caps.codecs[NV_DECODE_CODEC_AV1].supported);
 
-    CHECK(nv_va_profiles_resolve(&profiles, &dev.profile, &caps, false) == 0);
+    CHECK(nv_va_profiles_resolve(&profiles, &dev.profile, &layout, &caps, false) == 0);
     CHECK(profiles.count == 11);
     CHECK(has_profile(&profiles, VAProfileH263Baseline));
     CHECK(has_profile(&profiles, VAProfileMPEG4Simple));
@@ -187,7 +189,7 @@ int main(void)
                                                            VAEntrypointVLD);
         uint32_t value = 0;
         CHECK(vp9 != NULL);
-        CHECK(nv_va_config_attrib_value(vp9, &dev.profile.layout, &caps,
+        CHECK(nv_va_config_attrib_value(vp9, &layout, &caps,
                                         VAConfigAttribRTFormat, &value) == 0);
         CHECK(value == 0);
     }
@@ -199,8 +201,8 @@ int main(void)
     CHECK(!caps.codecs[NV_DECODE_CODEC_AV1].supported);
 
     dev.profile = (rm_profile){ .decoder = NVC9B0_VIDEO_DECODER };
-    set_formats(&dev.profile, modern_formats, 4);
-    CHECK(nv_va_profiles_resolve(&profiles, &dev.profile, &caps, false) == 0);
+    set_formats(&layout, modern_formats, 4);
+    CHECK(nv_va_profiles_resolve(&profiles, &dev.profile, &layout, &caps, false) == 0);
     CHECK(profiles.count == 11);
     CHECK(has_profile(&profiles, VAProfileH263Baseline));
     CHECK(has_profile(&profiles, VAProfileMPEG4Simple));
@@ -232,43 +234,43 @@ int main(void)
                                  VAEntrypointEncSlice) == NULL);
         CHECK(nv_va_profile_find(VAProfileNone, VAEntrypointVLD) == NULL);
 
-        CHECK(nv_va_config_attrib_value(NULL, &dev.profile.layout, &caps,
+        CHECK(nv_va_config_attrib_value(NULL, &layout, &caps,
                                         VAConfigAttribRTFormat, &value) == -EINVAL);
         CHECK(nv_va_config_attrib_value(hevc, NULL, &caps,
                                         VAConfigAttribRTFormat, &value) == -EINVAL);
-        CHECK(nv_va_config_attrib_value(hevc, &dev.profile.layout, NULL,
+        CHECK(nv_va_config_attrib_value(hevc, &layout, NULL,
                                         VAConfigAttribRTFormat, &value) == -EINVAL);
-        CHECK(nv_va_config_attrib_value(hevc, &dev.profile.layout, &caps,
+        CHECK(nv_va_config_attrib_value(hevc, &layout, &caps,
                                         VAConfigAttribRTFormat, NULL) == -EINVAL);
 
-        CHECK(nv_va_config_attrib_value(hevc, &dev.profile.layout, &caps,
+        CHECK(nv_va_config_attrib_value(hevc, &layout, &caps,
                                         VAConfigAttribRTFormat, &value) == 0);
         CHECK(value == VA_RT_FORMAT_YUV420);
-        CHECK(nv_va_config_attrib_value(hevc, &dev.profile.layout, &caps,
+        CHECK(nv_va_config_attrib_value(hevc, &layout, &caps,
                                         VAConfigAttribMaxPictureWidth, &value) == 0);
         CHECK(value == 8192);
-        CHECK(nv_va_config_attrib_value(hevc, &dev.profile.layout, &caps,
+        CHECK(nv_va_config_attrib_value(hevc, &layout, &caps,
                                         VAConfigAttribMaxPictureHeight, &value) == 0);
         CHECK(value == 8192);
 
-        CHECK(nv_va_config_attrib_value(vp9, &dev.profile.layout, &caps,
+        CHECK(nv_va_config_attrib_value(vp9, &layout, &caps,
                                         VAConfigAttribRTFormat, &value) == 0);
         CHECK(value == (VA_RT_FORMAT_YUV420_10 | VA_RT_FORMAT_YUV420_12));
-        CHECK(nv_va_config_attrib_value(vp9, &dev.profile.layout, &caps,
+        CHECK(nv_va_config_attrib_value(vp9, &layout, &caps,
                                         VAConfigAttribMaxPictureWidth, &value) == 0);
         CHECK(value == 8192);
 
-        CHECK(nv_va_config_attrib_value(h264, &dev.profile.layout, &caps,
+        CHECK(nv_va_config_attrib_value(h264, &layout, &caps,
                                         VAConfigAttribRTFormat, &value) == 0);
         CHECK(value == VA_RT_FORMAT_YUV420);
-        CHECK(nv_va_config_attrib_value(h264, &dev.profile.layout, &caps,
+        CHECK(nv_va_config_attrib_value(h264, &layout, &caps,
                                         VAConfigAttribMaxPictureWidth, &value) == 0);
         CHECK(value == 4096);
-        CHECK(nv_va_config_attrib_value(h264, &dev.profile.layout, &caps,
+        CHECK(nv_va_config_attrib_value(h264, &layout, &caps,
                                         VAConfigAttribMaxPictureHeight, &value) == 0);
         CHECK(value == 4096);
 
-        CHECK(nv_va_config_attrib_value(hevc, &dev.profile.layout, &caps,
+        CHECK(nv_va_config_attrib_value(hevc, &layout, &caps,
                                         VAConfigAttribDecSliceMode, &value) == 0);
         CHECK(value == VA_ATTRIB_NOT_SUPPORTED);
     }
@@ -283,7 +285,7 @@ int main(void)
     CHECK(caps.codecs[NV_DECODE_CODEC_AV1].max_bit_depth == 10);
     CHECK(caps.codecs[NV_DECODE_CODEC_AV1].chroma == NV_DECODE_CHROMA_420);
 
-    CHECK(nv_va_profiles_resolve(&profiles, &dev.profile, &caps, false) == 0);
+    CHECK(nv_va_profiles_resolve(&profiles, &dev.profile, &layout, &caps, false) == 0);
     CHECK(profiles.count == 11);
     CHECK(has_profile(&profiles, VAProfileH263Baseline));
     CHECK(has_profile(&profiles, VAProfileMPEG4Simple));
@@ -332,9 +334,9 @@ int main(void)
         CHECK(rm_decode_caps_resolve(10, bsp_all, 4, &caps) == -EINVAL);
     }
 
-    CHECK(nv_va_profiles_resolve(NULL, &dev.profile, &caps, false) == -EINVAL);
-    CHECK(nv_va_profiles_resolve(&profiles, NULL, &caps, false) == -EINVAL);
-    CHECK(nv_va_profiles_resolve(&profiles, &dev.profile, NULL, false) == -EINVAL);
+    CHECK(nv_va_profiles_resolve(NULL, &dev.profile, &layout, &caps, false) == -EINVAL);
+    CHECK(nv_va_profiles_resolve(&profiles, NULL, &layout, &caps, false) == -EINVAL);
+    CHECK(nv_va_profiles_resolve(&profiles, &dev.profile, &layout, NULL, false) == -EINVAL);
     CHECK(!nv_va_profiles_contains(NULL, VAProfileAV1Profile0));
 
     {

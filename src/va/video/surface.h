@@ -9,6 +9,7 @@
 #include "rm/device.h"
 #include "rm/memory.h"
 #include "drm/layout.h"
+#include "video/layout_policy.h"
 
 typedef struct nv_surface_desc {
     uint32_t width;
@@ -74,8 +75,8 @@ typedef struct nv_surface {
     pthread_mutex_t lock;
 } nv_surface;
 
-int surface_create(rm_device *dev, const nv_surface_desc *desc,
-                   nv_surface **out);
+int surface_create(rm_device *dev, const nv_layout_policy *layout,
+                   const nv_surface_desc *desc, nv_surface **out);
 void surface_storage_ref(nv_surface_storage *storage);
 void surface_storage_unref(nv_surface_storage *storage);
 

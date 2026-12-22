@@ -5,6 +5,7 @@
 #include "rm/memory.h"
 #include "rm/decode_caps.h"
 #include "video/picture.h"
+#include "video/layout_policy.h"
 
 typedef struct nv_decoder nv_decoder;
 
@@ -41,7 +42,8 @@ typedef struct nv_bindings {
 typedef struct nv_decoder_ops {
     const char *name;
     enum nv_decode_codec codec;
-    bool (*probe)(const rm_profile *profile, bool cross_gpu);
+    bool (*probe)(const rm_profile *profile, const nv_layout_policy *layout,
+                  bool cross_gpu);
     int (*open)(nv_decoder *dec);
     /* Pure checks on the proposed or already published destination. */
     int (*plan)(const nv_decoder *dec, const nv_picture *pic,
@@ -86,7 +88,9 @@ struct nv_decoder {
 };
 
 const nv_decoder_ops *nv_decoder_select(enum nv_decode_codec codec,
-                                        const rm_profile *profile, bool cross_gpu);
+                                        const rm_profile *profile,
+                                        const nv_layout_policy *layout,
+                                        bool cross_gpu);
 int nv_decoder_start(nv_decoder *dec);
 void nv_decoder_close(nv_decoder *dec);
 

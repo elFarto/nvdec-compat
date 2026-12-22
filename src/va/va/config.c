@@ -50,7 +50,7 @@ static const nv_va_profile_desc profile_descs[] = {
 _Static_assert(sizeof profile_descs / sizeof *profile_descs <= NV_VA_MAX_PROFILES,
                "VA profile list does not fit the reported maximum");
 
-static bool rt_format_supported(const nv_layout_caps *layout, uint32_t rt_format)
+static bool rt_format_supported(const nv_layout_policy *layout, uint32_t rt_format)
 {
     for (uint32_t i = 0; i < layout->fourcc_count && i < 16; ++i) {
         const nv_format *format = nv_format_find(layout->supported_fourccs[i]);
@@ -120,7 +120,7 @@ static bool rt_format_supported(const nv_layout_caps *layout, uint32_t rt_format
     return false;
 }
 
-static uint32_t supported_rt_formats(const nv_layout_caps *layout,
+static uint32_t supported_rt_formats(const nv_layout_policy *layout,
                                     uint32_t rt_formats)
 {
     uint32_t supported = 0;
@@ -133,9 +133,10 @@ static uint32_t supported_rt_formats(const nv_layout_caps *layout,
 }
 
 int nv_va_profiles_resolve(nv_va_profiles *out, const rm_profile *profile,
+                           const nv_layout_policy *layout,
                            const nv_decode_caps *decode_caps, bool cross_gpu)
 {
-    if (!out || !profile || !decode_caps) {
+    if (!out || !profile || !layout || !decode_caps) {
         return -EINVAL;
     }
     *out = (nv_va_profiles){ .hardware = *decode_caps };
@@ -149,7 +150,7 @@ int nv_va_profiles_resolve(nv_va_profiles *out, const rm_profile *profile,
         if (!adapters[i] || !decode_caps->codecs[i].supported) {
             continue;
         }
-        out->backend[i] = nv_decoder_select(i, profile, cross_gpu);
+        out->backend[i] = nv_decoder_select(i, profile, layout, cross_gpu);
         if (out->backend[i]) {
             out->frontend[i] = adapters[i];
         }
@@ -161,7 +162,7 @@ int nv_va_profiles_resolve(nv_va_profiles *out, const rm_profile *profile,
         if (!out->frontend[desc->codec] || !codec->supported ||
             codec->max_bit_depth < desc->bit_depth ||
             (codec->chroma & desc->chroma) != desc->chroma ||
-            !supported_rt_formats(&profile->layout, desc->rt_formats)) {
+            !supported_rt_formats(layout, desc->rt_formats)) {
             continue;
         }
         if (nv_va_profiles_contains(out, desc->profile)) {
@@ -201,7 +202,7 @@ const nv_va_profile_desc *nv_va_profile_find(VAProfile profile,
 }
 
 int nv_va_config_attrib_value(const nv_va_profile_desc *desc,
-                              const nv_layout_caps *layout,
+                              const nv_layout_policy *layout,
                               const nv_decode_caps *decode_caps,
                               VAConfigAttribType type, uint32_t *value)
 {
@@ -246,7 +247,7 @@ VAStatus nv_va_config_pool_create(nv_driver *drv, VAProfile profile,
     }
 
     uint32_t formats = 0;
-    if (nv_va_config_attrib_value(desc, &drv->rm->profile.layout,
+    if (nv_va_config_attrib_value(desc, &drv->layout,
                                   &drv->profiles.hardware, VAConfigAttribRTFormat,
                                   &formats) ||
         !formats || formats == VA_ATTRIB_NOT_SUPPORTED) {

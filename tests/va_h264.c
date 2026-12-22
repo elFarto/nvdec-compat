@@ -112,9 +112,11 @@ int main(void)
 {
     check_workspace();
     rm_device dev = {0};
-    dev.profile.layout.supported_fourccs[0] = DRM_FORMAT_NV12;
-    dev.profile.layout.fourcc_count = 1;
-    nv_driver drv = { .rm = &dev };
+    nv_layout_policy layout = {
+        .supported_fourccs = { DRM_FORMAT_NV12 },
+        .fourcc_count = 1,
+    };
+    nv_driver drv = { .rm = &dev, .layout = layout };
     drv.profiles.hardware.codecs[NV_DECODE_CODEC_H264] = (nv_decode_codec_caps){
         .supported = true, .max_width = 4096, .max_height = 4096,
         .max_surface_width = 4096, .max_surface_height = 4096,

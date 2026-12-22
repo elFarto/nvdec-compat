@@ -3,8 +3,6 @@
 #include <errno.h>
 #include <string.h>
 
-#include <drm_fourcc.h>
-
 #include <class/cl2080.h>
 #include <class/cla06f.h>
 #include <class/clc06f.h>
@@ -25,69 +23,6 @@ _Static_assert(RM_MAX_CLASSES >= NV0080_CTRL_GPU_CLASSLIST_MAX_SIZE,
                "class snapshot size");
 _Static_assert(RM_MAX_ENGINES >= NV2080_GPU_MAX_ENGINES_LIST_SIZE,
                "engine snapshot size");
-
-static const uint32_t formats_kepler[] = {
-    DRM_FORMAT_NV12,
-};
-
-static const uint32_t formats_pascal[] = {
-    DRM_FORMAT_NV12,
-};
-
-static const uint32_t formats_modern[] = {
-    DRM_FORMAT_NV12, DRM_FORMAT_NV21, DRM_FORMAT_NV16, DRM_FORMAT_NV61,
-    DRM_FORMAT_P010, DRM_FORMAT_P012, DRM_FORMAT_P016, DRM_FORMAT_P210,
-    DRM_FORMAT_YUV420, DRM_FORMAT_YUV444,
-};
-
-static void set_formats(nv_layout_caps *layout, const uint32_t *formats,
-                       size_t count)
-{
-    memset(layout->supported_fourccs, 0, sizeof layout->supported_fourccs);
-    layout->fourcc_count = 0;
-    for (size_t i = 0; i < count && i < 16; ++i) {
-        layout->supported_fourccs[layout->fourcc_count++] = formats[i];
-    }
-}
-
-static void fill_layout(rm_profile *profile)
-{
-    nv_layout_caps *layout = &profile->layout;
-    *layout = (nv_layout_caps){0};
-    layout->pitch_alignment = 256;
-    layout->row_alignment = 1;
-    layout->plane_alignment = 256;
-    layout->allocation_alignment = 0x100;
-    layout->max_width = 8192;
-    layout->max_height = 8192;
-
-    switch (profile->kind) {
-    case RM_PROFILE_KEPLER:
-        set_formats(layout, formats_kepler,
-                    sizeof formats_kepler / sizeof *formats_kepler);
-        layout->max_width = 4096;
-        layout->max_height = 4096;
-        break;
-    case RM_PROFILE_PASCAL:
-        set_formats(layout, formats_pascal,
-                    sizeof formats_pascal / sizeof *formats_pascal);
-        break;
-    case RM_PROFILE_AMPERE:
-        set_formats(layout, formats_modern,
-                    sizeof formats_modern / sizeof *formats_modern);
-        break;
-    case RM_PROFILE_HOPPER:
-        set_formats(layout, formats_modern,
-                    sizeof formats_modern / sizeof *formats_modern);
-        break;
-    case RM_PROFILE_BLACKWELL:
-        set_formats(layout, formats_modern,
-                    sizeof formats_modern / sizeof *formats_modern);
-        break;
-    default:
-        break;
-    }
-}
 
 static bool gpu_has_class(const rm_capabilities *caps, uint32_t cls)
 {
@@ -296,7 +231,6 @@ int rm_profile_select(const rm_capabilities *caps, rm_profile *out)
             gpu_has_engine(caps, NV2080_ENGINE_TYPE_PPP)) {
             out->presentation_class = GF100_MSPPP;
         }
-        fill_layout(out);
         return 0;
     }
     return -ENOTSUP;

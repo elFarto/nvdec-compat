@@ -4,8 +4,6 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "../drm/layout.h"
-
 typedef struct rm_device rm_device;
 
 #define RM_MAX_CLASSES 256u
@@ -42,7 +40,6 @@ typedef struct rm_profile {
     uint32_t presentation_class; /* Optional MSPPP channel on GK104. */
     nvdec_config video;
     bool virtual_ranges;
-    nv_layout_caps layout;
 } rm_profile;
 
 /* Snapshot of the device queries used for profile selection. */

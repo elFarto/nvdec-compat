@@ -46,7 +46,7 @@ static int allocate_object(rm_device *dev, nv_surface_storage *storage, unsigned
     const nv_surface_alloc *req = &storage->spec;
     nv_surface_object *obj = &storage->objects[index];
     uint64_t alignment = req->alignment ? req->alignment :
-                          dev->profile.layout.allocation_alignment;
+                          NV_LAYOUT_DEFAULT_ALLOCATION_ALIGNMENT;
     uint32_t flags = req->memory_flags;
     if (req->cpu_map) {
         flags |= RM_MEMORY_MAP_REQUIRED;
@@ -97,9 +97,7 @@ int surface_storage_alloc(rm_device *dev, const nv_surface_alloc *req,
                           nv_surface_storage **out)
 {
     const nv_layout *layout = &req->layout;
-    if (!layout->width || !layout->height || layout->object_count != 1 ||
-        !layout->plane_count || layout->plane_count > 4 ||
-        !layout->image_size || layout->image_size > layout->allocation_size) {
+    if (!nv_layout_valid(layout)) {
         return -EINVAL;
     }
     nv_surface_storage *storage = calloc(1, sizeof *storage);
@@ -147,18 +145,16 @@ bool surface_allows_modifier(const nv_surface *surface, uint64_t modifier)
     return !surface->modifier_count;
 }
 
-int surface_create(rm_device *dev, const nv_surface_desc *desc,
-                   nv_surface **out)
+int surface_create(rm_device *dev, const nv_layout_policy *layout,
+                   const nv_surface_desc *desc, nv_surface **out)
 {
-    if (!dev || !desc || !out || !desc->width || !desc->height ||
+    if (!dev || !layout || !desc || !out || !desc->width || !desc->height ||
         (desc->modifier_count && !desc->modifiers)) {
         return -EINVAL;
     }
-    nv_layout layout = {0};
-    int rc = nv_layout_select(&dev->profile.layout, desc->width,
-                              desc->height, desc->fourcc,
-                              desc->usage | NV_SURFACE_USAGE_EXPORT,
-                              &layout);
+    int rc = nv_layout_validate_surface(layout, desc->width, desc->height,
+                                        desc->fourcc,
+                                        desc->usage | NV_SURFACE_USAGE_EXPORT);
     if (rc) {
         return rc;
     }

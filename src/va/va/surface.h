@@ -9,6 +9,7 @@
 #include "pool.h"
 #include "rm/device.h"
 #include "video/presentation.h"
+#include "video/layout_policy.h"
 #include "video/surface.h"
 
 typedef struct nv_va_surface_pool {
@@ -19,7 +20,8 @@ typedef struct nv_va_surface_pool {
 int nv_va_surface_pool_init(nv_va_surface_pool *pool);
 void nv_va_surface_pool_fini(nv_va_surface_pool *pool);
 
-VAStatus nv_va_surface_desc_parse(const rm_device *dev, uint32_t format,
+VAStatus nv_va_surface_desc_parse(const nv_layout_policy *layout,
+                                  uint32_t format,
                                   uint32_t width, uint32_t height,
                                   const VASurfaceAttrib *attribs,
                                   uint32_t num_attribs, uint32_t index,

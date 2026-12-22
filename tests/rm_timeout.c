@@ -53,8 +53,10 @@ int main(void)
            inventory.driver.string);
     CHECK_RC(rm_open(&dev, &inventory, selection.card));
 
+    nv_layout_policy layout = {0};
+    nv_layout_policy_init(&layout, &dev->profile);
     const nv_decoder_ops *ops = nv_decoder_select(NV_DECODE_CODEC_MPEG2,
-                                                  &dev->profile, false);
+                                                  &dev->profile, &layout, false);
     if (!ops) {
         fprintf(stderr, "no MPEG-2 decoder backend for this GPU\n");
         rc = 1;

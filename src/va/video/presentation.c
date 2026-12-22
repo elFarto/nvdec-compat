@@ -9,16 +9,19 @@
 #include "drm/dmabuf.h"
 
 void nv_presentation_init(nv_presentation_policy *policy, const rm_device *dev,
+                          const nv_layout_policy *layout,
                           nv_presentation_mode mode, const nv_drm_device_info *consumer,
                           bool split_planes)
 {
     const rm_profile *profile = &dev->profile;
     *policy = (nv_presentation_policy){
         .mode = mode,
-        .layout = profile->layout,
         .nv12_path = NV_PRESENT_GENERIC,
         .nv12_modifier = DRM_FORMAT_MOD_LINEAR,
     };
+    if (layout) {
+        policy->layout = *layout;
+    }
     if (profile->kind == RM_PROFILE_KEPLER || mode != NV_PRESENTATION_SAME_GPU) {
         policy->nv12_path = NV_PRESENT_LINEAR_NV12;
     } else if (consumer && consumer->gpu_id == dev->card.gpu_id && profile->decoder &&
@@ -56,7 +59,7 @@ int nv_presentation_default(const nv_presentation_policy *policy, const nv_surfa
         return -ENOTSUP;
     }
 
-    nv_layout_caps caps = policy->layout;
+    nv_layout_policy caps = policy->layout;
     uint32_t rows = surface->height;
     if (path != NV_PRESENT_GENERIC || surface->fourcc == DRM_FORMAT_NV12) {
         /* Pad both fields independently, preserving the advertised extent. */

@@ -8,6 +8,7 @@
 
 #include "rm/decode_caps.h"
 #include "rm/profile.h"
+#include "video/layout_policy.h"
 
 #define NV_VA_MAX_PROFILES 32u
 
@@ -29,6 +30,7 @@ typedef struct nv_va_profiles {
 } nv_va_profiles;
 
 int nv_va_profiles_resolve(nv_va_profiles *out, const rm_profile *profile,
+                           const nv_layout_policy *layout,
                            const nv_decode_caps *decode_caps, bool cross_gpu);
 bool nv_va_profiles_contains(const nv_va_profiles *profiles,
                              VAProfile profile);
@@ -38,7 +40,7 @@ VAStatus nv_va_profiles_check_surface(const nv_va_profiles *profiles,
                                       uint32_t drm_fourcc,
                                       uint32_t width, uint32_t height);
 int nv_va_config_attrib_value(const nv_va_profile_desc *desc,
-                              const nv_layout_caps *layout,
+                              const nv_layout_policy *layout,
                               const nv_decode_caps *decode_caps,
                               VAConfigAttribType type, uint32_t *value);
 
