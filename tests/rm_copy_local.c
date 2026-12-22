@@ -145,8 +145,8 @@ int main(void)
         copy_name = "CAB5";
     }
     if (!copy_class) {
-        fprintf(stderr, "no supported DMA copy class on this GPU\n");
-        rc = 1;
+        printf("skipped: no supported DMA copy class on this GPU\n");
+        rc = 0;
         goto out;
     }
     printf("card minor %u, copy class %s (%#x), driver %s\n",
