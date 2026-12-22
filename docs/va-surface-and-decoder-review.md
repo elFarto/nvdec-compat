@@ -147,10 +147,11 @@ separate exports are views of the same bytes.
    Commit only after success. On a pre-submit failure retain the previous
    image. If a queued write may have damaged it, stop the queued channels
    with `NVA06F_CTRL_CMD_STOP_CHANNEL` before releasing pins and mark
-   affected content failed, but only on channel ops that support safe
-   stopping. If RM cannot confirm the stop, or safe stopping is unsupported
-   as on Kepler, quarantine the channels, workspace and affected surface
-   storages until device teardown.
+   affected content failed. If RM cannot confirm the stop, quarantine the
+   channels, workspace and affected surface storages until device teardown.
+   Channel allocation must enable the PBDMA host-acquire timeout and host
+   acquires must enable switch-on-failure, so stopped queues cannot remain
+   blocked forever.
 
 ### Export timing
 
@@ -229,11 +230,9 @@ for first export after decode.
    validates references, plans, stages storage and binds images.
    Export shares the same surface lock from selection through publication.
    Never hold a VA pool lock across submission or waits.
-5. Backend `decode` owns engine ordering. NVDEC → C1B5 may use a GPU
-   dependency with a single final CPU wait. Kepler MSPDEC serialises MSVLD,
-   MSPDEC and MSPPP with CPU completion waits between stages, so no Kepler
-   channel waits in a host-semaphore acquire. Direct output waits for decode
-   alone. Distinguish rejection before
+5. Backend `decode` owns engine ordering. Keep MSVLD → MSPDEC → MSPPP
+   and NVDEC → C1B5 GPU dependencies with a single final CPU wait.
+   Direct output waits for decode alone. Distinguish rejection before
    submission from possible partial execution via the decoder failure state;
    completed pictures with firmware status errors return the error without
    closing the channel. Common submission commits the result, quarantines

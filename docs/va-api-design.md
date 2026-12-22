@@ -480,12 +480,12 @@ not change the bytes.
 
 The [VA MPEG-2 implementation](../src/va/nvdec/mpeg2_mspdec.c) uses three
 channels. Each channel releases a separate semaphore slot with the same
-picture sequence number. `mspdec_submit` runs MSVLD, MSPDEC and MSPPP one at a
-time and waits on the CPU for each stage completion before queueing the next.
-No Kepler channel is left waiting in a host-semaphore acquire. The initial
-two-stage GPU dependency scheme was removed after a stalled MSPDEC
-reconstruction channel caused Kepler `STOP_CHANNEL` to wedge FIFO scheduling
-until reboot. Profile queries and context validation use the RM MPEG-2 capabilities
+picture sequence number. MSPDEC waits for MSVLD and MSPPP waits for MSPDEC on
+the GPU through host-semaphore acquires. The CPU waits once for MSPPP in
+`vaEndPicture`. Channel allocation enables the PBDMA acquire timeout and host
+acquires enable switch-on-failure, so a failed stage raises a robust-channel
+error instead of blocking FIFO scheduling forever. Profile queries and
+context validation use the RM MPEG-2 capabilities
 (4032×4048 on VP5). The MSPDEC workspace reserves three 256-byte units
 per macroblock column across the full stride range.
 
@@ -644,11 +644,12 @@ cover MSVLD parsing, MSPDEC reconstruction and MSPPP presentation.
 own channel setup and submission for their respective protocols.
 
 For the split engines, `mspdec_begin` prepares three command buffers with
-the common setup and no cross-channel waits. Each codec appends its MSVLD
-parser methods, binds its MSPDEC picture slots and adds any MSPPP processing
-such as VC-1 range mapping. `mspdec_submit` checks all three buffers, advances
-the sequence, then dispatches and waits for each stage in order. Adding a
-codec with the same protocol requires no dispatch branch in `mspdec.c`.
+the common setup and cross-channel host-semaphore waits. Each codec appends
+its MSVLD parser methods, binds its MSPDEC picture slots and adds any MSPPP
+processing such as VC-1 range mapping. `mspdec_submit` checks all three
+buffers, advances the sequence, dispatches all stages and waits once for
+MSPPP. Adding a codec with the same protocol requires no dispatch branch in
+`mspdec.c`.
 
 The copy path uses the RM class identifier C1B5. Keep class differences handled
 by `rm_profile.video` in the same implementation. Both paths share the
@@ -989,15 +990,13 @@ a concrete upload use case warrants it.
    the writer and durable result. Mark failed writes unusable as references.
    Release surface locks and picture pins after completion. A picture that
    completes but fails firmware status checks returns the error without
-   closing the channel. On a wait timeout or partial submission failure, a
-   backend whose channel ops support stopping may stop only the channel that
-   may have queued work using RM `NVA06F_CTRL_CMD_STOP_CHANNEL` with
-   `bImmediate`; destroy the decoder after a successful stop. If RM cannot
-   confirm the stop, or the architecture does not support safe stopping,
-   quarantine the decoder channels, workspace and every GPU-visible surface
-   storage until RM client teardown. Kepler MSPDEC quarantines directly and
-   never issues `STOP_CHANNEL`. Abort unfinished pictures without submitting.
-   No worker thread is required.
+   closing the channel. On a wait timeout or partial submission failure,
+   stop only channels that may have queued work using RM
+   `NVA06F_CTRL_CMD_STOP_CHANNEL` with `bImmediate`; destroy the decoder after
+   a successful stop. If RM cannot confirm the stop, quarantine the decoder
+   channels, workspace and every GPU-visible surface storage until RM client
+   teardown. Abort unfinished pictures without submitting. No worker thread
+   is required.
 
 Use the context lock before surface locks. Never hold the display or pool
 lock across RM calls or GPU waits. `vaRenderPicture` looks up a buffer under
@@ -1068,23 +1067,30 @@ Close the copy channel, release mappings and RM objects, close owned fds, destro
 and locks, and clear driver data. Never close fds returned to clients.
 
 Constructors unwind acquired resources in reverse order on failure.
-A timeout is not proof that DMA has stopped. On NVDEC/Pascal and newer,
-`NVA06F_CTRL_CMD_STOP_CHANNEL` disables and unbinds a channel, removes it from
-its runlist, force-preempts it when busy and falls back to a channel reset if
-preemption times out. If that control fails, mark the affected channel
-failed, fail queued dependencies and quarantine the decoder channels,
-workspace and referenced surface storages until RM client teardown
-establishes quiescence. Verify the RM failure path before enabling recovery
-or reuse.
+A timeout is not proof that DMA has stopped. `NVA06F_CTRL_CMD_STOP_CHANNEL`
+disables and unbinds a channel, removes it from its runlist, force-preempts
+it when busy and falls back to a channel reset if preemption times out. If
+that control fails, mark the affected channel failed, fail queued
+dependencies and quarantine the decoder channels, workspace and referenced
+surface storages until RM client teardown establishes quiescence. Verify
+the RM failure path before enabling recovery or reuse.
 
-Kepler is different. On the GTX 760 with 470.256.02, issuing `STOP_CHANNEL`
-with `bImmediate` on a single stalled MSPDEC reconstruction channel
-busy-spun in the kernel, returned success, and left later
-`NVA06F_CTRL_CMD_GPFIFO_SCHEDULE` calls returning `NV_ERR_BUSY_RETRY` until
-reboot. The Kepler channel ops therefore mark stopping unsupported, and
-Kepler decoder failure quarantines resources without issuing the control.
-Kepler MSPDEC also serialises engine stages with CPU completion waits so no
-channel can be left blocked in a host-semaphore acquire.
+A blocked host-semaphore acquire needs a hardware failure path. On the GTX
+760 with 470.256.02, `STOP_CHANNEL` with `bImmediate` on a stalled MSPDEC
+reconstruction channel busy-spun in the kernel, returned success, and left
+later `NVA06F_CTRL_CMD_GPFIFO_SCHEDULE` calls returning `NV_ERR_BUSY_RETRY`
+until reboot. The missing piece was the channel allocation flag
+`NVOS04_FLAGS_CHANNEL_PBDMA_ACQUIRE_TIMEOUT` (bit 27): without it, a failed
+host acquire waits forever. With that flag, the acquire fails after about
+2 seconds and raises a robust-channel error. Host acquires also enable the
+architectural acquire-switch bit (`SEMAPHORED_ACQUIRE_SWITCH` on C06F,
+`SEM_EXECUTE_ACQUIRE_SWITCH_TSG` on CA6F), matching vendor submissions, so a
+waiting channel yields instead of monopolizing the channel. With both set,
+stopping stalled single or all three Kepler video channels, as well as
+abnormal client exit with a blocked channel, recovered cleanly on the GTX
+760. The completion semaphore slots are CPU-mapped, so a diagnostic or
+recovery path can also release a blocked dependency with
+`rm_semaphore_write`, but the normal pipeline should rely on the timeout.
 
 ## Reuse from nvidia-vaapi-driver
 
@@ -1265,10 +1271,11 @@ ffmpeg -xerror -init_hw_device "drm=out:$node" -filter_hw_device out \
   channel with an unsatisfied host acquire, observe the 2 s wait timeout,
   confirm `STOP_CHANNEL` stops it without quarantine and verify a fresh
   channel completes a host release. Verified on RTX 5070 with 620.85.02 and
-  GTX 1060 with 470.256.02. `rm-timeout` skips Kepler MSPDEC because stopping
-  a stalled Kepler reconstruction channel was observed to wedge FIFO
-  scheduling; Kepler failure paths quarantine instead of calling
-  `STOP_CHANNEL`.
+  GTX 1060 with 470.256.02. `rm-timeout` skips Kepler MSPDEC because it tests
+  the NVDEC submission path; separate GTX 760 probes with 470.256.02 verified
+  that channel acquire-timeout and acquire-switch bits make stalling and
+  stopping the single MSPDEC reconstruction channel or all three Kepler video
+  channels recover cleanly, including after abnormal client exit.
 
 [old]: https://github.com/elFarto/nvidia-vaapi-driver/tree/c599fb8790d0bdaadf4f695bd52be6ce61962af9
 [license]: https://github.com/elFarto/nvidia-vaapi-driver/blob/c599fb8790d0bdaadf4f695bd52be6ce61962af9/COPYING

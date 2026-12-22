@@ -285,6 +285,15 @@ Both have an 8-byte GPFIFO entry and GPPut at 0x8c. Preserve ordering of
 command writes, ring writes and GPPut. The GP106 test confirmed the common context DMA, error notifier, VA and bind/schedule sequence. A matching FIFO class says
 nothing about the decoder's firmware descriptor layout.
 
+Host-semaphore acquires must set `SEMAPHORED_ACQUIRE_SWITCH` on C06F and
+`SEM_EXECUTE_ACQUIRE_SWITCH_TSG` on CA6F/C46F; vendor packets use
+`0x1001` and `0x1000` respectively. Channel allocation must also set the
+`NVOS04_FLAGS_CHANNEL_PBDMA_ACQUIRE_TIMEOUT` flags bit (bit 27 in
+`NV_CHANNEL_ALLOC_PARAMS.flags`, present at the same offset in the R470/R580
+layout). Without the timeout, a failed acquire never raises the robust-channel
+error and stopping a blocked Kepler video channel left later channel
+scheduling returning `NV_ERR_BUSY_RETRY` until reboot.
+
 ## Profile selection
 
 The tester prints the full driver version but uses its leading number to

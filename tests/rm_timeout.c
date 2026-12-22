@@ -61,8 +61,8 @@ int main(void)
         goto out;
     }
     if (ops != &nv_mpeg2_nvdec_ops) {
-        printf("skipped: rm-timeout tests STOP_CHANNEL on NVDEC; %s does not "
-               "issue STOP_CHANNEL\n", ops->name);
+        printf("skipped: rm-timeout requires the NVDEC path, got %s\n",
+               ops->name);
         rc = 0;
         goto out;
     }

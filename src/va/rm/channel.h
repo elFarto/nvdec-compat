@@ -32,11 +32,6 @@ typedef struct rm_channel_ops {
     enum nv_semaphore_method host_semaphore;
     uint32_t decoder_watchdog;
     uint32_t reconstruction_watchdog;
-    /* STOP_CHANNEL is only issued on architectures where stopping a busy
-     * channel is known to leave FIFO scheduling healthy. Kepler is excluded:
-     * stopping a stalled video channel there wedges new GPFIFO scheduling
-     * with NV_ERR_BUSY_RETRY until reboot. */
-    bool supports_stop;
 } rm_channel_ops;
 
 const rm_channel_ops *rm_channel_ops_select(enum rm_profile_kind kind);
@@ -125,8 +120,8 @@ int channel_set_engine(nv_channel *ch, uint32_t subch, uint32_t cls,
                        nv_engine *out);
 /* Disable, unbind and remove the channel from its runlist. If it is busy and
  * immediate is set, RM force-preempts it, falling back to a channel reset if
- * preemption times out. Returns -ENOTSUP where ops->supports_stop is false;
- * callers must quarantine such channels until RM client teardown instead. */
+ * preemption times out. On success no queued command can still access GPU
+ * memory; the channel must then be recreated before further submissions. */
 int channel_stop(nv_channel *ch, bool immediate);
 int channel_destroy(nv_channel *ch);
 

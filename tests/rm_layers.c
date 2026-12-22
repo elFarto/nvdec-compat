@@ -88,6 +88,8 @@ typedef struct fake_abi_state {
     int stop_result;
     bool have_stop;
     NVA06F_CTRL_STOP_CHANNEL_PARAMS last_stop;
+    uint32_t channel_flags;
+    bool have_channel_flags;
 } fake_abi_state;
 
 static fake_abi_state fake;
@@ -131,6 +133,10 @@ static int fake_alloc(rm_device *dev, NvHandle parent, NvHandle *handle,
         memcpy(&fake.last_system_params, params,
                sizeof fake.last_system_params);
         fake.have_system_params = true;
+    } else if (params && cls == dev->profile.fifo) {
+        memcpy(&fake.channel_flags, (const char *)params + 20,
+               sizeof fake.channel_flags);
+        fake.have_channel_flags = true;
     }
     if (fake.seen_count < 64) {
         fake.seen_classes[fake.seen_count++] = cls;
@@ -461,22 +467,18 @@ static int test_profile_and_backend(void)
     CHECK(ops && !ops->doorbell && !ops->use_virtual_range &&
           ops->host_semaphore == NV_SEM_METHOD_C06F &&
           ops->decoder_watchdog == 0x13ffffff &&
-          ops->reconstruction_watchdog == 0x0effffff &&
-          !ops->supports_stop);
+          ops->reconstruction_watchdog == 0x0effffff);
     ops = rm_channel_ops_select(RM_PROFILE_PASCAL);
     CHECK(ops && !ops->doorbell && ops->use_virtual_range &&
           ops->host_semaphore == NV_SEM_METHOD_C06F &&
           ops->virtual_range_bytes == 0x1500 &&
-          ops->virtual_range_alignment == 0x2000 &&
-          ops->supports_stop);
+          ops->virtual_range_alignment == 0x2000);
     ops = rm_channel_ops_select(RM_PROFILE_AMPERE);
     CHECK(ops && ops->doorbell && ops->use_virtual_range &&
-          ops->host_semaphore == NV_SEM_METHOD_CA6F &&
-          ops->supports_stop);
+          ops->host_semaphore == NV_SEM_METHOD_CA6F);
     ops = rm_channel_ops_select(RM_PROFILE_BLACKWELL);
     CHECK(ops && ops->doorbell && ops->use_virtual_range &&
-          ops->host_semaphore == NV_SEM_METHOD_CA6F &&
-          ops->supports_stop);
+          ops->host_semaphore == NV_SEM_METHOD_CA6F);
     CHECK(rm_channel_ops_select(RM_PROFILE_NONE) == NULL);
 
     blackwell_caps(&caps);
@@ -552,7 +554,8 @@ static int test_encoders(void)
                                       NV_SEM_METHOD_C06F, NV_SEM_ACQUIRE,
                                       address, 7));
     CHECK(writer.count == 5);
-    CHECK(words[4] == DRF_DEF(C06F, _SEMAPHORED, _OPERATION, _ACQUIRE));
+    CHECK(words[4] == (DRF_DEF(C06F, _SEMAPHORED, _OPERATION, _ACQUIRE) |
+                       DRF_DEF(C06F, _SEMAPHORED, _ACQUIRE_SWITCH, _ENABLED)));
 
     channel_writer_init(&writer, words, sizeof words / sizeof *words);
     CHECK_RC(channel_encode_semaphore(NULL, &writer, 2,
@@ -563,7 +566,8 @@ static int test_encoders(void)
     CHECK(words[1] == (uint32_t)address);
     CHECK(words[2] == (uint32_t)(address >> 32));
     CHECK(words[3] == 5 && words[4] == 0);
-    CHECK(words[5] == DRF_DEF(CA6F, _SEM_EXECUTE, _OPERATION, _ACQUIRE));
+    CHECK(words[5] == (DRF_DEF(CA6F, _SEM_EXECUTE, _OPERATION, _ACQUIRE) |
+                       DRF_DEF(C56F, _SEM_EXECUTE, _ACQUIRE_SWITCH_TSG, _EN)));
 
     channel_writer_init(&writer, words, sizeof words / sizeof *words);
     CHECK_RC(channel_encode_semaphore(NULL, &writer, 2,
@@ -1457,45 +1461,6 @@ static int test_decoder_cancel(void)
     nv_decoder_guard_release(&dec.guard);
     CHECK(fake.free_count == frees && fake.unmap_dma_count == unmaps);
     pthread_mutex_destroy(&dev.rm_lock);
-
-    /* Kepler must never issue STOP_CHANNEL. Cancellation quarantines the
-     * channels and allocations until RM client teardown. */
-    fake_reset();
-    kepler_caps(&caps);
-    add_class(&caps, GF100_MSPPP);
-    add_engine(&caps, NV2080_ENGINE_TYPE_PPP);
-    CHECK_RC(rm_profile_select(&caps, &profile));
-    rm_device kdev = {0};
-    fake_device_init(&kdev, &profile);
-    kdev.backend.channel = rm_channel_ops_select(RM_PROFILE_KEPLER);
-    CHECK_RC(rm_va_space_create(&kdev, &kdev.va_space));
-    CHECK_RC(rm_error_context_create(&kdev, &kdev.error));
-    nv_channel_desc kdesc = { .engine_type = NV2080_ENGINE_TYPE_VP };
-    nv_channel *kch = NULL;
-    CHECK_RC(channel_create(&kch, &kdev, &kdesc));
-    CHECK(channel_stop(kch, true) == -ENOTSUP);
-    CHECK(fake.stop_count == 0 && !fake.have_stop);
-    rm_semaphore *kdone = NULL;
-    CHECK_RC(rm_semaphore_create(&kdone, &kdev, 1));
-    nv_decoder kdec = {
-        .ops = &fake_ops,
-        .dev = &kdev,
-        .opened = true,
-        .channel = kch,
-        .done = kdone,
-    };
-    nv_channel *kqueued[] = { kch };
-    CHECK(!nv_decoder_cancel(&kdec, kqueued, 1));
-    CHECK(kdec.failed && kdec.opened && kdec.quarantined);
-    CHECK(!kdec.channel && !kdec.done);
-    CHECK(kdec.guard.channel == kch && kdec.guard.done == kdone);
-    CHECK(fake.stop_count == 0 && !fake.have_stop);
-    rm_disconnect(&kdev);
-    frees = fake.free_count;
-    unmaps = fake.unmap_dma_count;
-    nv_decoder_guard_release(&kdec.guard);
-    CHECK(fake.free_count == frees && fake.unmap_dma_count == unmaps);
-    pthread_mutex_destroy(&kdev.rm_lock);
     return 0;
 }
 
@@ -1517,6 +1482,7 @@ static int test_channel(void)
     nv_channel *ch = NULL;
     CHECK_RC(channel_create(&ch, &dev, &desc));
     CHECK(ch && ch->object.handle != 0 && ch->usermode.handle != 0);
+    CHECK(fake.have_channel_flags && (fake.channel_flags & (1u << 27)));
     CHECK(ch->userd_memory && ch->userd_owned && ch->userd_mapped);
     CHECK(ch->gpput != NULL && ch->doorbell != NULL && ch->token == 0x55);
     CHECK(ch->pb_va != 0 && ch->ring_va == ch->pb_va + 0x1000);
@@ -1619,6 +1585,7 @@ static int test_channel(void)
     ch = NULL;
     CHECK_RC(channel_create(&ch, &dev, &pdesc));
     CHECK(ch->object.handle != 0 && ch->usermode.handle == 0);
+    CHECK(fake.have_channel_flags && (fake.channel_flags & (1u << 27)));
     CHECK(!ch->userd_owned && ch->userd_mapped && ch->gpput != NULL);
     CHECK(ch->doorbell == NULL);
     CHECK(fake_saw_class(PASCAL_CHANNEL_GPFIFO_A));
@@ -1633,8 +1600,22 @@ static int test_channel(void)
 
 static int test_mspdec_batches(void)
 {
-    /* Kepler stages are submitted separately with CPU waits. No batch may
-     * start with or contain a host-semaphore acquire. */
+    /* Reconstruction and presentation wait on the previous stage's completion
+     * slot on the GPU; parsing starts immediately. */
+    fake_reset();
+    rm_capabilities caps = {0};
+    rm_profile profile = {0};
+    ampere_caps(&caps);
+    CHECK_RC(rm_profile_select(&caps, &profile));
+    rm_device dev = {0};
+    fake_device_init(&dev, &profile);
+    CHECK_RC(rm_va_space_create(&dev, &dev.va_space));
+    rm_semaphore *done = NULL;
+    CHECK_RC(rm_semaphore_create(&done, &dev, 3));
+    uint64_t slots[2] = {0};
+    CHECK_RC(rm_semaphore_address(done, 0, &slots[0]));
+    CHECK_RC(rm_semaphore_address(done, 1, &slots[1]));
+
     const rm_channel_ops ops = {
         .decoder_watchdog = 0x13ffffff,
         .reconstruction_watchdog = 0x0effffff,
@@ -1646,6 +1627,8 @@ static int test_mspdec_batches(void)
         .channel = &parse_ch,
         .reconstruct = &recon_ch,
         .present = &present_ch,
+        .done = done,
+        .sequence = 5,
         .gpu = { .va = 0x10000000, .region = { .size = 0x10000 } },
     };
     nv_layout target = {
@@ -1683,6 +1666,16 @@ static int test_mspdec_batches(void)
         CHECK(batches[b]->writer.count);
         const uint32_t *words = batches[b]->writer.words;
         size_t i = 0;
+        if (b > 0) {
+            CHECK(words[0] == pb_inc(0, NVC06F_SEMAPHOREA, 4));
+            CHECK(words[1] == (uint32_t)(slots[b - 1] >> 32));
+            CHECK(words[2] == (uint32_t)slots[b - 1]);
+            CHECK(words[3] == dec.sequence + 1);
+            CHECK(words[4] == (DRF_DEF(C06F, _SEMAPHORED, _OPERATION, _ACQUIRE) |
+                               DRF_DEF(C06F, _SEMAPHORED, _ACQUIRE_SWITCH,
+                                       _ENABLED)));
+            i += 5;
+        }
         while (i < batches[b]->writer.count) {
             uint32_t header = words[i];
             CHECK((header >> 29) == NVC46F_DMA_INCR_OPCODE_VALUE);
@@ -1696,6 +1689,9 @@ static int test_mspdec_batches(void)
         }
         CHECK(i == batches[b]->writer.count);
     }
+    rm_semaphore_destroy(done);
+    rm_va_space_destroy(dev.va_space);
+    pthread_mutex_destroy(&dev.rm_lock);
     return 0;
 }
 

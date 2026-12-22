@@ -21,7 +21,6 @@ static const rm_channel_ops kepler = {
     .host_semaphore = NV_SEM_METHOD_C06F,
     .decoder_watchdog = KEPLER_DECODER_WATCHDOG,
     .reconstruction_watchdog = KEPLER_RECONSTRUCTION_WATCHDOG,
-    .supports_stop = false,
 };
 
 static const rm_channel_ops pascal = {
@@ -31,7 +30,6 @@ static const rm_channel_ops pascal = {
     .virtual_range_bytes = PUSHBUFFER_VIRTUAL_BYTES,
     .virtual_range_alignment = PUSHBUFFER_VIRTUAL_ALIGNMENT,
     .host_semaphore = NV_SEM_METHOD_C06F,
-    .supports_stop = true,
 };
 
 static const rm_channel_ops ampere = {
@@ -41,7 +39,6 @@ static const rm_channel_ops ampere = {
     .virtual_range_bytes = PUSHBUFFER_VIRTUAL_BYTES,
     .virtual_range_alignment = PUSHBUFFER_VIRTUAL_ALIGNMENT,
     .host_semaphore = NV_SEM_METHOD_CA6F,
-    .supports_stop = true,
 };
 
 static const rm_channel_ops blackwell = {
@@ -51,7 +48,6 @@ static const rm_channel_ops blackwell = {
     .virtual_range_bytes = PUSHBUFFER_VIRTUAL_BYTES,
     .virtual_range_alignment = PUSHBUFFER_VIRTUAL_ALIGNMENT,
     .host_semaphore = NV_SEM_METHOD_CA6F,
-    .supports_stop = true,
 };
 
 const rm_channel_ops *rm_channel_ops_select(enum rm_profile_kind kind)

@@ -4,7 +4,6 @@
 
 #include <drm_fourcc.h>
 #include <errno.h>
-#include <time.h>
 
 #include <class/cl2080.h>
 #include <classes/video/clc9b0.h>
@@ -100,10 +99,22 @@ int mspdec_open(nv_decoder *dec)
     return rc;
 }
 
-static void begin_batch(mspdec_batch *batch)
+static int begin_batch(nv_decoder *dec, nv_channel *channel, enum mspdec_stage stage,
+                       mspdec_batch *batch)
 {
     batch->error = 0;
     channel_writer_init(&batch->writer, batch->words, sizeof batch->words / sizeof *batch->words);
+    if (stage == MSPDEC_PARSED) {
+        return 0;
+    }
+    /* Wait for the preceding engine at the sequence this job will release. */
+    uint64_t address;
+    int rc = rm_semaphore_address(dec->done, stage - 1, &address);
+    if (rc) {
+        return rc;
+    }
+    return channel_encode_semaphore(channel, &batch->writer, 0, channel->ops->host_semaphore,
+                                    NV_SEM_ACQUIRE, address, dec->sequence + 1);
 }
 
 void mspdec_write(mspdec_batch *batch, uint32_t method, uint32_t value)
@@ -137,13 +148,6 @@ static int mspdec_execute(nv_decoder *dec, nv_channel *channel, enum mspdec_stag
                                         dec->done, stage, dec->sequence);
 }
 
-static uint64_t monotonic_ns(void)
-{
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
-}
-
 int mspdec_submit(nv_decoder *dec, const mspdec_job *job)
 {
     if (job->parse.error) {
@@ -155,50 +159,31 @@ int mspdec_submit(nv_decoder *dec, const mspdec_job *job)
     if (job->present.error) {
         return job->present.error;
     }
-    enum { SUBMIT_TIMEOUT_MS = 2000 };
-    uint64_t deadline = monotonic_ns() +
-                        (uint64_t)SUBMIT_TIMEOUT_MS * 1000000ull;
     ++dec->sequence;
-    struct {
-        nv_channel *channel;
-        const mspdec_batch *batch;
-        uint32_t slot;
-    } stages[] = {
-        { dec->channel, &job->parse, MSPDEC_PARSED },
-        { dec->reconstruct, &job->reconstruct, MSPDEC_RECONSTRUCTED },
-        { dec->present, &job->present, MSPDEC_PRESENTED },
-    };
-    for (size_t i = 0; i < sizeof stages / sizeof *stages; ++i) {
-        int rc = mspdec_execute(dec, stages[i].channel, stages[i].slot,
-                                stages[i].batch);
-        if (rc) {
-            /* Earlier stages completed before this submission. Nothing in
-             * this stage was queued, so the channels remain reusable. */
-            return rc;
-        }
-        uint64_t now = monotonic_ns();
-        if (now >= deadline) {
-            nv_channel *queued[] = { stages[i].channel };
-            nv_decoder_cancel(dec, queued, 1);
-            return -ETIMEDOUT;
-        }
-        uint64_t remaining_ns = deadline - now;
-        uint32_t remaining_ms = (uint32_t)((remaining_ns + 999999ull) /
-                                           1000000ull);
-        if (!remaining_ms) {
-            remaining_ms = 1;
-        }
-        rc = rm_semaphore_wait(dec->done, stages[i].slot, dec->sequence,
-                               remaining_ms);
-        if (rc) {
-            /* Only the active stage channel may still own the picture.
-             * Earlier stages completed; later ones were never queued. */
-            nv_channel *queued[] = { stages[i].channel };
-            nv_decoder_cancel(dec, queued, 1);
-            return rc;
+    nv_channel *queued[3];
+    unsigned queued_count = 0;
+    int rc = mspdec_execute(dec, dec->channel, MSPDEC_PARSED, &job->parse);
+    if (rc) {
+        /* Nothing was queued; keep every channel for a later frame. */
+        return rc;
+    }
+    queued[queued_count++] = dec->channel;
+    rc = mspdec_execute(dec, dec->reconstruct, MSPDEC_RECONSTRUCTED, &job->reconstruct);
+    if (!rc) {
+        queued[queued_count++] = dec->reconstruct;
+        rc = mspdec_execute(dec, dec->present, MSPDEC_PRESENTED, &job->present);
+        if (!rc) {
+            queued[queued_count++] = dec->present;
         }
     }
-    return 0;
+    if (!rc) {
+        rc = rm_semaphore_wait(dec->done, MSPDEC_PRESENTED, dec->sequence, 2000);
+    }
+    if (rc) {
+        /* A partially queued or timed-out job may still own the picture. */
+        nv_decoder_cancel(dec, queued, queued_count);
+    }
+    return rc;
 }
 
 uint32_t mspdec_ring_bytes(uint32_t width, uint32_t height)
@@ -301,9 +286,16 @@ int mspdec_begin(nv_decoder *dec, const nv_bindings *bindings,
         (dec->gpu.va + dec->gpu.region.size - 1) >> 40) {
         return -EOVERFLOW;
     }
-    begin_batch(&job->parse);
-    begin_batch(&job->reconstruct);
-    begin_batch(&job->present);
+    int rc = begin_batch(dec, dec->channel, MSPDEC_PARSED, &job->parse);
+    if (!rc) {
+        rc = begin_batch(dec, dec->reconstruct, MSPDEC_RECONSTRUCTED, &job->reconstruct);
+    }
+    if (!rc) {
+        rc = begin_batch(dec, dec->present, MSPDEC_PRESENTED, &job->present);
+    }
+    if (rc) {
+        return rc;
+    }
     setup_parse(dec, config, &job->parse);
     setup_reconstruct(dec, config, &job->reconstruct);
     setup_present(dec, bindings, config, &job->present);

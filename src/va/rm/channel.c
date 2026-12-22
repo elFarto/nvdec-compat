@@ -137,7 +137,8 @@ int channel_encode_semaphore(nv_channel *ch,
                       DRF_DEF(C06F, _SEMAPHORED, _RELEASE_SIZE, _4BYTE) |
                       DRF_DEF(C06F, _SEMAPHORED, _RELEASE_WFI, _DIS);
         } else {
-            control = DRF_DEF(C06F, _SEMAPHORED, _OPERATION, _ACQUIRE);
+            control = DRF_DEF(C06F, _SEMAPHORED, _OPERATION, _ACQUIRE) |
+                      DRF_DEF(C06F, _SEMAPHORED, _ACQUIRE_SWITCH, _ENABLED);
         }
         const uint32_t data[] = {
             (uint32_t)(address >> 32), (uint32_t)address, value, control,
@@ -146,9 +147,12 @@ int channel_encode_semaphore(nv_channel *ch,
                                     data, 4);
     }
     case NV_SEM_METHOD_CA6F: {
+        /* CA6F shares this field layout with C56F; its stripped header omits
+         * ACQUIRE_SWITCH_TSG. Enable it for acquires as vendor submissions do. */
         uint32_t execute = op == NV_SEM_RELEASE ?
             DRF_DEF(CA6F, _SEM_EXECUTE, _OPERATION, _RELEASE) :
-            DRF_DEF(CA6F, _SEM_EXECUTE, _OPERATION, _ACQUIRE);
+            DRF_DEF(CA6F, _SEM_EXECUTE, _OPERATION, _ACQUIRE) |
+            DRF_DEF(C56F, _SEM_EXECUTE, _ACQUIRE_SWITCH_TSG, _EN);
         const uint32_t data[] = {
             (uint32_t)address, (uint32_t)(address >> 32), value, 0, execute,
         };
@@ -204,6 +208,9 @@ static int alloc_fifo_object(nv_channel *ch, uint32_t engine_type,
         return -EINVAL;
     }
     NvHandle error = dev->error->dma.handle;
+    /* NVOS04_FLAGS_CHANNEL_PBDMA_ACQUIRE_TIMEOUT: fail a blocked host
+     * semaphore acquire after about 2 s and trigger a robust-channel error. */
+    const uint32_t flags = 1u << 27;
     /* Legacy ABI uses hObjectBuffer for the shared VA space handle. */
     NvHandle buffer = dev->va_space->object.handle;
     if (dev->driver.major < 610) {
@@ -212,6 +219,7 @@ static int alloc_fifo_object(nv_channel *ch, uint32_t engine_type,
             .hObjectBuffer = buffer,
             .gpFifoOffset = ch->ring_va,
             .gpFifoEntries = ch->ring_entries,
+            .flags = flags,
             .hUserdMemory = { userd },
             .engineType = engine_type,
         };
@@ -222,6 +230,7 @@ static int alloc_fifo_object(nv_channel *ch, uint32_t engine_type,
         .hObjectBuffer = buffer,
         .gpFifoOffset = ch->ring_va,
         .gpFifoEntries = ch->ring_entries,
+        .flags = flags,
         .hUserdMemory = { userd },
         .engineType = engine_type,
     };
@@ -669,9 +678,6 @@ int channel_stop(nv_channel *ch, bool immediate)
 {
     if (!ch) {
         return -EINVAL;
-    }
-    if (!ch->ops || !ch->ops->supports_stop) {
-        return -ENOTSUP;
     }
     NVA06F_CTRL_STOP_CHANNEL_PARAMS params = {
         .bImmediate = immediate ? NV_TRUE : NV_FALSE,
