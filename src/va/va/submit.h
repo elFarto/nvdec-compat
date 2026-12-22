@@ -3,6 +3,6 @@
 
 #include "context.h"
 
-VAStatus nv_va_submit_picture(nv_va_context *ctx, const nv_picture *pic);
+VAStatus nv_va_submit_picture(nv_va_context* ctx, const nv_picture* pic);
 
 #endif

@@ -4,8 +4,8 @@
 #include "video/decoder.h"
 
 typedef struct vc1_workspace {
-    uint32_t scratch_bytes, history_units;
-    uint64_t coloc_offset, bytes;
+   uint32_t scratch_bytes, history_units;
+   uint64_t coloc_offset, bytes;
 } vc1_workspace;
 
 vc1_workspace vc1_nvdec_workspace(uint32_t width_mb, uint32_t height_mb);

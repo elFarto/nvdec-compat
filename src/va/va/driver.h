@@ -9,36 +9,35 @@
 
 #include "config.h"
 #include "gpu_select.h"
+#include "pool.h"
 #include "rm/decode_caps.h"
 #include "rm/device.h"
-#include "pool.h"
 #include "surface.h"
 
 struct nv_quarantine_node;
 
 typedef struct nv_driver {
-    int drm_fd;
-    uint32_t decode_minor_number;
-    nv_presentation_policy presentation;
-    const char *gpu_source;
+   int drm_fd;
+   uint32_t decode_minor_number;
+   nv_presentation_policy presentation;
+   const char* gpu_source;
 
-    rm_device *rm;
-    nv_va_profiles profiles;
-    nv_va_pool configs, contexts, buffers;
-    nv_va_surface_pool surfaces;
-    struct nv_quarantine_node *quarantine; /* released after RM teardown */
-    pthread_mutex_t export_lock;
-    int export_drm_fd;
-    uint32_t next_id; /* monotonically increasing, 0xffffffff reserved */
-    pthread_mutex_t lock;
+   rm_device* rm;
+   nv_va_profiles profiles;
+   nv_va_pool configs, contexts, buffers;
+   nv_va_surface_pool surfaces;
+   struct nv_quarantine_node* quarantine; /* released after RM teardown */
+   pthread_mutex_t export_lock;
+   int export_drm_fd;
+   uint32_t next_id; /* monotonically increasing, 0xffffffff reserved */
+   pthread_mutex_t lock;
 } nv_driver;
 
-int nv_driver_open(VADriverContextP ctx, nv_driver **out);
-int nv_driver_export_drm_fd(nv_driver *drv);
-void nv_driver_close(nv_driver *drv);
-void nv_va_init_vtable(VADriverContextP ctx, nv_driver *drv);
+int nv_driver_open(VADriverContextP ctx, nv_driver** out);
+int nv_driver_export_drm_fd(nv_driver* drv);
+void nv_driver_close(nv_driver* drv);
+void nv_va_init_vtable(VADriverContextP ctx, nv_driver* drv);
 
-__attribute__((visibility("default")))
-VAStatus __vaDriverInit_1_0(VADriverContextP ctx);
+__attribute__((visibility("default"))) VAStatus __vaDriverInit_1_0(VADriverContextP ctx);
 
 #endif

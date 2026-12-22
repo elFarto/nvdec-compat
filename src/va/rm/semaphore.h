@@ -6,19 +6,14 @@
 typedef struct rm_device rm_device;
 typedef struct rm_semaphore rm_semaphore;
 
-int rm_semaphore_create(rm_semaphore **out, rm_device *dev,
-                        uint32_t slots);
-void rm_semaphore_destroy(rm_semaphore *semaphore);
-int rm_semaphore_ref(rm_semaphore *semaphore);
-void rm_semaphore_unref(rm_semaphore *semaphore);
+int rm_semaphore_create(rm_semaphore** out, rm_device* dev, uint32_t slots);
+void rm_semaphore_destroy(rm_semaphore* semaphore);
+int rm_semaphore_ref(rm_semaphore* semaphore);
+void rm_semaphore_unref(rm_semaphore* semaphore);
 
-int rm_semaphore_read(const rm_semaphore *semaphore, uint32_t slot,
-                      uint32_t *value);
-int rm_semaphore_write(rm_semaphore *semaphore, uint32_t slot,
-                       uint32_t value);
-int rm_semaphore_wait(rm_semaphore *semaphore, uint32_t slot,
-                      uint32_t value, uint32_t timeout_ms);
-int rm_semaphore_address(const rm_semaphore *semaphore, uint32_t slot,
-                         uint64_t *address);
+int rm_semaphore_read(const rm_semaphore* semaphore, uint32_t slot, uint32_t* value);
+int rm_semaphore_write(rm_semaphore* semaphore, uint32_t slot, uint32_t value);
+int rm_semaphore_wait(rm_semaphore* semaphore, uint32_t slot, uint32_t value, uint32_t timeout_ms);
+int rm_semaphore_address(const rm_semaphore* semaphore, uint32_t slot, uint64_t* address);
 
 #endif

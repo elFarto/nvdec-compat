@@ -8,10 +8,10 @@
 #include "transport.h"
 
 enum {
-    PUSHBUFFER_VIRTUAL_BYTES = 0x1500,
-    PUSHBUFFER_VIRTUAL_ALIGNMENT = 0x2000,
-    KEPLER_DECODER_WATCHDOG = 0x13ffffff,
-    KEPLER_RECONSTRUCTION_WATCHDOG = 0x0effffff,
+   PUSHBUFFER_VIRTUAL_BYTES = 0x1500,
+   PUSHBUFFER_VIRTUAL_ALIGNMENT = 0x2000,
+   KEPLER_DECODER_WATCHDOG = 0x13ffffff,
+   KEPLER_RECONSTRUCTION_WATCHDOG = 0x0effffff,
 };
 
 static const rm_channel_ops kepler = {
@@ -50,37 +50,34 @@ static const rm_channel_ops blackwell = {
     .host_semaphore = NV_SEM_METHOD_CA6F,
 };
 
-const rm_channel_ops *rm_channel_ops_select(enum rm_profile_kind kind)
-{
-    switch (kind) {
-    case RM_PROFILE_KEPLER:
-        return &kepler;
-    case RM_PROFILE_PASCAL:
-        return &pascal;
-    case RM_PROFILE_AMPERE:
-        return &ampere;
-    case RM_PROFILE_BLACKWELL:
-        return &blackwell;
-    default:
-        return NULL;
-    }
+const rm_channel_ops* rm_channel_ops_select(enum rm_profile_kind kind) {
+   switch (kind) {
+      case RM_PROFILE_KEPLER:
+         return &kepler;
+      case RM_PROFILE_PASCAL:
+         return &pascal;
+      case RM_PROFILE_AMPERE:
+         return &ampere;
+      case RM_PROFILE_BLACKWELL:
+         return &blackwell;
+      default:
+         return NULL;
+   }
 }
 
-int rm_backend_select(uint32_t branch, const rm_profile *profile,
-                      rm_backend *out)
-{
-    if (!profile || !out) {
-        return -EINVAL;
-    }
-    const rm_abi_ops *abi = rm_abi_select(branch);
-    if (!abi) {
-        return -ENOTSUP;
-    }
-    const rm_channel_ops *channel = rm_channel_ops_select(profile->kind);
-    if (!channel) {
-        return -ENOTSUP;
-    }
-    out->abi = abi;
-    out->channel = channel;
-    return 0;
+int rm_backend_select(uint32_t branch, const rm_profile* profile, rm_backend* out) {
+   if (!profile || !out) {
+      return -EINVAL;
+   }
+   const rm_abi_ops* abi = rm_abi_select(branch);
+   if (!abi) {
+      return -ENOTSUP;
+   }
+   const rm_channel_ops* channel = rm_channel_ops_select(profile->kind);
+   if (!channel) {
+      return -ENOTSUP;
+   }
+   out->abi = abi;
+   out->channel = channel;
+   return 0;
 }

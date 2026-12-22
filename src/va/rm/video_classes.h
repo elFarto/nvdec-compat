@@ -19,9 +19,9 @@
 #include <class/cld2b0.h>
 
 enum {
-    GK104_MSVLD = 0x95b1,
-    GK104_MSPDEC = 0x95b2,
-    GF100_MSPPP = 0x90b3,
+   GK104_MSVLD = 0x95b1,
+   GK104_MSPDEC = 0x95b2,
+   GF100_MSPPP = 0x90b3,
 };
 
 #endif

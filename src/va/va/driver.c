@@ -13,232 +13,201 @@
 #include "drm/device.h"
 #include "log.h"
 
-static const char *profile_name(enum rm_profile_kind kind)
-{
-    switch (kind) {
-    case RM_PROFILE_KEPLER:
-        return "kepler";
-    case RM_PROFILE_PASCAL:
-        return "pascal";
-    case RM_PROFILE_AMPERE:
-        return "ampere";
-    case RM_PROFILE_HOPPER:
-        return "hopper";
-    case RM_PROFILE_BLACKWELL:
-        return "blackwell";
-    case RM_PROFILE_NONE:
-    default:
-        return "none";
-    }
+static const char* profile_name(enum rm_profile_kind kind) {
+   switch (kind) {
+      case RM_PROFILE_KEPLER:
+         return "kepler";
+      case RM_PROFILE_PASCAL:
+         return "pascal";
+      case RM_PROFILE_AMPERE:
+         return "ampere";
+      case RM_PROFILE_HOPPER:
+         return "hopper";
+      case RM_PROFILE_BLACKWELL:
+         return "blackwell";
+      case RM_PROFILE_NONE:
+      default:
+         return "none";
+   }
 }
 
-static void log_gpu_selection_error(int rc, const char *nvd_gpu,
-                                    const nv_drm_device_info *drm_info)
-{
-    if (nvd_gpu) {
-        switch (rc) {
-        case -EINVAL:
+static void log_gpu_selection_error(int rc, const char* nvd_gpu, const nv_drm_device_info* drm_info) {
+   if (nvd_gpu) {
+      switch (rc) {
+         case -EINVAL:
             NV_LOG(NV_LOG_ERROR, "invalid NVD_GPU value '%s'", nvd_gpu);
             break;
-        case -ERANGE:
-            NV_LOG(NV_LOG_ERROR, "NVD_GPU value '%s' is out of range",
-                   nvd_gpu);
+         case -ERANGE:
+            NV_LOG(NV_LOG_ERROR, "NVD_GPU value '%s' is out of range", nvd_gpu);
             break;
-        case -ENOENT:
-            NV_LOG(NV_LOG_ERROR, "NVD_GPU value '%s' matched no NVIDIA card",
-                   nvd_gpu);
+         case -ENOENT:
+            NV_LOG(NV_LOG_ERROR, "NVD_GPU value '%s' matched no NVIDIA card", nvd_gpu);
             break;
-        default:
+         default:
             NV_LOG(NV_LOG_ERROR, "failed to select GPU: %s", strerror(-rc));
             break;
-        }
-        return;
-    }
-    if (rc == -ENOENT && drm_info) {
-        NV_LOG(NV_LOG_ERROR, "DRM gpu_id 0x%x not found in card inventory",
-               drm_info->gpu_id);
-    } else if (rc == -ENODEV) {
-        NV_LOG(NV_LOG_ERROR, "no NVIDIA decode GPU available");
-    } else {
-        NV_LOG(NV_LOG_ERROR, "failed to select NVIDIA GPU: %s", strerror(-rc));
-    }
+      }
+      return;
+   }
+   if (rc == -ENOENT && drm_info) {
+      NV_LOG(NV_LOG_ERROR, "DRM gpu_id 0x%x not found in card inventory", drm_info->gpu_id);
+   } else if (rc == -ENODEV) {
+      NV_LOG(NV_LOG_ERROR, "no NVIDIA decode GPU available");
+   } else {
+      NV_LOG(NV_LOG_ERROR, "failed to select NVIDIA GPU: %s", strerror(-rc));
+   }
 }
 
-int nv_driver_open(VADriverContextP ctx, nv_driver **out)
-{
-    if (!ctx || !out) {
-        return -EINVAL;
-    }
-    *out = NULL;
-    nv_log_init();
+int nv_driver_open(VADriverContextP ctx, nv_driver** out) {
+   if (!ctx || !out) {
+      return -EINVAL;
+   }
+   *out = NULL;
 
-    if (!ctx->drm_state) {
-        NV_LOG(NV_LOG_ERROR, "no DRM state; a DRM fd is required");
-        return -ENODEV;
-    }
-    struct drm_state *drm = ctx->drm_state;
-    if (drm->fd < 0) {
-        NV_LOG(NV_LOG_ERROR, "invalid DRM fd %d", drm->fd);
-        return -EBADF;
-    }
+   if (!ctx->drm_state) {
+      NV_LOG(NV_LOG_ERROR, "no DRM state; a DRM fd is required");
+      return -ENODEV;
+   }
+   struct drm_state* drm = ctx->drm_state;
+   if (drm->fd < 0) {
+      NV_LOG(NV_LOG_ERROR, "invalid DRM fd %d", drm->fd);
+      return -EBADF;
+   }
 
-    char drm_driver[64] = {0};
-    int rc = nv_drm_driver_name(drm->fd, drm_driver, sizeof drm_driver);
-    bool nvidia_fd = false;
-    if (rc) {
-        NV_LOG(NV_LOG_WARN, "failed to query DRM driver for fd %d: %s",
-               drm->fd, strerror(-rc));
-    } else {
-        NV_LOG(NV_LOG_DEBUG, "DRM fd %d: driver %s", drm->fd, drm_driver);
-        nvidia_fd = strcmp(drm_driver, "nvidia-drm") == 0;
-    }
+   char drm_driver[64] = {0};
+   int rc = nv_drm_driver_name(drm->fd, drm_driver, sizeof drm_driver);
+   bool nvidia_fd = false;
+   if (rc) {
+      NV_LOG(NV_LOG_WARN, "failed to query DRM driver for fd %d: %s", drm->fd, strerror(-rc));
+   } else {
+      NV_LOG(NV_LOG_DEBUG, "DRM fd %d: driver %s", drm->fd, drm_driver);
+      nvidia_fd = strcmp(drm_driver, "nvidia-drm") == 0;
+   }
 
-    rm_inventory inventory = {0};
-    rc = rm_query_cards(&inventory);
-    if (rc) {
-        NV_LOG(NV_LOG_ERROR, "failed to enumerate NVIDIA cards: %s",
-               rm_error_string(rc));
-        return rc;
-    }
-    NV_LOG(NV_LOG_INFO, "NVIDIA driver %s, %zu card(s)",
-           inventory.driver.string, inventory.count);
+   rm_inventory inventory = {0};
+   rc = rm_query_cards(&inventory);
+   if (rc) {
+      NV_LOG(NV_LOG_ERROR, "failed to enumerate NVIDIA cards: %s", rm_error_string(rc));
+      return rc;
+   }
+   NV_LOG(NV_LOG_INFO, "NVIDIA driver %s, %zu card(s)", inventory.driver.string, inventory.count);
 
-    nv_drm_device_info info = {0};
-    if (nvidia_fd) {
-        rc = nv_drm_device_info_query(drm->fd, inventory.driver.major,
-                                      inventory.driver.minor, &info);
-        if (rc) {
-            NV_LOG(NV_LOG_ERROR, "failed to query NVIDIA DRM device: %s",
-                   strerror(-rc));
-            return rc;
-        }
-        NV_LOG(NV_LOG_DEBUG,
-               "DRM fd %d: gpu_id 0x%x, card %u, page kind %u/%u, sector %u",
-               drm->fd, info.gpu_id, info.primary_index,
-               info.generic_page_kind, info.page_kind_generation,
-               info.sector_layout);
-    }
+   nv_drm_device_info info = {0};
+   if (nvidia_fd) {
+      rc = nv_drm_device_info_query(drm->fd, inventory.driver.major, inventory.driver.minor, &info);
+      if (rc) {
+         NV_LOG(NV_LOG_ERROR, "failed to query NVIDIA DRM device: %s", strerror(-rc));
+         return rc;
+      }
+      NV_LOG(NV_LOG_DEBUG, "DRM fd %d: gpu_id 0x%x, card %u, page kind %u/%u, sector %u", drm->fd, info.gpu_id, info.primary_index, info.generic_page_kind,
+             info.page_kind_generation, info.sector_layout);
+   }
 
-    const char *nvd_gpu = getenv("NVD_GPU");
-    nv_gpu_selection selection = {0};
-    rc = nv_gpu_select(&inventory, nvidia_fd ? &info : NULL, nvd_gpu,
-                       &selection);
-    if (rc) {
-        log_gpu_selection_error(rc, nvd_gpu, nvidia_fd ? &info : NULL);
-        return rc;
-    }
-    NV_LOG(NV_LOG_INFO,
-           "selected decode gpu_id 0x%x (minor %u) via %s; presentation %s",
-           selection.card->gpu_id, selection.card->minor_number,
-           selection.source, nv_presentation_mode_name(selection.presentation));
+   const char* nvd_gpu = getenv("NVD_GPU");
+   nv_gpu_selection selection = {0};
+   rc = nv_gpu_select(&inventory, nvidia_fd ? &info : NULL, nvd_gpu, &selection);
+   if (rc) {
+      log_gpu_selection_error(rc, nvd_gpu, nvidia_fd ? &info : NULL);
+      return rc;
+   }
+   NV_LOG(NV_LOG_INFO, "selected decode gpu_id 0x%x (minor %u) via %s; presentation %s", selection.card->gpu_id, selection.card->minor_number, selection.source,
+          nv_presentation_mode_name(selection.presentation));
 
-    rm_device *rm = NULL;
-    rc = rm_open(&rm, &inventory, selection.card);
-    if (rc) {
-        NV_LOG(NV_LOG_ERROR, "failed to open gpu_id 0x%x: %s",
-               selection.card->gpu_id, rm_error_string(rc));
-        return rc;
-    }
+   rm_device* rm = NULL;
+   rc = rm_open(&rm, &inventory, selection.card);
+   if (rc) {
+      NV_LOG(NV_LOG_ERROR, "failed to open gpu_id 0x%x: %s", selection.card->gpu_id, rm_error_string(rc));
+      return rc;
+   }
 
-    nv_decode_caps decode_caps = {0};
-    rc = rm_decode_caps_query(rm, &decode_caps);
-    if (rc) {
-        NV_LOG(NV_LOG_ERROR, "no decode capabilities for PureVideo version %u: %s",
-               rm->profile.video_version, rm_error_string(rc));
-        rm_close(rm);
-        return rc;
-    }
+   nv_decode_caps decode_caps = {0};
+   rc = rm_decode_caps_query(rm, &decode_caps);
+   if (rc) {
+      NV_LOG(NV_LOG_ERROR, "no decode capabilities for PureVideo version %u: %s", rm->profile.video_version, rm_error_string(rc));
+      rm_close(rm);
+      return rc;
+   }
 
-    nv_va_profiles profiles = {0};
-    rc = nv_va_profiles_resolve(&profiles, &rm->profile, &decode_caps,
-                                 selection.presentation != NV_PRESENTATION_SAME_GPU);
-    if (rc) {
-        NV_LOG(NV_LOG_ERROR, "failed to resolve VA profiles: %s",
-               rm_error_string(rc));
-        rm_close(rm);
-        return rc;
-    }
+   nv_va_profiles profiles = {0};
+   rc = nv_va_profiles_resolve(&profiles, &rm->profile, &decode_caps, selection.presentation != NV_PRESENTATION_SAME_GPU);
+   if (rc) {
+      NV_LOG(NV_LOG_ERROR, "failed to resolve VA profiles: %s", rm_error_string(rc));
+      rm_close(rm);
+      return rc;
+   }
 
-    nv_driver *drv = calloc(1, sizeof *drv);
-    if (!drv) {
-        rm_close(rm);
-        return -ENOMEM;
-    }
-    drv->drm_fd = drm->fd;
-    const char *split = getenv("NVD_SPLIT_PLANES");
-    nv_presentation_init(&drv->presentation, rm, selection.presentation,
-                         nvidia_fd ? &info : NULL, split && !strcmp(split, "1"));
-    if (drv->presentation.split_planes) {
-        NV_LOG(NV_LOG_INFO, "using separate DMA-BUF objects for tiled NV12 planes");
-    }
-    drv->decode_minor_number = selection.card->minor_number;
-    drv->gpu_source = selection.source;
-    drv->rm = rm;
-    drv->profiles = profiles;
-    drv->export_drm_fd = -1;
-    pthread_mutex_init(&drv->lock, NULL);
-    pthread_mutex_init(&drv->export_lock, NULL);
-    rc = nv_va_surface_pool_init(&drv->surfaces);
-    if (rc) {
-        NV_LOG(NV_LOG_ERROR, "failed to initialise surface pool: %s",
-               strerror(-rc));
-        pthread_mutex_destroy(&drv->export_lock);
-        pthread_mutex_destroy(&drv->lock);
-        rm_close(rm);
-        free(drv);
-        return rc;
-    }
+   nv_driver* drv = calloc(1, sizeof *drv);
+   if (!drv) {
+      rm_close(rm);
+      return -ENOMEM;
+   }
+   drv->drm_fd = drm->fd;
+   const char* split = getenv("NVD_SPLIT_PLANES");
+   nv_presentation_init(&drv->presentation, rm, selection.presentation, nvidia_fd ? &info : NULL, split && !strcmp(split, "1"));
+   if (drv->presentation.split_planes) {
+      NV_LOG(NV_LOG_INFO, "using separate DMA-BUF objects for tiled NV12 planes");
+   }
+   drv->decode_minor_number = selection.card->minor_number;
+   drv->gpu_source = selection.source;
+   drv->rm = rm;
+   drv->profiles = profiles;
+   drv->export_drm_fd = -1;
+   pthread_mutex_init(&drv->lock, NULL);
+   pthread_mutex_init(&drv->export_lock, NULL);
+   rc = nv_va_surface_pool_init(&drv->surfaces);
+   if (rc) {
+      NV_LOG(NV_LOG_ERROR, "failed to initialise surface pool: %s", strerror(-rc));
+      pthread_mutex_destroy(&drv->export_lock);
+      pthread_mutex_destroy(&drv->lock);
+      rm_close(rm);
+      free(drv);
+      return rc;
+   }
 
-    NV_LOG(NV_LOG_INFO,
-           "opened gpu_id 0x%x: profile %s, decoder 0x%x, VP%u, driver %u; "
-           "presentation %s",
-           selection.card->gpu_id, profile_name(rm->profile.kind),
-           rm->profile.decoder, decode_caps.version, rm->driver.major,
-           nv_presentation_mode_name(selection.presentation));
-    NV_LOG(NV_LOG_DEBUG, "resolved %u VA profile(s)", profiles.count);
-    *out = drv;
-    return 0;
+   NV_LOG(NV_LOG_INFO,
+          "opened gpu_id 0x%x: profile %s, decoder 0x%x, VP%u, driver %u; "
+          "presentation %s",
+          selection.card->gpu_id, profile_name(rm->profile.kind), rm->profile.decoder, decode_caps.version, rm->driver.major,
+          nv_presentation_mode_name(selection.presentation));
+   NV_LOG(NV_LOG_DEBUG, "resolved %u VA profile(s)", profiles.count);
+   *out = drv;
+   return 0;
 }
 
-int nv_driver_export_drm_fd(nv_driver *drv)
-{
-    pthread_mutex_lock(&drv->export_lock);
-    int fd = drv->export_drm_fd;
-    if (fd < 0) {
-        int rc = nv_drm_open_render_node(&drv->rm->card.pci,
-                                         drv->rm->card.gpu_id,
-                                         drv->rm->driver.major,
-                                         drv->rm->driver.minor, &fd);
-        if (rc) {
-            fd = rc;
-        } else {
-            drv->export_drm_fd = fd;
-        }
-    }
-    pthread_mutex_unlock(&drv->export_lock);
-    return fd;
+int nv_driver_export_drm_fd(nv_driver* drv) {
+   pthread_mutex_lock(&drv->export_lock);
+   int fd = drv->export_drm_fd;
+   if (fd < 0) {
+      int rc = nv_drm_open_render_node(&drv->rm->card.pci, drv->rm->card.gpu_id, drv->rm->driver.major, drv->rm->driver.minor, &fd);
+      if (rc) {
+         fd = rc;
+      } else {
+         drv->export_drm_fd = fd;
+      }
+   }
+   pthread_mutex_unlock(&drv->export_lock);
+   return fd;
 }
 
-void nv_driver_close(nv_driver *drv)
-{
-    if (!drv) {
-        return;
-    }
-    if (drv->export_drm_fd >= 0) {
-        close(drv->export_drm_fd);
-    }
-    nv_va_pool_fini(&drv->contexts, nv_va_context_free);
-    nv_va_pool_fini(&drv->buffers, nv_va_buffer_free);
-    nv_va_pool_fini(&drv->configs, free);
-    nv_va_surface_pool_fini(&drv->surfaces);
-    if (drv->rm) {
-        rm_disconnect(drv->rm);
-        nv_quarantine_release_all(drv);
-        rm_device_free(drv->rm);
-    } else {
-        nv_quarantine_release_all(drv);
-    }
-    pthread_mutex_destroy(&drv->export_lock);
-    pthread_mutex_destroy(&drv->lock);
-    free(drv);
+void nv_driver_close(nv_driver* drv) {
+   if (!drv) {
+      return;
+   }
+   if (drv->export_drm_fd >= 0) {
+      close(drv->export_drm_fd);
+   }
+   nv_va_pool_fini(&drv->contexts, nv_va_context_free);
+   nv_va_pool_fini(&drv->buffers, nv_va_buffer_free);
+   nv_va_pool_fini(&drv->configs, free);
+   nv_va_surface_pool_fini(&drv->surfaces);
+   if (drv->rm) {
+      rm_disconnect(drv->rm);
+      nv_quarantine_release_all(drv);
+      rm_device_free(drv->rm);
+   } else {
+      nv_quarantine_release_all(drv);
+   }
+   pthread_mutex_destroy(&drv->export_lock);
+   pthread_mutex_destroy(&drv->lock);
+   free(drv);
 }

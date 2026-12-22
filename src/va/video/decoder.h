@@ -2,108 +2,103 @@
 #define NV_DECODER_H
 
 #include "rm/channel.h"
-#include "rm/memory.h"
 #include "rm/decode_caps.h"
+#include "rm/memory.h"
 #include "video/picture.h"
 
 typedef struct nv_decoder nv_decoder;
 
 enum nv_output_op {
-    NV_OUTPUT_DIRECT,
-    NV_OUTPUT_MSPPP,
-    NV_OUTPUT_COPY,
+   NV_OUTPUT_DIRECT,
+   NV_OUTPUT_MSPPP,
+   NV_OUTPUT_COPY,
 };
 
 typedef struct nv_decode_plan {
-    nv_surface_alloc reconstruction;
-    nv_surface_alloc display; /* zero fourcc when reconstruction is the only output */
-    enum nv_output_op output; /* display (or reconstruction) to presentation */
-    enum nv_output_op clean_output; /* reconstruction to its own client target */
+   nv_surface_alloc reconstruction;
+   nv_surface_alloc display;       /* zero fourcc when reconstruction is the only output */
+   enum nv_output_op output;       /* display (or reconstruction) to presentation */
+   enum nv_output_op clean_output; /* reconstruction to its own client target */
 } nv_decode_plan;
 
 /* Layout is borrowed while the picture is locked. A zero size denotes an unbound slot. */
 typedef struct nv_image_view {
-    uint64_t va;
-    uint64_t size;
-    const nv_layout *layout;
+   uint64_t va;
+   uint64_t size;
+   const nv_layout* layout;
 } nv_image_view;
 
 typedef struct nv_bindings {
-    enum nv_output_op output; /* display (or reconstruction) to presentation */
-    enum nv_output_op clean_output; /* reconstruction to its own client target */
-    nv_image_view target;
-    nv_image_view refs[NV_MAX_REFERENCES];
-    nv_image_view display;
-    nv_image_view presentation; /* final output, possibly aliased */
-    nv_image_view clean_presentation; /* only for two client targets */
+   enum nv_output_op output;       /* display (or reconstruction) to presentation */
+   enum nv_output_op clean_output; /* reconstruction to its own client target */
+   nv_image_view target;
+   nv_image_view refs[NV_MAX_REFERENCES];
+   nv_image_view display;
+   nv_image_view presentation;       /* final output, possibly aliased */
+   nv_image_view clean_presentation; /* only for two client targets */
 } nv_bindings;
 
 typedef struct nv_decoder_ops {
-    const char *name;
-    enum nv_decode_codec codec;
-    bool (*probe)(const rm_profile *profile, bool cross_gpu);
-    int (*open)(nv_decoder *dec);
-    /* Pure checks on the proposed or already published destination. */
-    int (*plan)(const nv_decoder *dec, const nv_picture *pic,
-                const nv_surface_alloc *presentation,
-                const nv_surface_alloc *display_presentation, nv_decode_plan *out);
-    bool (*reference_compatible)(const nv_surface_alloc *target, const nv_surface_alloc *ref);
-    int (*decode)(nv_decoder *dec, const nv_picture *pic,
-                  const nv_bindings *bindings);
-    void (*close)(nv_decoder *dec);
+   const char* name;
+   enum nv_decode_codec codec;
+   bool (*probe)(const rm_profile* profile, bool cross_gpu);
+   int (*open)(nv_decoder* dec);
+   /* Pure checks on the proposed or already published destination. */
+   int (*plan)(const nv_decoder* dec, const nv_picture* pic, const nv_surface_alloc* presentation, const nv_surface_alloc* display_presentation,
+               nv_decode_plan* out);
+   bool (*reference_compatible)(const nv_surface_alloc* target, const nv_surface_alloc* ref);
+   int (*decode)(nv_decoder* dec, const nv_picture* pic, const nv_bindings* bindings);
+   void (*close)(nv_decoder* dec);
 } nv_decoder_ops;
 
 /* Detached GPU-visible decoder allocations retained when RM could not prove
  * that a channel stopped. Released only after channel shutdown or device
  * teardown. */
 typedef struct nv_decoder_guard {
-    rm_device *dev;
-    nv_channel *present, *reconstruct, *channel;
-    rm_semaphore *done;
-    rm_gpu_mapping aux, gpu;
-    rm_memory *memory;
-    rm_cpu_mapping cpu;
+   rm_device* dev;
+   nv_channel *present, *reconstruct, *channel;
+   rm_semaphore* done;
+   rm_gpu_mapping aux, gpu;
+   rm_memory* memory;
+   rm_cpu_mapping cpu;
 } nv_decoder_guard;
 
 struct nv_decoder {
-    const nv_decoder_ops *ops;
-    bool opened;
-    void *private_data; /* backend state, owned between open and close */
-    rm_device *dev;
-    nv_dimensions coded;  /* last successful picture */
-    nv_channel *channel;
-    nv_channel *reconstruct; /* MSPDEC */
-    nv_channel *present;     /* MSPPP or copy engine */
-    rm_semaphore *done;
-    uint32_t sequence;
-    rm_gpu_mapping aux; /* decoder-owned VRAM, survives input growth */
-    rm_memory *memory;
-    rm_cpu_mapping cpu;
-    rm_gpu_mapping gpu;
-    bool failed;      /* no further submissions until the context is recreated */
-    bool quarantined; /* guard holds resources for the driver to retain */
-    nv_decoder_guard guard;
+   const nv_decoder_ops* ops;
+   bool opened;
+   void* private_data; /* backend state, owned between open and close */
+   rm_device* dev;
+   nv_dimensions coded; /* last successful picture */
+   nv_channel* channel;
+   nv_channel* reconstruct; /* MSPDEC */
+   nv_channel* present;     /* MSPPP or copy engine */
+   rm_semaphore* done;
+   uint32_t sequence;
+   rm_gpu_mapping aux; /* decoder-owned VRAM, survives input growth */
+   rm_memory* memory;
+   rm_cpu_mapping cpu;
+   rm_gpu_mapping gpu;
+   bool failed;      /* no further submissions until the context is recreated */
+   bool quarantined; /* guard holds resources for the driver to retain */
+   nv_decoder_guard guard;
 };
 
-const nv_decoder_ops *nv_decoder_select(enum nv_decode_codec codec,
-                                        const rm_profile *profile, bool cross_gpu);
-int nv_decoder_start(nv_decoder *dec);
-void nv_decoder_close(nv_decoder *dec);
+const nv_decoder_ops* nv_decoder_select(enum nv_decode_codec codec, const rm_profile* profile, bool cross_gpu);
+int nv_decoder_start(nv_decoder* dec);
+void nv_decoder_close(nv_decoder* dec);
 
-void nv_decoder_detach(nv_decoder *dec, nv_decoder_guard *guard);
-void nv_decoder_guard_release(nv_decoder_guard *guard);
-void nv_decoder_release(nv_decoder *dec);
+void nv_decoder_detach(nv_decoder* dec, nv_decoder_guard* guard);
+void nv_decoder_guard_release(nv_decoder_guard* guard);
+void nv_decoder_release(nv_decoder* dec);
 /* Cancel queued work after a wait timeout or partial submission failure.
  * Stops only channels that may have queued commands. Returns true when every
  * channel stopped cleanly and was destroyed; returns false when resources
  * were detached into dec->guard for quarantine. Marks dec failed either way. */
-bool nv_decoder_cancel(nv_decoder *dec, nv_channel *const *queued,
-                       unsigned count);
+bool nv_decoder_cancel(nv_decoder* dec, nv_channel* const* queued, unsigned count);
 /* Growing aux would discard decoder history still needed by a reference or
  * the pending second field. */
-bool nv_decoder_aux_growth_blocked(const nv_decoder *dec,
-                                   const nv_picture *pic, uint64_t bytes);
-int nv_decoder_reserve_aux(nv_decoder *dec, uint64_t bytes);
-int nv_decoder_reserve(nv_decoder *dec, uint64_t bytes);
+bool nv_decoder_aux_growth_blocked(const nv_decoder* dec, const nv_picture* pic, uint64_t bytes);
+int nv_decoder_reserve_aux(nv_decoder* dec, uint64_t bytes);
+int nv_decoder_reserve(nv_decoder* dec, uint64_t bytes);
 
 #endif

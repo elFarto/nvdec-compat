@@ -6,10 +6,10 @@
 #include "picture.h"
 
 typedef struct nv_picture_h264 {
-    nv_picture base;
-    nvdec_h264_pic_s setup;
-    unsigned max_refs;
-    nvdec_dpb_entry_s first_field; /* reference on the current target, if present */
+   nv_picture base;
+   nvdec_h264_pic_s setup;
+   unsigned max_refs;
+   nvdec_dpb_entry_s first_field; /* reference on the current target, if present */
 } nv_picture_h264;
 
 #endif

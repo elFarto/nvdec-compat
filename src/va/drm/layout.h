@@ -6,69 +6,66 @@
 #include <stdint.h>
 
 enum nv_surface_usage {
-    NV_SURFACE_USAGE_DECODE = 1u << 0,
-    NV_SURFACE_USAGE_REFERENCE = 1u << 1,
-    NV_SURFACE_USAGE_EXPORT = 1u << 2,
+   NV_SURFACE_USAGE_DECODE = 1u << 0,
+   NV_SURFACE_USAGE_REFERENCE = 1u << 1,
+   NV_SURFACE_USAGE_EXPORT = 1u << 2,
 };
 
 typedef struct nv_plane_format {
-    uint8_t channels;
-    uint8_t bytes_per_channel;
-    uint8_t x_divisor;
-    uint8_t y_divisor;
+   uint8_t channels;
+   uint8_t bytes_per_channel;
+   uint8_t x_divisor;
+   uint8_t y_divisor;
 } nv_plane_format;
 
 typedef struct nv_format {
-    uint32_t fourcc;
-    uint8_t bit_depth;
-    uint8_t container_bits;
-    uint8_t plane_count;
-    nv_plane_format planes[4];
+   uint32_t fourcc;
+   uint8_t bit_depth;
+   uint8_t container_bits;
+   uint8_t plane_count;
+   nv_plane_format planes[4];
 } nv_format;
 
 typedef struct nv_plane {
-    uint32_t object_index;
-    uint32_t pitch;
-    uint32_t padded_rows;
-    uint64_t offset;
+   uint32_t object_index;
+   uint32_t pitch;
+   uint32_t padded_rows;
+   uint64_t offset;
 } nv_plane;
 
 typedef struct nv_layout {
-    uint32_t width;
-    uint32_t height;
-    uint32_t fourcc;
-    uint32_t plane_count;
-    uint32_t object_count;
-    nv_plane planes[4];
+   uint32_t width;
+   uint32_t height;
+   uint32_t fourcc;
+   uint32_t plane_count;
+   uint32_t object_count;
+   nv_plane planes[4];
 
-    uint64_t modifier;
-    uint64_t image_size;
-    uint64_t allocation_size;
+   uint64_t modifier;
+   uint64_t image_size;
+   uint64_t allocation_size;
 } nv_layout;
 
 typedef struct nv_layout_params {
-    uint32_t pitch_alignment;
-    uint32_t row_alignment;
-    uint32_t plane_alignment;
-    uint64_t allocation_alignment;
+   uint32_t pitch_alignment;
+   uint32_t row_alignment;
+   uint32_t plane_alignment;
+   uint64_t allocation_alignment;
 } nv_layout_params;
 
 #define NV_LAYOUT_DEFAULT_ALLOCATION_ALIGNMENT 0x100u
 
-const nv_format *nv_format_find(uint32_t fourcc);
-const nv_format *nv_format_table(size_t *count);
+const nv_format* nv_format_find(uint32_t fourcc);
+const nv_format* nv_format_table(size_t* count);
 
-static inline bool nv_layout_covers(const nv_layout *layout, uint32_t width, uint32_t height)
-{
-    return layout->width >= width && layout->height >= height;
+static inline bool nv_layout_covers(const nv_layout* layout, uint32_t width, uint32_t height) {
+   return layout->width >= width && layout->height >= height;
 }
 
 /* Physical plane geometry only. Check logical coverage and tiling separately. */
-bool nv_layout_same_geometry(const nv_layout *a, const nv_layout *b);
-bool nv_layout_valid(const nv_layout *layout);
-const nv_layout_params *nv_layout_default_params(void);
-int nv_layout_build(const nv_layout_params *params,
-                    uint32_t width, uint32_t height,
-                    uint32_t fourcc, nv_layout *out);
+bool nv_layout_same_geometry(const nv_layout* a, const nv_layout* b);
+bool nv_layout_valid(const nv_layout* layout);
+const nv_layout_params* nv_layout_default_params(void);
+int nv_layout_build(const nv_layout_params* params, uint32_t width, uint32_t height, uint32_t fourcc, nv_layout* out);
 
 #endif
