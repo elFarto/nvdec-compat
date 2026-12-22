@@ -198,6 +198,24 @@ void nv_decoder_release(nv_decoder *dec)
 bool nv_decoder_cancel(nv_decoder *dec, nv_channel *const *queued,
                        unsigned count)
 {
+    bool any_queued = false;
+    for (unsigned i = 0; i < count; ++i) {
+        any_queued |= queued[i] != NULL;
+    }
+    if (!any_queued) {
+        nv_decoder_close(dec);
+        dec->failed = true;
+        return true;
+    }
+    const rm_channel_ops *ops = dec->dev ? dec->dev->backend.channel : NULL;
+    if (!ops || !ops->supports_stop) {
+        /* STOP_CHANNEL is unsafe on Kepler. Never issue it there: retain the
+         * channels and GPU-visible allocations until RM client teardown. */
+        dec->failed = true;
+        nv_decoder_detach(dec, &dec->guard);
+        dec->quarantined = true;
+        return false;
+    }
     bool stopped = true;
     for (unsigned i = 0; i < count; ++i) {
         if (queued[i] && channel_stop(queued[i], true)) {

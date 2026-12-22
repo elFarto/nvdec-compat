@@ -670,6 +670,9 @@ int channel_stop(nv_channel *ch, bool immediate)
     if (!ch) {
         return -EINVAL;
     }
+    if (!ch->ops || !ch->ops->supports_stop) {
+        return -ENOTSUP;
+    }
     NVA06F_CTRL_STOP_CHANNEL_PARAMS params = {
         .bImmediate = immediate ? NV_TRUE : NV_FALSE,
     };

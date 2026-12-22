@@ -71,8 +71,11 @@ typedef struct mspdec_job {
 uint32_t mspdec_ring_bytes(uint32_t width_mb, uint32_t height_mb);
 uint32_t mspdec_parse_control(uint32_t codec, uint32_t count);
 
-/* Begin builds the common packets. Codecs append their own methods.
- * Each batch retains its first error for submit to check before dispatch. */
+/* Begin builds the common packets without cross-channel semaphore waits.
+ * Codecs append their own methods. Each batch retains its first error for
+ * submit to check before dispatch. Submit runs the stages one at a time and
+ * waits on the CPU for each stage completion before queueing the next, so a
+ * Kepler channel is never left blocked in a host-semaphore acquire. */
 int mspdec_begin(nv_decoder *dec, const nv_bindings *bindings,
                  const mspdec_config *config, mspdec_job *job);
 void mspdec_write(mspdec_batch *batch, uint32_t method, uint32_t value);

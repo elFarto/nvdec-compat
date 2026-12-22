@@ -480,9 +480,12 @@ not change the bytes.
 
 The [VA MPEG-2 implementation](../src/va/nvdec/mpeg2_mspdec.c) uses three
 channels. Each channel releases a separate semaphore slot with the same
-picture sequence number. MSPDEC waits for MSVLD and MSPPP waits for
-MSPDEC on the GPU. The CPU waits once for MSPPP in `vaEndPicture`.
-Profile queries and context validation use the RM MPEG-2 capabilities
+picture sequence number. `mspdec_submit` runs MSVLD, MSPDEC and MSPPP one at a
+time and waits on the CPU for each stage completion before queueing the next.
+No Kepler channel is left waiting in a host-semaphore acquire. The initial
+two-stage GPU dependency scheme was removed after a stalled MSPDEC
+reconstruction channel caused Kepler `STOP_CHANNEL` to wedge FIFO scheduling
+until reboot. Profile queries and context validation use the RM MPEG-2 capabilities
 (4032×4048 on VP5). The MSPDEC workspace reserves three 256-byte units
 per macroblock column across the full stride range.
 
@@ -641,11 +644,11 @@ cover MSVLD parsing, MSPDEC reconstruction and MSPPP presentation.
 own channel setup and submission for their respective protocols.
 
 For the split engines, `mspdec_begin` prepares three command buffers with
-the common setup and GPU waits. Each codec appends its MSVLD parser
-methods, binds its MSPDEC picture slots and adds any MSPPP processing
-such as VC-1 range mapping. `mspdec_submit` checks all three buffers
-before advancing the sequence and dispatching the first engine. Adding
-a codec with the same protocol requires no dispatch branch in `mspdec.c`.
+the common setup and no cross-channel waits. Each codec appends its MSVLD
+parser methods, binds its MSPDEC picture slots and adds any MSPPP processing
+such as VC-1 range mapping. `mspdec_submit` checks all three buffers, advances
+the sequence, then dispatches and waits for each stage in order. Adding a
+codec with the same protocol requires no dispatch branch in `mspdec.c`.
 
 The copy path uses the RM class identifier C1B5. Keep class differences handled
 by `rm_profile.video` in the same implementation. Both paths share the
@@ -986,13 +989,15 @@ a concrete upload use case warrants it.
    the writer and durable result. Mark failed writes unusable as references.
    Release surface locks and picture pins after completion. A picture that
    completes but fails firmware status checks returns the error without
-   closing the channel. On a wait timeout or partial submission failure,
-   stop only channels that may have queued work using RM
-   `NVA06F_CTRL_CMD_STOP_CHANNEL` with `bImmediate`; destroy them after a
-   successful stop. If RM cannot confirm the stop, quarantine the decoder
-   channels, workspace and every GPU-visible surface storage until RM client
-   teardown. Abort unfinished pictures without submitting. No worker thread
-   is required.
+   closing the channel. On a wait timeout or partial submission failure, a
+   backend whose channel ops support stopping may stop only the channel that
+   may have queued work using RM `NVA06F_CTRL_CMD_STOP_CHANNEL` with
+   `bImmediate`; destroy the decoder after a successful stop. If RM cannot
+   confirm the stop, or the architecture does not support safe stopping,
+   quarantine the decoder channels, workspace and every GPU-visible surface
+   storage until RM client teardown. Kepler MSPDEC quarantines directly and
+   never issues `STOP_CHANNEL`. Abort unfinished pictures without submitting.
+   No worker thread is required.
 
 Use the context lock before surface locks. Never hold the display or pool
 lock across RM calls or GPU waits. `vaRenderPicture` looks up a buffer under
@@ -1063,13 +1068,23 @@ Close the copy channel, release mappings and RM objects, close owned fds, destro
 and locks, and clear driver data. Never close fds returned to clients.
 
 Constructors unwind acquired resources in reverse order on failure.
-A timeout is not proof that DMA has stopped. `NVA06F_CTRL_CMD_STOP_CHANNEL`
-disables and unbinds a channel, removes it from its runlist, force-preempts
-it when busy and falls back to a channel reset if preemption times out. If
-that control fails, mark the affected channel failed, fail queued
-dependencies and quarantine the decoder channels, workspace and referenced
-surface storages until RM client teardown establishes quiescence. Verify
-the RM failure path before enabling recovery or reuse.
+A timeout is not proof that DMA has stopped. On NVDEC/Pascal and newer,
+`NVA06F_CTRL_CMD_STOP_CHANNEL` disables and unbinds a channel, removes it from
+its runlist, force-preempts it when busy and falls back to a channel reset if
+preemption times out. If that control fails, mark the affected channel
+failed, fail queued dependencies and quarantine the decoder channels,
+workspace and referenced surface storages until RM client teardown
+establishes quiescence. Verify the RM failure path before enabling recovery
+or reuse.
+
+Kepler is different. On the GTX 760 with 470.256.02, issuing `STOP_CHANNEL`
+with `bImmediate` on a single stalled MSPDEC reconstruction channel
+busy-spun in the kernel, returned success, and left later
+`NVA06F_CTRL_CMD_GPFIFO_SCHEDULE` calls returning `NV_ERR_BUSY_RETRY` until
+reboot. The Kepler channel ops therefore mark stopping unsupported, and
+Kepler decoder failure quarantines resources without issuing the control.
+Kepler MSPDEC also serialises engine stages with CPU completion waits so no
+channel can be left blocked in a host-semaphore acquire.
 
 ## Reuse from nvidia-vaapi-driver
 
@@ -1249,7 +1264,11 @@ ffmpeg -xerror -init_hw_device "drm=out:$node" -filter_hw_device out \
 - Run `tests/check-rm-timeout.sh build/backend` to stall a live NVDEC
   channel with an unsatisfied host acquire, observe the 2 s wait timeout,
   confirm `STOP_CHANNEL` stops it without quarantine and verify a fresh
-  channel completes a host release. Verified on RTX 5070 with 620.85.02.
+  channel completes a host release. Verified on RTX 5070 with 620.85.02 and
+  GTX 1060 with 470.256.02. `rm-timeout` skips Kepler MSPDEC because stopping
+  a stalled Kepler reconstruction channel was observed to wedge FIFO
+  scheduling; Kepler failure paths quarantine instead of calling
+  `STOP_CHANNEL`.
 
 [old]: https://github.com/elFarto/nvidia-vaapi-driver/tree/c599fb8790d0bdaadf4f695bd52be6ce61962af9
 [license]: https://github.com/elFarto/nvidia-vaapi-driver/blob/c599fb8790d0bdaadf4f695bd52be6ce61962af9/COPYING

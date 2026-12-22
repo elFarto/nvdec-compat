@@ -33,6 +33,7 @@
 #include "drm/layout.h"
 #include "kepler.h"
 #include "nvdec/nvdec.h"
+#include "nvdec/mspdec.h"
 #include "nvdec/copy_c1b5.h"
 #include "rm/backend.h"
 #include "rm/channel.h"
@@ -460,18 +461,22 @@ static int test_profile_and_backend(void)
     CHECK(ops && !ops->doorbell && !ops->use_virtual_range &&
           ops->host_semaphore == NV_SEM_METHOD_C06F &&
           ops->decoder_watchdog == 0x13ffffff &&
-          ops->reconstruction_watchdog == 0x0effffff);
+          ops->reconstruction_watchdog == 0x0effffff &&
+          !ops->supports_stop);
     ops = rm_channel_ops_select(RM_PROFILE_PASCAL);
     CHECK(ops && !ops->doorbell && ops->use_virtual_range &&
           ops->host_semaphore == NV_SEM_METHOD_C06F &&
           ops->virtual_range_bytes == 0x1500 &&
-          ops->virtual_range_alignment == 0x2000);
+          ops->virtual_range_alignment == 0x2000 &&
+          ops->supports_stop);
     ops = rm_channel_ops_select(RM_PROFILE_AMPERE);
     CHECK(ops && ops->doorbell && ops->use_virtual_range &&
-          ops->host_semaphore == NV_SEM_METHOD_CA6F);
+          ops->host_semaphore == NV_SEM_METHOD_CA6F &&
+          ops->supports_stop);
     ops = rm_channel_ops_select(RM_PROFILE_BLACKWELL);
     CHECK(ops && ops->doorbell && ops->use_virtual_range &&
-          ops->host_semaphore == NV_SEM_METHOD_CA6F);
+          ops->host_semaphore == NV_SEM_METHOD_CA6F &&
+          ops->supports_stop);
     CHECK(rm_channel_ops_select(RM_PROFILE_NONE) == NULL);
 
     blackwell_caps(&caps);
@@ -1452,6 +1457,45 @@ static int test_decoder_cancel(void)
     nv_decoder_guard_release(&dec.guard);
     CHECK(fake.free_count == frees && fake.unmap_dma_count == unmaps);
     pthread_mutex_destroy(&dev.rm_lock);
+
+    /* Kepler must never issue STOP_CHANNEL. Cancellation quarantines the
+     * channels and allocations until RM client teardown. */
+    fake_reset();
+    kepler_caps(&caps);
+    add_class(&caps, GF100_MSPPP);
+    add_engine(&caps, NV2080_ENGINE_TYPE_PPP);
+    CHECK_RC(rm_profile_select(&caps, &profile));
+    rm_device kdev = {0};
+    fake_device_init(&kdev, &profile);
+    kdev.backend.channel = rm_channel_ops_select(RM_PROFILE_KEPLER);
+    CHECK_RC(rm_va_space_create(&kdev, &kdev.va_space));
+    CHECK_RC(rm_error_context_create(&kdev, &kdev.error));
+    nv_channel_desc kdesc = { .engine_type = NV2080_ENGINE_TYPE_VP };
+    nv_channel *kch = NULL;
+    CHECK_RC(channel_create(&kch, &kdev, &kdesc));
+    CHECK(channel_stop(kch, true) == -ENOTSUP);
+    CHECK(fake.stop_count == 0 && !fake.have_stop);
+    rm_semaphore *kdone = NULL;
+    CHECK_RC(rm_semaphore_create(&kdone, &kdev, 1));
+    nv_decoder kdec = {
+        .ops = &fake_ops,
+        .dev = &kdev,
+        .opened = true,
+        .channel = kch,
+        .done = kdone,
+    };
+    nv_channel *kqueued[] = { kch };
+    CHECK(!nv_decoder_cancel(&kdec, kqueued, 1));
+    CHECK(kdec.failed && kdec.opened && kdec.quarantined);
+    CHECK(!kdec.channel && !kdec.done);
+    CHECK(kdec.guard.channel == kch && kdec.guard.done == kdone);
+    CHECK(fake.stop_count == 0 && !fake.have_stop);
+    rm_disconnect(&kdev);
+    frees = fake.free_count;
+    unmaps = fake.unmap_dma_count;
+    nv_decoder_guard_release(&kdec.guard);
+    CHECK(fake.free_count == frees && fake.unmap_dma_count == unmaps);
+    pthread_mutex_destroy(&kdev.rm_lock);
     return 0;
 }
 
@@ -1587,6 +1631,74 @@ static int test_channel(void)
     return 0;
 }
 
+static int test_mspdec_batches(void)
+{
+    /* Kepler stages are submitted separately with CPU waits. No batch may
+     * start with or contain a host-semaphore acquire. */
+    const rm_channel_ops ops = {
+        .decoder_watchdog = 0x13ffffff,
+        .reconstruction_watchdog = 0x0effffff,
+    };
+    nv_channel parse_ch = { .ops = &ops };
+    nv_channel recon_ch = { .ops = &ops };
+    nv_channel present_ch = { .ops = &ops };
+    nv_decoder dec = {
+        .channel = &parse_ch,
+        .reconstruct = &recon_ch,
+        .present = &present_ch,
+        .gpu = { .va = 0x10000000, .region = { .size = 0x10000 } },
+    };
+    nv_layout target = {
+        .width = 640, .height = 360, .plane_count = 2,
+        .planes = {
+            { .pitch = 704, .padded_rows = 384 },
+            { .pitch = 704, .padded_rows = 192, .offset = 0x6c000 },
+        },
+    };
+    nv_layout presentation = {
+        .plane_count = 2,
+        .planes = {
+            { .pitch = 704 },
+            { .pitch = 704, .offset = 0x70000 },
+        },
+        .allocation_size = 0x10000,
+    };
+    nv_bindings bindings = {
+        .target = { .va = 0x20000000, .layout = &target },
+        .presentation = { .va = 0x30000000, .layout = &presentation },
+    };
+    mspdec_config config = {
+        .application = 1, .parse_control = 0,
+        .params = 0, .stream = 0x100, .comm = 0x200,
+        .vp = 0x1000, .inter = 0x2000, .ring = 0x3000,
+        .status = 0x4000, .bucket = 0x5000,
+        .temp = 0x10010000,
+        .presentation_app = 3,
+    };
+    mspdec_job job = {0};
+    CHECK_RC(mspdec_begin(&dec, &bindings, &config, &job));
+    const mspdec_batch *batches[] = { &job.parse, &job.reconstruct, &job.present };
+    for (size_t b = 0; b < sizeof batches / sizeof *batches; ++b) {
+        CHECK(!batches[b]->error);
+        CHECK(batches[b]->writer.count);
+        const uint32_t *words = batches[b]->writer.words;
+        size_t i = 0;
+        while (i < batches[b]->writer.count) {
+            uint32_t header = words[i];
+            CHECK((header >> 29) == NVC46F_DMA_INCR_OPCODE_VALUE);
+            uint32_t count = (header >> 16) & 0x1fffu;
+            uint32_t subch = (header >> 13) & 7u;
+            uint32_t method = (header & 0x1fffu) << 2;
+            CHECK(subch == 4);
+            CHECK(method != NVC06F_SEMAPHOREA);
+            CHECK(i + 1 + count <= batches[b]->writer.count);
+            i += 1 + count;
+        }
+        CHECK(i == batches[b]->writer.count);
+    }
+    return 0;
+}
+
 int main(void)
 {
     int rc = 0;
@@ -1600,6 +1712,7 @@ int main(void)
     rc |= test_decoder_reserve();
     rc |= test_abandoned_cleanup();
     rc |= test_decoder_cancel();
+    rc |= test_mspdec_batches();
     rc |= test_channel();
     if (!rc) {
         puts("rm_layers: PASS");
