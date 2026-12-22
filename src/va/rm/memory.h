@@ -115,6 +115,8 @@ int rm_memory_gpu_map_range(rm_device *dev, rm_va_range *range, uint64_t range_o
                             rm_region region, uint32_t flags,
                             rm_gpu_mapping *out);
 void rm_memory_gpu_unmap(rm_device *dev, rm_gpu_mapping *map);
+void rm_memory_gpu_move(rm_device *dev, rm_gpu_mapping *dst,
+                        rm_gpu_mapping *src);
 int rm_memory_ref(rm_memory *mem);
 void rm_memory_unref(rm_memory *mem);
 int rm_memory_export_fd(rm_memory *mem, int *fd_out);

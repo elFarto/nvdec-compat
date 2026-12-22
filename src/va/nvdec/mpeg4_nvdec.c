@@ -28,7 +28,11 @@ static int mpeg4_nvdec_decode(nv_decoder *dec, const nv_picture *picture,
     enum { scratch = 1024, status_offset = 512, input = 1024 };
     unsigned history_units = 3 * width;
     unsigned coloc = scratch + history_units * 256;
-    int rc = nv_decoder_reserve_aux(dec, coloc + 256ull * width * ((height + 1) & ~1u));
+    uint64_t aux_bytes = coloc + 256ull * width * ((height + 1) & ~1u);
+    if (nv_decoder_aux_growth_blocked(dec, picture, aux_bytes)) {
+        return -EINVAL;
+    }
+    int rc = nv_decoder_reserve_aux(dec, aux_bytes);
     if (rc) {
         return rc;
     }

@@ -66,7 +66,11 @@ static int vc1_mspdec_decode(nv_decoder *dec, const nv_picture *picture,
     uint32_t prefix = p->profile == 1 ? sizeof p->prefixStartCode : 0;
     uint32_t trailer = prefix ? sizeof p->eos : 0;
     uint32_t bytes = prefix + stream->size + trailer;
-    int rc = nv_decoder_reserve_aux(dec, coloc * UNIT);
+    uint64_t aux_bytes = (uint64_t)coloc * UNIT;
+    if (nv_decoder_aux_growth_blocked(dec, picture, aux_bytes)) {
+        return -EINVAL;
+    }
+    int rc = nv_decoder_reserve_aux(dec, aux_bytes);
     if (!rc) {
         rc = nv_decoder_reserve(dec, input + (uint64_t)bytes);
     }

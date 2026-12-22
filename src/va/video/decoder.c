@@ -1,5 +1,7 @@
 #include "decoder.h"
 
+#include <errno.h>
+
 #include "nvdec/mpeg2_mspdec.h"
 #include "nvdec/mpeg2_nvdec.h"
 #include "nvdec/mpeg4_nvdec.h"
@@ -126,8 +128,10 @@ static void release_input(nv_decoder *dec)
     }
     if (dec->memory) {
         rm_memory_unref(dec->memory);
-        dec->memory = NULL;
     }
+    dec->memory = NULL;
+    dec->cpu = (rm_cpu_mapping){0};
+    dec->gpu = (rm_gpu_mapping){0};
 }
 
 static void release_aux(nv_decoder *dec)
@@ -138,8 +142,15 @@ static void release_aux(nv_decoder *dec)
     }
     if (memory) {
         rm_memory_unref(memory);
-        dec->aux = (rm_gpu_mapping){0};
     }
+    dec->aux = (rm_gpu_mapping){0};
+}
+
+bool nv_decoder_aux_growth_blocked(const nv_decoder *dec,
+                                   const nv_picture *pic, uint64_t bytes)
+{
+    return (nv_picture_has_references(pic) || pic->part == NV_SECOND_FIELD) &&
+           dec->aux.region.size < bytes;
 }
 
 int nv_decoder_reserve_aux(nv_decoder *dec, uint64_t bytes)
@@ -147,22 +158,30 @@ int nv_decoder_reserve_aux(nv_decoder *dec, uint64_t bytes)
     if (dec->aux.region.size >= bytes) {
         return 0;
     }
-    release_aux(dec);
+    if (bytes > UINT64_MAX - 0xffff) {
+        return -EOVERFLOW;
+    }
     bytes = (bytes + 0xffff) & ~0xffffull;
-    rm_memory *memory;
+    rm_memory *memory = NULL;
     int rc = rm_memory_alloc(dec->dev, RM_MEMORY_KIND_LOCAL, bytes, 65536,
                              RM_MEMORY_CONTIGUOUS | RM_MEMORY_PERSISTENT |
                              RM_MEMORY_IGNORE_BANK, &memory);
     if (rc) {
         return rc;
     }
+    rm_gpu_mapping aux = {0};
     rm_region region = { .memory = memory, .size = bytes };
     rc = rm_memory_gpu_map(dec->dev, region, RM_GPU_MAP_4KB | RM_GPU_MAP_DEFER_TLB,
-                           &dec->aux);
+                           &aux);
     if (rc) {
         rm_memory_unref(memory);
+        return rc;
     }
-    return rc;
+    /* Previous jobs are synchronous and already complete. Keep the old
+     * region until the replacement is fully allocated and mapped. */
+    release_aux(dec);
+    rm_memory_gpu_move(dec->dev, &dec->aux, &aux);
+    return 0;
 }
 
 void nv_decoder_release(nv_decoder *dec)
@@ -203,21 +222,37 @@ int nv_decoder_reserve(nv_decoder *dec, uint64_t bytes)
     if (dec->gpu.region.size >= bytes) {
         return 0;
     }
-    /* One synchronous job, so the old input is idle here. */
-    release_input(dec);
+    if (bytes > UINT64_MAX - 0xffff) {
+        return -EOVERFLOW;
+    }
     bytes = (bytes + 0xffff) & ~0xffffull;
+    rm_memory *memory = NULL;
     int rc = rm_memory_alloc(dec->dev, RM_MEMORY_KIND_SYSTEM, bytes, 0,
                              RM_MEMORY_NONCONTIGUOUS | RM_MEMORY_CACHED,
-                             &dec->memory);
+                             &memory);
     if (rc) {
         return rc;
     }
-    rc = rm_memory_cpu_map(dec->memory, 0, bytes, &dec->cpu);
+    rm_cpu_mapping cpu = {0};
+    rc = rm_memory_cpu_map(memory, 0, bytes, &cpu);
     if (rc) {
+        rm_memory_unref(memory);
         return rc;
     }
-    rm_region region = { .memory = dec->memory, .size = bytes };
-    return rm_memory_gpu_map(dec->dev, region,
-                             RM_GPU_MAP_4KB | RM_GPU_MAP_COHERENT |
-                             RM_GPU_MAP_DEFER_TLB, &dec->gpu);
+    rm_gpu_mapping gpu = {0};
+    rm_region region = { .memory = memory, .size = bytes };
+    rc = rm_memory_gpu_map(dec->dev, region,
+                           RM_GPU_MAP_4KB | RM_GPU_MAP_COHERENT |
+                           RM_GPU_MAP_DEFER_TLB, &gpu);
+    if (rc) {
+        rm_memory_cpu_unmap(memory, &cpu);
+        rm_memory_unref(memory);
+        return rc;
+    }
+    /* One synchronous job, so the old input is idle here. */
+    release_input(dec);
+    dec->memory = memory;
+    dec->cpu = cpu;
+    rm_memory_gpu_move(dec->dev, &dec->gpu, &gpu);
+    return 0;
 }

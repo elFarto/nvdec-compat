@@ -68,6 +68,8 @@ typedef struct fake_abi_state {
     uint32_t control_count;
     uint32_t map_cpu_count;
     uint32_t map_dma_count;
+    uint32_t fail_map_cpu;
+    uint32_t fail_map_dma;
     uint32_t unmap_dma_count;
     uint32_t invalidate_count;
     uint32_t seen_classes[64];
@@ -183,6 +185,9 @@ static int fake_map_cpu(rm_device *dev, enum rm_memory_kind kind,
     if (!out || !length) {
         return -EINVAL;
     }
+    if (fake.fail_map_cpu && fake.map_cpu_count + 1 == fake.fail_map_cpu) {
+        return -ENOMEM;
+    }
     size_t page = (size_t)sysconf(_SC_PAGESIZE);
     size_t maplen = ((size_t)length + page - 1) / page * page;
     void *base = mmap(NULL, maplen, PROT_READ | PROT_WRITE,
@@ -208,6 +213,9 @@ static int fake_map_dma(rm_device *dev, NvHandle device, NvHandle dma,
     (void)offset;
     if (!va_out || !length) {
         return -EINVAL;
+    }
+    if (fake.fail_map_dma && fake.map_dma_count + 1 == fake.fail_map_dma) {
+        return -ENOMEM;
     }
     uint64_t va = (fake.next_va + 0xfffULL) & ~0xfffULL;
     fake.next_va = (uint32_t)(va + ((length + 0xfffULL) & ~0xfffULL));
@@ -1259,6 +1267,92 @@ static int test_decode_plans(void)
     return 0;
 }
 
+static int test_decoder_reserve(void)
+{
+    fake_reset();
+    rm_capabilities caps = {0};
+    rm_profile profile = {0};
+    ampere_caps(&caps);
+    CHECK_RC(rm_profile_select(&caps, &profile));
+    rm_device dev = {0};
+    fake_device_init(&dev, &profile);
+    CHECK_RC(rm_va_space_create(&dev, &dev.va_space));
+    nv_decoder dec = { .dev = &dev };
+
+    CHECK_RC(nv_decoder_reserve(&dec, 0x2000));
+    CHECK(dec.memory && dec.cpu.ptr && dec.gpu.va);
+    CHECK(dec.gpu.region.size == 0x10000);
+    rm_memory *old_memory = dec.memory;
+    rm_gpu_mapping old_gpu = dec.gpu;
+    void *old_cpu = dec.cpu.base;
+    memset(dec.cpu.ptr, 0x5a, 0x2000);
+
+    /* A failed input growth leaves the old mapping and its contents intact. */
+    fake.fail_allocation = fake.alloc_count + 1;
+    CHECK(nv_decoder_reserve(&dec, 0x20000) == -ENOMEM);
+    fake.fail_allocation = 0;
+    CHECK(dec.memory == old_memory && dec.cpu.base == old_cpu);
+    CHECK(dec.gpu.va == old_gpu.va && dec.gpu.region.size == 0x10000);
+    CHECK(((uint8_t *)dec.cpu.ptr)[0] == 0x5a);
+
+    uint32_t frees = fake.free_count;
+    fake.fail_map_cpu = fake.map_cpu_count + 1;
+    CHECK(nv_decoder_reserve(&dec, 0x20000) == -ENOMEM);
+    fake.fail_map_cpu = 0;
+    CHECK(dec.memory == old_memory && dec.cpu.base == old_cpu);
+    CHECK(dec.gpu.va == old_gpu.va && fake.free_count == frees + 1);
+
+    frees = fake.free_count;
+    fake.fail_map_dma = fake.map_dma_count + 1;
+    CHECK(nv_decoder_reserve(&dec, 0x20000) == -ENOMEM);
+    fake.fail_map_dma = 0;
+    CHECK(dec.memory == old_memory && dec.cpu.base == old_cpu);
+    CHECK(dec.gpu.va == old_gpu.va && fake.free_count == frees + 1);
+
+    uint32_t unmaps = fake.unmap_dma_count;
+    CHECK_RC(nv_decoder_reserve(&dec, 0x20000));
+    CHECK(dec.memory != old_memory && dec.cpu.base != old_cpu);
+    CHECK(dec.gpu.va != old_gpu.va && dec.gpu.region.size == 0x20000);
+    CHECK(fake.unmap_dma_count == unmaps + 1);
+
+    CHECK_RC(nv_decoder_reserve_aux(&dec, 0x4000));
+    CHECK(dec.aux.va && dec.aux.region.size == 0x10000);
+    rm_gpu_mapping old_aux = dec.aux;
+
+    fake.fail_allocation = fake.alloc_count + 1;
+    CHECK(nv_decoder_reserve_aux(&dec, 0x20000) == -ENOMEM);
+    fake.fail_allocation = 0;
+    CHECK(dec.aux.va == old_aux.va && dec.aux.region.size == 0x10000);
+
+    frees = fake.free_count;
+    fake.fail_map_dma = fake.map_dma_count + 1;
+    CHECK(nv_decoder_reserve_aux(&dec, 0x20000) == -ENOMEM);
+    fake.fail_map_dma = 0;
+    CHECK(dec.aux.va == old_aux.va && fake.free_count == frees + 1);
+
+    unmaps = fake.unmap_dma_count;
+    CHECK_RC(nv_decoder_reserve_aux(&dec, 0x20000));
+    CHECK(dec.aux.va != old_aux.va && dec.aux.region.size == 0x20000);
+    CHECK(fake.unmap_dma_count == unmaps + 1);
+
+    nv_surface ref = {0};
+    nv_picture pic = { .coded = { 320, 240 } };
+    CHECK(!nv_decoder_aux_growth_blocked(&dec, &pic, 0x40000));
+    CHECK(!nv_decoder_aux_growth_blocked(&dec, &pic, 0x20000));
+    pic.part = NV_SECOND_FIELD;
+    CHECK(nv_decoder_aux_growth_blocked(&dec, &pic, 0x40000));
+    CHECK(!nv_decoder_aux_growth_blocked(&dec, &pic, 0x20000));
+    pic.part = NV_FRAME;
+    pic.refs[7] = &ref;
+    CHECK(nv_decoder_aux_growth_blocked(&dec, &pic, 0x40000));
+    CHECK(!nv_decoder_aux_growth_blocked(&dec, &pic, 0x20000));
+
+    nv_decoder_release(&dec);
+    rm_va_space_destroy(dev.va_space);
+    pthread_mutex_destroy(&dev.rm_lock);
+    return 0;
+}
+
 static int test_abandoned_cleanup(void)
 {
     fake_reset();
@@ -1499,6 +1593,7 @@ int main(void)
     rc |= test_memory_and_semaphore();
     rc |= test_surface();
     rc |= test_decode_plans();
+    rc |= test_decoder_reserve();
     rc |= test_abandoned_cleanup();
     rc |= test_decoder_cancel();
     rc |= test_channel();

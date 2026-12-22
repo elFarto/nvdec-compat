@@ -477,6 +477,28 @@ void rm_memory_gpu_unmap(rm_device *dev, rm_gpu_mapping *map)
     pthread_mutex_unlock(&dev->rm_lock);
 }
 
+/* Move a live mapping into its stable owner without unmapping it. */
+void rm_memory_gpu_move(rm_device *dev, rm_gpu_mapping *dst,
+                        rm_gpu_mapping *src)
+{
+    if (!dev || !dst || !src || !src->space || !src->va) {
+        return;
+    }
+    rm_va_space *space = src->space;
+    pthread_mutex_lock(&dev->rm_lock);
+    if (src->prev) {
+        src->prev->next = dst;
+    } else {
+        space->mappings = dst;
+    }
+    if (src->next) {
+        src->next->prev = dst;
+    }
+    *dst = *src;
+    *src = (rm_gpu_mapping){0};
+    pthread_mutex_unlock(&dev->rm_lock);
+}
+
 static int invalidate_tlb_locked(rm_device *dev)
 {
     if (!dev->va_space) {

@@ -50,7 +50,7 @@ static int h264_decode(nv_decoder *dec, const nv_picture *picture,
     h264_workspace w = h264_get_workspace(width, height, slots);
     /* Growing the contiguous motion array discards its old contents.
      * A new sequence can change the required capacity at an IDR. */
-    if ((picture->refs[0] || picture->part == NV_SECOND_FIELD) && dec->aux.region.size < w.bytes) {
+    if (nv_decoder_aux_growth_blocked(dec, picture, w.bytes)) {
         return -EINVAL;
     }
     rc = nv_decoder_reserve_aux(dec, w.bytes);

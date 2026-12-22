@@ -55,7 +55,11 @@ static int mpeg4_mspdec_decode(nv_decoder *dec, const nv_picture *picture,
     const uint32_t bucket_bytes = 1024;
     uint32_t ring = bucket + bucket_bytes + 3 * width * UNIT;
     uint32_t input = ring + ring_bytes;
-    int rc = nv_decoder_reserve_aux(dec, temp_bytes + coloc * UNIT);
+    uint64_t aux_bytes = temp_bytes + (uint64_t)coloc * UNIT;
+    if (nv_decoder_aux_growth_blocked(dec, picture, aux_bytes)) {
+        return -EINVAL;
+    }
+    int rc = nv_decoder_reserve_aux(dec, aux_bytes);
     if (!rc) {
         rc = nv_decoder_reserve(dec, input + (uint64_t)stream->size);
     }

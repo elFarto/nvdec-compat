@@ -67,7 +67,7 @@ static int h264_mspdec_decode(nv_decoder *dec, const nv_picture *picture,
     uint32_t bucket = inter + inter_bytes;
     uint32_t ring = bucket + w.coloc_offset;
     uint32_t input = ring + ring_bytes;
-    if ((picture->refs[0] || picture->part == NV_SECOND_FIELD) && dec->aux.region.size < motion) {
+    if (nv_decoder_aux_growth_blocked(dec, picture, motion)) {
         return -EINVAL;
     }
     rc = nv_decoder_reserve_aux(dec, motion);

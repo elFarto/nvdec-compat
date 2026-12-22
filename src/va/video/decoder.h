@@ -99,6 +99,10 @@ void nv_decoder_release(nv_decoder *dec);
  * were detached into dec->guard for quarantine. Marks dec failed either way. */
 bool nv_decoder_cancel(nv_decoder *dec, nv_channel *const *queued,
                        unsigned count);
+/* Growing aux would discard decoder history still needed by a reference or
+ * the pending second field. */
+bool nv_decoder_aux_growth_blocked(const nv_decoder *dec,
+                                   const nv_picture *pic, uint64_t bytes);
 int nv_decoder_reserve_aux(nv_decoder *dec, uint64_t bytes);
 int nv_decoder_reserve(nv_decoder *dec, uint64_t bytes);
 

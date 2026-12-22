@@ -33,4 +33,14 @@ typedef struct nv_picture {
     nv_bitstream stream;
 } nv_picture;
 
+static inline bool nv_picture_has_references(const nv_picture *pic)
+{
+    for (unsigned i = 0; i < NV_MAX_REFERENCES; ++i) {
+        if (pic->refs[i]) {
+            return true;
+        }
+    }
+    return false;
+}
+
 #endif

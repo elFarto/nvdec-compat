@@ -63,6 +63,9 @@ static int vc1_nvdec_decode(nv_decoder *dec, const nv_picture *picture,
     /* In decode order the most recent anchor supplies the co-located
      * vectors for all following direct B pictures. Keep this region
      * intact across B and BI submissions, including input growth. */
+    if (nv_decoder_aux_growth_blocked(dec, picture, workspace.bytes)) {
+        return -EINVAL;
+    }
     int rc = nv_decoder_reserve_aux(dec, workspace.bytes);
     if (rc) {
         return rc;

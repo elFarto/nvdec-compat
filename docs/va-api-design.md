@@ -583,6 +583,13 @@ Each codec supplies sizing and binding functions. Size only the active
 codec’s state, including required alignment and padding. Scratch offsets
 from fixed-size captures are not general sizing formulas.
 
+Grow the input and auxiliary workspaces by allocating and mapping the
+replacement before releasing the old mapping. A failed allocation or map
+must leave the previous history and mappings intact. Reject auxiliary
+growth while a picture references prior state or is the second field of a
+field pair, because reallocating discards that history. A fresh sequence or
+key picture without references may establish a larger layout.
+
 AV1 can inherit a segmentation map or saved CDF from an older reconstruction.
 If B inherits A's map and C later references B, reusing A must not corrupt
 B. Prefer materialising the inherited state in B's block before signalling
