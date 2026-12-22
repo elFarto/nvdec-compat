@@ -8,11 +8,8 @@
 #include <drm_fourcc.h>
 #include <va/va_drmcommon.h>
 
+#include "driver.h"
 #include "drm/layout.h"
-
-#define NV_VA_SURFACE_INDEX_BITS 16u
-#define NV_VA_SURFACE_MAX_SLOTS (1u << NV_VA_SURFACE_INDEX_BITS)
-#define NV_VA_SURFACE_INDEX_MASK (NV_VA_SURFACE_MAX_SLOTS - 1u)
 
 typedef struct nv_va_fourcc_map {
     uint32_t va_fourcc;
@@ -278,25 +275,22 @@ int nv_va_surface_pool_init(nv_va_surface_pool *pool)
     return 0;
 }
 
+static void destroy_surface(void *object)
+{
+    surface_unref(object);
+}
+
 void nv_va_surface_pool_fini(nv_va_surface_pool *pool)
 {
     if (!pool) {
         return;
     }
     pthread_mutex_lock(&pool->lock);
-    nv_va_surface_slot *slots = pool->slots;
-    uint32_t capacity = pool->capacity;
-    pool->slots = NULL;
-    pool->capacity = 0;
-    pool->live = 0;
+    nv_va_pool objects = pool->objects;
+    pool->objects = (nv_va_pool){0};
     pthread_mutex_unlock(&pool->lock);
 
-    for (uint32_t i = 0; i < capacity; ++i) {
-        if (slots[i].surface) {
-            surface_unref(slots[i].surface);
-        }
-    }
-    free(slots);
+    nv_va_pool_fini(&objects, destroy_surface);
     pthread_mutex_destroy(&pool->lock);
 }
 
@@ -308,50 +302,17 @@ static void destroy_created(nv_surface **created, uint32_t count)
     free(created);
 }
 
-static bool pool_grow_locked(nv_va_surface_pool *pool, uint32_t required)
-{
-    if (pool->capacity >= required) {
-        return true;
-    }
-    uint32_t new_capacity = pool->capacity ? pool->capacity : 16;
-    while (new_capacity < required) {
-        uint32_t doubled = new_capacity * 2;
-        if (doubled <= new_capacity ||
-            doubled > NV_VA_SURFACE_MAX_SLOTS) {
-            new_capacity = required;
-            break;
-        }
-        new_capacity = doubled;
-    }
-    if (new_capacity > NV_VA_SURFACE_MAX_SLOTS) {
-        new_capacity = NV_VA_SURFACE_MAX_SLOTS;
-    }
-
-    nv_va_surface_slot *new_slots = realloc(
-        pool->slots, (size_t)new_capacity * sizeof *new_slots);
-    if (!new_slots) {
-        return false;
-    }
-    for (uint32_t i = pool->capacity; i < new_capacity; ++i) {
-        new_slots[i] = (nv_va_surface_slot){0};
-    }
-    pool->slots = new_slots;
-    pool->capacity = new_capacity;
-    return true;
-}
-
-VAStatus nv_va_surface_pool_create(nv_va_surface_pool *pool, rm_device *dev,
-                                   const nv_presentation_policy *policy,
+VAStatus nv_va_surface_pool_create(nv_va_surface_pool *pool, nv_driver *drv,
                                    uint32_t format, uint32_t width,
                                    uint32_t height,
                                    const VASurfaceAttrib *attribs,
                                    uint32_t num_attribs, uint32_t count,
                                    VASurfaceID *ids)
 {
-    if (!pool || !dev || !ids || !count ||
-        count > NV_VA_SURFACE_MAX_SLOTS) {
+    if (!pool || !drv || !drv->rm || !ids || !count) {
         return VA_STATUS_ERROR_INVALID_PARAMETER;
     }
+    rm_device *dev = drv->rm;
 
     nv_surface **created = calloc(count, sizeof *created);
     if (!created) {
@@ -365,7 +326,7 @@ VAStatus nv_va_surface_pool_create(nv_va_surface_pool *pool, rm_device *dev,
             destroy_created(created, i);
             return status;
         }
-        nv_presentation_surface_usage(policy, &desc);
+        nv_presentation_surface_usage(&drv->presentation, &desc);
         int rc = surface_create(dev, &desc, &created[i]);
         if (rc) {
             destroy_created(created, i);
@@ -374,35 +335,25 @@ VAStatus nv_va_surface_pool_create(nv_va_surface_pool *pool, rm_device *dev,
     }
 
     pthread_mutex_lock(&pool->lock);
-    if (pool->live > NV_VA_SURFACE_MAX_SLOTS - count) {
-        pthread_mutex_unlock(&pool->lock);
-        destroy_created(created, count);
-        return VA_STATUS_ERROR_ALLOCATION_FAILED;
-    }
-    uint32_t required = pool->live + count;
-    if (!pool_grow_locked(pool, required)) {
-        pthread_mutex_unlock(&pool->lock);
-        destroy_created(created, count);
-        return VA_STATUS_ERROR_ALLOCATION_FAILED;
-    }
-
-    uint32_t assigned = 0;
-    for (uint32_t i = 0; i < pool->capacity && assigned < count; ++i) {
-        nv_va_surface_slot *slot = &pool->slots[i];
-        if (slot->surface) {
-            continue;
+    uint32_t inserted = 0;
+    VAStatus status = VA_STATUS_SUCCESS;
+    for (; inserted < count; ++inserted) {
+        status = nv_va_pool_insert(drv, &pool->objects, created[inserted],
+                                   &ids[inserted]);
+        if (status != VA_STATUS_SUCCESS) {
+            break;
         }
-        uint32_t generation = slot->generation + 1;
-        if (generation == 0 || generation >= 0xffffu) {
-            generation = 1;
-        }
-        slot->generation = generation;
-        slot->surface = created[assigned];
-        ids[assigned] = (generation << NV_VA_SURFACE_INDEX_BITS) | i;
-        ++assigned;
     }
-    pool->live += assigned;
+    if (status != VA_STATUS_SUCCESS) {
+        for (uint32_t i = 0; i < inserted; ++i) {
+            nv_va_pool_remove(&pool->objects, ids[i]);
+        }
+    }
     pthread_mutex_unlock(&pool->lock);
+    if (status != VA_STATUS_SUCCESS) {
+        destroy_created(created, count);
+        return status;
+    }
 
     free(created);
     return VA_STATUS_SUCCESS;
@@ -414,16 +365,10 @@ nv_surface *nv_va_surface_pool_get(nv_va_surface_pool *pool,
     if (!pool || !id) {
         return NULL;
     }
-    uint32_t index = id & NV_VA_SURFACE_INDEX_MASK;
-    uint32_t generation = id >> NV_VA_SURFACE_INDEX_BITS;
     pthread_mutex_lock(&pool->lock);
-    nv_surface *surface = NULL;
-    if (index < pool->capacity) {
-        nv_va_surface_slot *slot = &pool->slots[index];
-        if (slot->surface && slot->generation == generation) {
-            surface = slot->surface;
-            surface_ref(surface);
-        }
+    nv_surface *surface = nv_va_pool_get(&pool->objects, id);
+    if (surface) {
+        surface_ref(surface);
     }
     pthread_mutex_unlock(&pool->lock);
     return surface;
@@ -446,11 +391,7 @@ VAStatus nv_va_surface_pool_destroy(nv_va_surface_pool *pool,
 
     pthread_mutex_lock(&pool->lock);
     for (uint32_t i = 0; i < count; ++i) {
-        uint32_t index = ids[i] & NV_VA_SURFACE_INDEX_MASK;
-        uint32_t generation = ids[i] >> NV_VA_SURFACE_INDEX_BITS;
-        if (!generation || index >= pool->capacity ||
-            !pool->slots[index].surface ||
-            pool->slots[index].generation != generation) {
+        if (!nv_va_pool_get(&pool->objects, ids[i])) {
             pthread_mutex_unlock(&pool->lock);
             free(surfaces);
             return VA_STATUS_ERROR_INVALID_SURFACE;
@@ -465,10 +406,7 @@ VAStatus nv_va_surface_pool_destroy(nv_va_surface_pool *pool,
     }
 
     for (uint32_t i = 0; i < count; ++i) {
-        uint32_t index = ids[i] & NV_VA_SURFACE_INDEX_MASK;
-        surfaces[i] = pool->slots[index].surface;
-        pool->slots[index].surface = NULL;
-        --pool->live;
+        surfaces[i] = nv_va_pool_remove(&pool->objects, ids[i]);
     }
     pthread_mutex_unlock(&pool->lock);
 

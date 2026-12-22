@@ -1,70 +1,97 @@
 #include "pool.h"
 
+#include <stddef.h>
 #include <stdlib.h>
 
-#define NV_VA_POOL_INDEX_BITS 16u
-#define NV_VA_POOL_LIMIT (1u << NV_VA_POOL_INDEX_BITS)
+#include "driver.h"
 
-VAStatus nv_va_pool_insert(nv_va_pool *pool, void *object, uint32_t *id)
+bool nv_va_id_alloc(nv_driver *drv, uint32_t *id)
 {
-    if (pool->first_free == pool->capacity) {
-        if (pool->capacity == NV_VA_POOL_LIMIT) {
+    if (!drv || !id) {
+        return false;
+    }
+    uint32_t current = __atomic_load_n(&drv->next_id, __ATOMIC_RELAXED);
+    for (;;) {
+        if (current >= UINT32_MAX - 1) {
+            return false;
+        }
+        uint32_t next = current + 1;
+        if (__atomic_compare_exchange_n(&drv->next_id, &current, next, false,
+                                        __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
+            *id = next;
+            return true;
+        }
+    }
+}
+
+VAStatus nv_va_pool_insert(nv_driver *drv, nv_va_pool *pool, void *object,
+                           uint32_t *id)
+{
+    if (!drv || !pool || !object || !id) {
+        return VA_STATUS_ERROR_INVALID_PARAMETER;
+    }
+    if (pool->count == pool->capacity) {
+        size_t capacity = pool->capacity ? (size_t)pool->capacity * 2 : 16;
+        if (capacity > UINT32_MAX ||
+            capacity > SIZE_MAX / sizeof *pool->entries) {
             return VA_STATUS_ERROR_MAX_NUM_EXCEEDED;
         }
-        uint32_t capacity = pool->capacity ? pool->capacity * 2 : 16;
-        nv_va_slot *slots = realloc(pool->slots, capacity * sizeof *slots);
-        if (!slots) {
+        nv_va_entry *entries = realloc(pool->entries,
+                                       capacity * sizeof *entries);
+        if (!entries) {
             return VA_STATUS_ERROR_ALLOCATION_FAILED;
         }
-        for (uint32_t i = pool->capacity; i < capacity; ++i) {
-            slots[i] = (nv_va_slot){ .generation = 1, .next = i + 1 };
-        }
-        pool->slots = slots;
-        pool->capacity = capacity;
+        pool->entries = entries;
+        pool->capacity = (uint32_t)capacity;
     }
-
-    uint32_t index = pool->first_free;
-    nv_va_slot *slot = &pool->slots[index];
-    pool->first_free = slot->next;
-    slot->object = object;
-    *id = (slot->generation << NV_VA_POOL_INDEX_BITS) | index;
+    uint32_t new_id;
+    if (!nv_va_id_alloc(drv, &new_id)) {
+        return VA_STATUS_ERROR_MAX_NUM_EXCEEDED;
+    }
+    pool->entries[pool->count++] = (nv_va_entry){
+        .id = new_id,
+        .object = object,
+    };
+    *id = new_id;
     return VA_STATUS_SUCCESS;
 }
 
 void *nv_va_pool_get(const nv_va_pool *pool, uint32_t id)
 {
-    uint32_t index = id & (NV_VA_POOL_LIMIT - 1);
-    if (index >= pool->capacity) {
+    if (!pool || !id) {
         return NULL;
     }
-    const nv_va_slot *slot = &pool->slots[index];
-    return slot->generation == (id >> NV_VA_POOL_INDEX_BITS) ?
-           slot->object : NULL;
+    for (uint32_t i = 0; i < pool->count; ++i) {
+        if (pool->entries[i].id == id) {
+            return pool->entries[i].object;
+        }
+    }
+    return NULL;
 }
 
 void *nv_va_pool_remove(nv_va_pool *pool, uint32_t id)
 {
-    void *object = nv_va_pool_get(pool, id);
-    if (object) {
-        uint32_t index = id & (NV_VA_POOL_LIMIT - 1);
-        nv_va_slot *slot = &pool->slots[index];
-        slot->object = NULL;
-        /* Retire exhausted slots instead of reviving stale IDs. */
-        if (++slot->generation < UINT16_MAX) {
-            slot->next = pool->first_free;
-            pool->first_free = index;
+    if (!pool || !id) {
+        return NULL;
+    }
+    for (uint32_t i = 0; i < pool->count; ++i) {
+        if (pool->entries[i].id == id) {
+            void *object = pool->entries[i].object;
+            pool->entries[i] = pool->entries[--pool->count];
+            return object;
         }
     }
-    return object;
+    return NULL;
 }
 
 void nv_va_pool_fini(nv_va_pool *pool, void (*destroy)(void *))
 {
-    for (uint32_t i = 0; i < pool->capacity; ++i) {
-        if (pool->slots[i].object) {
-            destroy(pool->slots[i].object);
-        }
+    if (!pool) {
+        return;
     }
-    free(pool->slots);
+    for (uint32_t i = 0; i < pool->count; ++i) {
+        destroy(pool->entries[i].object);
+    }
+    free(pool->entries);
     *pool = (nv_va_pool){0};
 }

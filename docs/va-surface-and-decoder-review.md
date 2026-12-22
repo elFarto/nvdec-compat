@@ -51,9 +51,10 @@ decide what a presentation surface is.
 | Decoder context | Backend instance, channels, staging, scratch and codec auxiliary state keyed by surface identity and generation. Drop the unused surface aux region. Retire auxiliary entries on reuse or destruction without keeping dead images alive indefinitely. |
 | Submission | Borrowed immutable bindings to pinned storage, coded dimensions, ordered reference slots and an explicit output operation. Valid through the final GPU wait. |
 
-Keep today's generation-tagged context ID as an opaque writer token within
-the display. The [pool](../src/va/va/pool.c) retires exhausted slots.
-Comparison with the live decoder's token suffices for same-context references.
+Keep the context ID as an opaque writer token within the display. The
+[pool](../src/va/va/pool.c) assigns never-reused 32-bit IDs from one
+driver-level counter and fails on exhaustion. Comparison with the live
+decoder's token suffices for same-context references.
 There is no decoder pointer to clear or dereference after context destruction.
 A later writer replaces the token on successful submission. A late export
 must work without a live writer.

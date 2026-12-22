@@ -275,7 +275,7 @@ test('va-gpu-select', executable('va-gpu-select',
 ))
 test('va-surfaces', executable('va-surfaces',
   'tests/va_surfaces.c',
-  'src/va/va/surface.c', presentation_sources,
+  'src/va/va/surface.c', 'src/va/va/pool.c', presentation_sources,
   include_directories: [include_directories('src/va', 'src/va/va'), nv_headers],
   c_args: ['-D_GNU_SOURCE'],
   dependencies: [

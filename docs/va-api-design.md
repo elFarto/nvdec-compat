@@ -120,14 +120,14 @@ struct nv_object {
     bool closing;
 };
 
-struct nv_slot {
+struct nv_pool_entry {
+    uint32_t id;
     struct nv_object *object;
-    uint32_t generation, next_free;
 };
 
 struct nv_pool {
-    struct nv_slot *slots;
-    uint32_t capacity, free_head;
+    struct nv_pool_entry *entries;
+    uint32_t capacity, count;
     void (*destroy)(struct nv_object *);
 };
 
@@ -147,17 +147,19 @@ struct nv_driver {
     pthread_mutex_t lock;
     pthread_cond_t idle;
     bool terminating;
+    uint32_t next_id;
     struct nv_device *decode_device;
     struct nv_display_device *presentation;
     struct nv_pool configs, contexts, surfaces, buffers, images;
 };
 ```
 
-The driver initialises all five pools and destroys their slot arrays last.
+The driver initialises all five pools and destroys their entry arrays last.
 Allocate objects separately so growing a pool never moves a live object.
-Encode a slot index and reuse generation in each ID, reserving invalid VA
-values. The expected pool comes from the entry point. Slot generations guard
-against stale public IDs. There is no decoder instance counter.
+Allocate each public ID from one monotonic 32-bit driver counter, reserving
+invalid VA values and returning an error on exhaustion. IDs are never reused,
+so stale public IDs cannot alias new objects. There is no decoder instance
+counter.
 
 Under the driver lock, look up and pin an object before dropping the lock.
 Closing prevents new lookups. Remove the ID before releasing the pool's

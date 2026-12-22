@@ -26,6 +26,7 @@ typedef struct nv_driver {
     nv_va_surface_pool surfaces;
     pthread_mutex_t export_lock;
     int export_drm_fd;
+    uint32_t next_id; /* monotonically increasing, 0xffffffff reserved */
     pthread_mutex_t lock;
 } nv_driver;
 

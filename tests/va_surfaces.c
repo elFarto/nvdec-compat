@@ -6,6 +6,7 @@
 #include <drm_fourcc.h>
 #include <va/va_drmcommon.h>
 
+#include "driver.h"
 #include "video/plan.h"
 #include "surface.h"
 
@@ -160,29 +161,27 @@ static void test_desc_parse(rm_device *dev)
 static void test_pool(rm_device *dev)
 {
     nv_va_surface_pool pool = {0};
+    nv_driver drv = { .rm = dev };
     CHECK(nv_va_surface_pool_init(&pool) == 0);
 
     VASurfaceID ids[3] = {0};
-    CHECK(nv_va_surface_pool_create(&pool, dev, NULL, VA_RT_FORMAT_YUV420,
+    CHECK(nv_va_surface_pool_create(&pool, &drv, VA_RT_FORMAT_YUV420,
                                     640, 360, NULL, 0, 3, ids) ==
           VA_STATUS_SUCCESS);
-    CHECK(pool.live == 3);
+    CHECK(pool.objects.count == 3);
     CHECK(ids[0] != VA_INVALID_SURFACE && ids[1] != VA_INVALID_SURFACE &&
           ids[2] != VA_INVALID_SURFACE);
     CHECK(ids[0] != ids[1] && ids[1] != ids[2] && ids[0] != ids[2]);
 
     for (uint32_t i = 0; i < 3; ++i) {
-        uint32_t index = ids[i] & 0xffffu;
-        uint32_t generation = ids[i] >> 16;
-        CHECK(generation != 0 && index < pool.capacity);
-        nv_surface *surface = pool.slots[index].surface;
+        nv_surface *surface = nv_va_surface_pool_get(&pool, ids[i]);
         CHECK(surface != NULL);
-        CHECK(pool.slots[index].generation == generation);
         CHECK(surface->width == 640 && surface->height == 360);
         CHECK(surface->fourcc == DRM_FORMAT_NV12);
         CHECK(surface->usage ==
               (NV_SURFACE_USAGE_DECODE | NV_SURFACE_USAGE_REFERENCE));
         CHECK(surface->decode == NULL && surface->presentation == NULL);
+        surface_unref(surface);
     }
 
     uint64_t modifiers[] = {0xabcd, DRM_FORMAT_MOD_LINEAR};
@@ -201,33 +200,31 @@ static void test_pool(rm_device *dev)
         },
     };
     VASurfaceID modifier_ids[2];
-    CHECK(nv_va_surface_pool_create(&pool, dev, NULL, VA_RT_FORMAT_YUV420,
+    CHECK(nv_va_surface_pool_create(&pool, &drv, VA_RT_FORMAT_YUV420,
                                     640, 360, attrs, 2, 2, modifier_ids) ==
           VA_STATUS_SUCCESS);
-    CHECK(pool.live == 5);
+    CHECK(pool.objects.count == 5);
     nv_surface *modifier_surface =
-        pool.slots[modifier_ids[0] & 0xffffu].surface;
+        nv_va_surface_pool_get(&pool, modifier_ids[0]);
     modifiers[0] = modifiers[1] = 0xdead;
     CHECK(modifier_surface && modifier_surface->modifier_count == 2);
     CHECK(surface_allows_modifier(modifier_surface, 0xabcd));
     CHECK(surface_allows_modifier(modifier_surface, DRM_FORMAT_MOD_LINEAR));
     CHECK(!surface_allows_modifier(modifier_surface, 0xdead));
-    modifier_surface = pool.slots[modifier_ids[1] & 0xffffu].surface;
+    surface_unref(modifier_surface);
+    modifier_surface = nv_va_surface_pool_get(&pool, modifier_ids[1]);
     CHECK(modifier_surface && modifier_surface->modifier_count == 1);
     CHECK(!surface_allows_modifier(modifier_surface, 0xabcd));
     CHECK(surface_allows_modifier(modifier_surface, DRM_FORMAT_MOD_LINEAR));
+    surface_unref(modifier_surface);
     CHECK(nv_va_surface_pool_destroy(&pool, modifier_ids, 2) ==
           VA_STATUS_SUCCESS);
-    CHECK(pool.live == 3);
+    CHECK(pool.objects.count == 3);
 
     VASurfaceID duplicate[2] = {ids[0], ids[0]};
     CHECK(nv_va_surface_pool_destroy(&pool, duplicate, 2) ==
           VA_STATUS_ERROR_INVALID_SURFACE);
-    CHECK(pool.live == 3);
-    VASurfaceID stale = ids[0] + (1u << 16);
-    CHECK(nv_va_surface_pool_destroy(&pool, &stale, 1) ==
-          VA_STATUS_ERROR_INVALID_SURFACE);
-    CHECK(pool.live == 3);
+    CHECK(pool.objects.count == 3);
     VASurfaceID invalid = VA_INVALID_SURFACE;
     CHECK(nv_va_surface_pool_destroy(&pool, &invalid, 1) ==
           VA_STATUS_ERROR_INVALID_SURFACE);
@@ -235,31 +232,31 @@ static void test_pool(rm_device *dev)
           VA_STATUS_ERROR_INVALID_PARAMETER);
     CHECK(nv_va_surface_pool_destroy(&pool, NULL, 0) == VA_STATUS_SUCCESS);
 
-    uint32_t old_index = ids[0] & 0xffffu;
-    uint32_t old_generation = ids[0] >> 16;
+    VASurfaceID old = ids[0];
     CHECK(nv_va_surface_pool_destroy(&pool, &ids[0], 1) ==
           VA_STATUS_SUCCESS);
-    CHECK(pool.live == 2 && pool.slots[old_index].surface == NULL);
+    CHECK(pool.objects.count == 2);
+    CHECK(nv_va_surface_pool_get(&pool, old) == NULL);
+    CHECK(nv_va_surface_pool_destroy(&pool, &old, 1) ==
+          VA_STATUS_ERROR_INVALID_SURFACE);
 
     VASurfaceID recreated = 0;
-    CHECK(nv_va_surface_pool_create(&pool, dev, NULL, VA_RT_FORMAT_YUV420,
+    CHECK(nv_va_surface_pool_create(&pool, &drv, VA_RT_FORMAT_YUV420,
                                     640, 360, NULL, 0, 1, &recreated) ==
           VA_STATUS_SUCCESS);
-    CHECK(pool.live == 3);
-    CHECK((recreated & 0xffffu) == old_index);
-    CHECK((recreated >> 16) != old_generation);
-    CHECK(pool.slots[old_index].surface != NULL);
+    CHECK(pool.objects.count == 3);
+    CHECK(recreated != old && recreated != VA_INVALID_SURFACE);
+    CHECK(nv_va_surface_pool_get(&pool, old) == NULL);
 
     VASurfaceID remaining[3] = {ids[1], ids[2], recreated};
     CHECK(nv_va_surface_pool_destroy(&pool, remaining, 3) ==
           VA_STATUS_SUCCESS);
-    CHECK(pool.live == 0);
-    CHECK(pool.slots[old_index].surface == NULL);
+    CHECK(pool.objects.count == 0);
 
-    CHECK(nv_va_surface_pool_create(&pool, dev, NULL, VA_RT_FORMAT_YUV420,
+    CHECK(nv_va_surface_pool_create(&pool, &drv, VA_RT_FORMAT_YUV420,
                                     10000, 360, NULL, 0, 1, &recreated) ==
           VA_STATUS_ERROR_RESOLUTION_NOT_SUPPORTED);
-    CHECK(nv_va_surface_pool_create(&pool, dev, NULL, VA_RT_FORMAT_YUV420,
+    CHECK(nv_va_surface_pool_create(&pool, &drv, VA_RT_FORMAT_YUV420,
                                     640, 360, NULL, 0, 1, &recreated) ==
           VA_STATUS_SUCCESS);
     nv_va_surface_pool_fini(&pool);
@@ -274,13 +271,14 @@ static void test_policy_usage(rm_device *dev)
     dev->profile.reconstruction_class = 0;
     dev->card.gpu_id = 1;
     nv_drm_device_info info = { .gpu_id = 1, .generic_page_kind = 6, .sector_layout = 1 };
-    nv_presentation_policy policy;
-    nv_presentation_init(&policy, dev, NV_PRESENTATION_SAME_GPU, &info, false);
+    nv_driver drv = { .rm = dev };
+    nv_presentation_init(&drv.presentation, dev, NV_PRESENTATION_SAME_GPU,
+                         &info, false);
 
     VASurfaceID id;
     VASurfaceAttrib hint = int_attr(VASurfaceAttribUsageHint,
                                     VA_SURFACE_ATTRIB_USAGE_HINT_EXPORT);
-    CHECK(nv_va_surface_pool_create(&pool, dev, &policy, VA_RT_FORMAT_YUV420,
+    CHECK(nv_va_surface_pool_create(&pool, &drv, VA_RT_FORMAT_YUV420,
                                     640, 360, NULL, 0, 1, &id) ==
           VA_STATUS_SUCCESS);
     nv_surface *surface = nv_va_surface_pool_get(&pool, id);
@@ -290,8 +288,9 @@ static void test_policy_usage(rm_device *dev)
     CHECK(nv_va_surface_pool_destroy(&pool, &id, 1) == VA_STATUS_SUCCESS);
 
     /* Linear/system presentation storage cannot serve the decoder directly. */
-    nv_presentation_init(&policy, dev, NV_PRESENTATION_FOREIGN, NULL, false);
-    CHECK(nv_va_surface_pool_create(&pool, dev, &policy, VA_RT_FORMAT_YUV420,
+    nv_presentation_init(&drv.presentation, dev, NV_PRESENTATION_FOREIGN,
+                         NULL, false);
+    CHECK(nv_va_surface_pool_create(&pool, &drv, VA_RT_FORMAT_YUV420,
                                     640, 360, &hint, 1, 1, &id) ==
           VA_STATUS_SUCCESS);
     surface = nv_va_surface_pool_get(&pool, id);
@@ -300,7 +299,7 @@ static void test_policy_usage(rm_device *dev)
     CHECK(nv_va_surface_pool_destroy(&pool, &id, 1) == VA_STATUS_SUCCESS);
 
     /* Without a hint, a presentation-only surface still allows zero usage. */
-    CHECK(nv_va_surface_pool_create(&pool, dev, &policy, VA_RT_FORMAT_YUV420,
+    CHECK(nv_va_surface_pool_create(&pool, &drv, VA_RT_FORMAT_YUV420,
                                     640, 360, NULL, 0, 1, &id) ==
           VA_STATUS_SUCCESS);
     surface = nv_va_surface_pool_get(&pool, id);
@@ -309,7 +308,8 @@ static void test_policy_usage(rm_device *dev)
     CHECK(nv_va_surface_pool_destroy(&pool, &id, 1) == VA_STATUS_SUCCESS);
 
     /* A modifier list excluding the native modifier selects generic linear. */
-    nv_presentation_init(&policy, dev, NV_PRESENTATION_SAME_GPU, &info, false);
+    nv_presentation_init(&drv.presentation, dev, NV_PRESENTATION_SAME_GPU,
+                         &info, false);
     uint64_t modifiers[] = { DRM_FORMAT_MOD_LINEAR };
     VADRMFormatModifierList lists = {
         .num_modifiers = 1, .modifiers = modifiers,
@@ -321,7 +321,7 @@ static void test_policy_usage(rm_device *dev)
             .value.p = &lists,
         },
     };
-    CHECK(nv_va_surface_pool_create(&pool, dev, &policy, VA_RT_FORMAT_YUV420,
+    CHECK(nv_va_surface_pool_create(&pool, &drv, VA_RT_FORMAT_YUV420,
                                     640, 360, &attr, 1, 1, &id) ==
           VA_STATUS_SUCCESS);
     surface = nv_va_surface_pool_get(&pool, id);

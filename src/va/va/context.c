@@ -170,7 +170,7 @@ VAStatus nv_va_context_pool_create(nv_driver *drv, VAConfigID config_id,
     obj->flags = flag;
 
     pthread_mutex_lock(&drv->lock);
-    status = nv_va_pool_insert(&drv->contexts, obj, context);
+    status = nv_va_pool_insert(drv, &drv->contexts, obj, context);
     if (status == VA_STATUS_SUCCESS) {
         obj->id = *context;
     }

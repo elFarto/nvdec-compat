@@ -271,7 +271,7 @@ VAStatus nv_va_config_pool_create(nv_driver *drv, VAProfile profile,
     config->desc.rt_formats = formats;
 
     pthread_mutex_lock(&drv->lock);
-    VAStatus status = nv_va_pool_insert(&drv->configs, config, config_id);
+    VAStatus status = nv_va_pool_insert(drv, &drv->configs, config, config_id);
     pthread_mutex_unlock(&drv->lock);
     if (status != VA_STATUS_SUCCESS) {
         free(config);

@@ -58,7 +58,7 @@ VAStatus nv_va_buffer_pool_create(nv_driver *drv, VAContextID context,
     VAStatus status = VA_STATUS_ERROR_INVALID_CONTEXT;
     pthread_mutex_lock(&drv->lock);
     if (nv_va_pool_get(&drv->contexts, context)) {
-        status = nv_va_pool_insert(&drv->buffers, buffer, buf_id);
+        status = nv_va_pool_insert(drv, &drv->buffers, buffer, buf_id);
     }
     pthread_mutex_unlock(&drv->lock);
     if (status != VA_STATUS_SUCCESS) {

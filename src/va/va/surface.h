@@ -6,20 +6,14 @@
 
 #include <va/va.h>
 
+#include "pool.h"
 #include "rm/device.h"
 #include "video/presentation.h"
 #include "video/surface.h"
 
-typedef struct nv_va_surface_slot {
-    nv_surface *surface;
-    uint32_t generation;
-} nv_va_surface_slot;
-
 typedef struct nv_va_surface_pool {
     pthread_mutex_t lock;
-    nv_va_surface_slot *slots;
-    uint32_t capacity;
-    uint32_t live;
+    nv_va_pool objects;
 } nv_va_surface_pool;
 
 int nv_va_surface_pool_init(nv_va_surface_pool *pool);
@@ -30,8 +24,7 @@ VAStatus nv_va_surface_desc_parse(const rm_device *dev, uint32_t format,
                                   const VASurfaceAttrib *attribs,
                                   uint32_t num_attribs, uint32_t index,
                                   nv_surface_desc *out);
-VAStatus nv_va_surface_pool_create(nv_va_surface_pool *pool, rm_device *dev,
-                                   const nv_presentation_policy *policy,
+VAStatus nv_va_surface_pool_create(nv_va_surface_pool *pool, nv_driver *drv,
                                    uint32_t format, uint32_t width,
                                    uint32_t height,
                                    const VASurfaceAttrib *attribs,

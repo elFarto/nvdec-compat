@@ -116,7 +116,7 @@ int main(void)
     nv_driver drv = { .rm = &dev };
     VASurfaceID ids[3];
     CHECK(!nv_va_surface_pool_init(&drv.surfaces));
-    CHECK(!nv_va_surface_pool_create(&drv.surfaces, &dev, NULL,
+    CHECK(!nv_va_surface_pool_create(&drv.surfaces, &drv,
                                      VA_RT_FORMAT_YUV420,
                                      448, 288, NULL, 0, 3, ids));
     check_fields(&drv, ids[2]);
