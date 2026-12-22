@@ -50,26 +50,43 @@ The [GTX 760 trace](nvdec-compat.md#gtx-760-trace-on-r470) uses the split MSVLD/
 
 The compact descriptor maps the public fields directly: strides and plane offsets, `trd`/`trb`, motion-vector range, rounding, picture type and flags. The trace also supplies the constant `+0x2c = 0x5a000` and `+0x30 = 0x2d0` words, named `unknown1` and `unknown2` until their meaning is established. The path shares the three-surface display-order comparison with the modern decoder and waits before comparing surfaces. On the GTX 760 with R470.256.02, the I/P fixture matched VDPAU exactly. The I/P/B fixture differed by one NV12 byte with an absolute delta of 3 across 16 frames. This occurred with both the original segmented and corrected contiguous MSVLD stream descriptors. Both fixtures passed the standard FFmpeg comparison.
 
-## VA-API on NVDEC
+## VA-API on NVDEC and MSPDEC
 
-The [VA frontend](../src/va/va/decode/mpeg4.c) accepts progressive Simple and Advanced Simple I/P/B pictures with H.263 quantization and one complete slice buffer per picture. FFmpeg starts the slice at the byte containing the first macroblock. The frontend reconstructs a VOP start code and header, choosing the unary time-base length to land on the supplied macroblock bit offset. Only the byte shared by header and payload needs merging. The VA TRB and TRD values supply direct prediction timing. FFmpeg handles display order.
+The [VA frontend](../src/va/va/decode/mpeg4.c) accepts Simple and Advanced Simple I/P/B pictures. Each picture has one logical VA slice, which can arrive in fragments and contain multiple resynchronization packets. FFmpeg starts the slice at the byte containing the first macroblock. The frontend reconstructs a VOP start code and header, choosing the unary time-base length to land on the supplied macroblock bit offset. Only the byte shared by header and payload needs merging. The VA TRB and TRD values supply direct prediction timing. FFmpeg handles display order.
 
 The [NVDEC backend](../src/va/nvdec/mpeg4_nvdec.c) keeps co-located data in decoder-owned VRAM across bitstream reallocations. It reserves three history units per macroblock column and budgets 256 bytes per macroblock with an even row count for co-located data. This is a conservative allocation, and the minimum has not been established. Native presentation shares the NV12 reconstruction allocation.
 
-Run the [EGL check](../tests/check-va-mpeg4.sh) after generating the compat samples. It needs FFmpeg with the libxvid encoder.
+The [Kepler backend](../src/va/nvdec/mpeg4_mspdec.c) shares the [compact descriptors](../src/common/msvld_mpeg4.h) with compat. The split path uses a 1024-byte MSVLD bucket and separate MSPDEC history. The co-located allocation uses 192 bytes per macroblock with an even row count, rounded up to 256 bytes, following R470 libnvcuvid at 0x1dc10. The two unknown descriptor fields are set to twice that aligned size in bytes and the size in 256-byte units, respectively. These formulas reproduce the 640×360 trace and passed the other tested sizes. Their exact meanings remain uncertain. MSPPP weaves the reconstructed fields into a pitch-linear NV12 presentation allocation. Neither backend deinterlaces the picture.
+
+Both paths accept MPEG quantization and convert VA matrices from zigzag to raster order. The context retains each matrix after a successful submission. The VOP header includes field order and alternate scan when interlaced. The reconstructed header and firmware descriptor both use the original picture type, as seen in the R620 CUVID trace.
+
+### Verification
+
+Run the [EGL check](../tests/check-va-mpeg4.sh) after generating the compat samples. It needs Python 3 and FFmpeg with the libxvid encoder.
 
 ```sh
 tests/check-va-mpeg4.sh build /dev/dri/renderD128
+# Optional exact comparison of two more field-predicted B streams on a single NVIDIA GPU
+NV_TEST_MPEG4_FIELD_B=cuvid tests/check-va-mpeg4.sh build /dev/dri/renderD128
 ```
 
-On RTX 5070 with R620.85.02, all 106 displayed frames passed the per-sample limit of 3 against FFmpeg software decoding with `-idct xvid`. Both compat streams also matched the saved VDPAU NV12 references exactly. The test imports both planes through EGL and checks every visible byte in display order. Other codecs retain exact comparison by default.
+The default suite checks every visible byte of both EGL-imported planes in display order against single-thread FFmpeg software decoding with `-idct xvid`. The maximum allowed difference is 3 out of 255. Other codecs retain exact comparison by default. The same 266 frames passed on RTX 5070, GTX 1060 and GTX 760. The 1060 and 760 also passed exporting to one another and to Intel HD 4600.
 
-| Input | Displayed frames | Mean absolute NV12 error |
-|---|---:|---:|
-| Simple I/P | 12 | 0.013376 |
-| Advanced Simple I/P/B | 16 | 0.006404 |
-| DIVX and DX50 AVI remuxes | 16 each | 0.006404 |
-| libxvid 352×288 AVI | 34 | 0.010699 |
-| Advanced Simple 1920×1080 | 12 | 0.004890 |
+| Input | Displayed frames |
+|---|---:|
+| Simple I/P and Advanced Simple I/P/B | 12 + 16 |
+| DIVX and DX50 AVI remuxes | 16 each |
+| libxvid 352×288 AVI with packed B pictures | 34 |
+| Advanced Simple 1920×1080 | 12 |
+| MPEG quantization, custom matrices, quarter-pel, resync packets, combined options | 16 each |
+| Alternate scan | 16 |
+| Top-first and bottom-first I/P with field motion estimation | 16 each |
+| Top-first and bottom-first I/P/B with interlaced DCT | 16 each |
 
-The AVI remuxes test FourCC handling only. Packed DivX, DivX-specific rounding, legacy DivX 3, interlacing, sprite prediction, quarter-pel, data partitioning and MPEG quantization remain outside this coverage.
+The remuxes test FourCC handling. The Xvid test checks for two VOPs in one AVI packet. FFmpeg handles packed-picture reordering before VA submission. VA does not convey a DivX encoder version or its vendor-specific rounding quirks.
+
+### Remaining differences
+
+* With both field motion estimation and B pictures enabled, the 5070 matched CUVID exactly on 32 additional displayed frames. FFmpeg software differs on some B pictures on all three cards. Use `NV_TEST_MPEG4_FIELD_B=software` to reproduce the first failure. On a separate 640×360 testsrc2 stream with `-flags +ildct+ilme -top 1 -bf 2`, single-thread software had a peak delta of 54 against CUVID. Automatic threading raised it to 216. The source of the residual difference is unresolved. VA supplies one TRB/TRD pair. The driver also uses it for field prediction, which has only been tested with unit timestamp increments.
+* A GMC-enabled VOL can contain ordinary I/P/B pictures. Actual sprite VOPs are rejected. A libxvid pan (`testsrc2=size=960x360:rate=25,crop=640:360:8*n:0`, 25 frames, `-gmc 1 -bf 0 -q:v 3`) produced 11 S pictures. On the first S picture, CUVID differed from software by up to 228. No trajectory binding was identified.
+* Short headers, data partitioning, reversible VLC, OBMC, multiple independently submitted video packets and legacy DivX 3 remain unsupported.

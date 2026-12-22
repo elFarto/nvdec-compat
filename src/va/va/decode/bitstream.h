@@ -10,4 +10,6 @@ VAStatus nv_va_bitstream_slice(nv_bitstream *stream, const uint8_t *data,
 VAStatus nv_va_bitstream_finish(nv_bitstream *stream, const uint8_t *trailer,
                                  size_t size);
 
+void nv_va_raster_order(uint8_t dst[64], const uint8_t src[64]);
+
 #endif

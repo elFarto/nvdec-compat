@@ -26,7 +26,8 @@ static void check_alignment(unsigned offset, unsigned resolution, unsigned time_
     const nv_va_codec_ops *ops = &nv_va_mpeg4_ops;
     nv_surface target = { .width = 320, .height = 240, .fourcc = DRM_FORMAT_NV12 };
     nv_va_context ctx = { .width = 320, .height = 240, .picture = calloc(1, ops->picture_size) };
-    CHECK(ctx.picture);
+    ctx.state = calloc(1, ops->state_size);
+    CHECK(ctx.picture && ctx.state);
     ctx.picture->target = &target;
     CHECK(ops->begin(&ctx) == VA_STATUS_SUCCESS);
 
@@ -38,9 +39,26 @@ static void check_alignment(unsigned offset, unsigned resolution, unsigned time_
     };
     nv_va_buffer param = { .type = VAPictureParameterBufferType, .count = 1,
                            .size = sizeof params, .data = &params };
-    params.vol_fields.bits.interlaced = 1;
+    params.vol_fields.bits.data_partitioned = 1;
     CHECK(ops->process_buffer(&ctx, &param) == VA_STATUS_ERROR_UNIMPLEMENTED);
-    params.vol_fields.bits.interlaced = 0;
+    params.vol_fields.bits.data_partitioned = 0;
+    params.vol_fields.bits.sprite_enable = 2;
+    params.vop_fields.bits.vop_coding_type = 3;
+    params.vop_fcode_forward = 1;
+    CHECK(ops->process_buffer(&ctx, &param) == VA_STATUS_ERROR_UNIMPLEMENTED);
+    params.vop_fields.bits.vop_coding_type = MPEG4_I;
+    params.vol_fields.bits.quant_type = 1;
+    params.vol_fields.bits.quarter_sample = 1;
+    params.vol_fields.bits.interlaced = offset & 1;
+    params.vop_fields.bits.top_field_first = 1;
+    params.vop_fields.bits.alternate_vertical_scan_flag = 1;
+    VAIQMatrixBufferMPEG4 iq = { .load_intra_quant_mat = 1 };
+    for (unsigned i = 0; i < 64; ++i) {
+        iq.intra_quant_mat[i] = i + 1;
+    }
+    nv_va_buffer matrix = { .type = VAIQMatrixBufferType, .count = 1,
+                            .size = sizeof iq, .data = &iq };
+    CHECK(ops->process_buffer(&ctx, &matrix) == VA_STATUS_SUCCESS);
     CHECK(ops->process_buffer(&ctx, &param) == VA_STATUS_SUCCESS);
     uint8_t bytes[] = { 0, 0xff, 0xa5, 0x76, 0x89, 0 };
     VASliceParameterBufferMPEG4 slice = {
@@ -51,10 +69,22 @@ static void check_alignment(unsigned offset, unsigned resolution, unsigned time_
                         .size = sizeof slice, .data = &slice };
     nv_va_buffer data = { .type = VASliceDataBufferType, .count = 1,
                           .size = sizeof bytes, .data = bytes };
+    if (offset & 2) {
+        slice.slice_data_size = 2;
+        slice.slice_data_flag = VA_SLICE_DATA_FLAG_BEGIN;
+        CHECK(ops->process_buffer(&ctx, &sp) == VA_STATUS_SUCCESS);
+        CHECK(ops->process_buffer(&ctx, &data) == VA_STATUS_SUCCESS);
+        slice.slice_data_offset = 3;
+        slice.slice_data_flag = VA_SLICE_DATA_FLAG_END;
+    }
     CHECK(ops->process_buffer(&ctx, &sp) == VA_STATUS_SUCCESS);
     CHECK(ops->process_buffer(&ctx, &data) == VA_STATUS_SUCCESS);
     CHECK(ops->finish(&ctx) == VA_STATUS_SUCCESS);
 
+    const nvdec_mpeg4_pic_s *setup = &((nv_picture_mpeg4 *)ctx.picture)->setup;
+    CHECK(setup->quarter_sample && setup->quant_type);
+    CHECK(setup->intra_quant_mat[8] == 3 && setup->nonintra_quant_mat[63] == 33);
+    CHECK(setup->interlaced == (offset & 1));
     const nv_bitstream *stream = &ctx.picture->stream;
     CHECK(stream->count == 1 && stream->size >= 24);
     const uint8_t *vop = stream->data;
@@ -68,6 +98,9 @@ static void check_alignment(unsigned offset, unsigned resolution, unsigned time_
     CHECK(read_bits(vop, &pos, time_bits) == 0);
     CHECK(read_bits(vop, &pos, 2) == 3);
     CHECK(read_bits(vop, &pos, 3) == 6);
+    if (setup->interlaced) {
+        CHECK(read_bits(vop, &pos, 2) == 3);
+    }
     CHECK(read_bits(vop, &pos, 5) == 17);
     CHECK(pos % 8 == offset);
     CHECK(read_bits(vop, &pos, 24 - offset) == (0xa57689u & (0xffffffu >> offset)));
@@ -77,6 +110,7 @@ static void check_alignment(unsigned offset, unsigned resolution, unsigned time_
     free(stream->data);
     free(stream->offsets);
     free(ctx.picture);
+    free(ctx.state);
 }
 
 int main(void)

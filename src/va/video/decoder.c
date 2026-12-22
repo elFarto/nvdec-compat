@@ -3,6 +3,7 @@
 #include "nvdec/mpeg2_mspdec.h"
 #include "nvdec/mpeg2_nvdec.h"
 #include "nvdec/mpeg4_nvdec.h"
+#include "nvdec/mpeg4_mspdec.h"
 #include "nvdec/vc1_nvdec.h"
 #include "nvdec/h264_mspdec.h"
 #include "nvdec/h264_nvdec.h"
@@ -14,6 +15,7 @@ const nv_decoder_ops *nv_decoder_select(enum nv_decode_codec codec,
     static const nv_decoder_ops *const backends[] = {
         &nv_mpeg2_nvdec_ops,
         &nv_mpeg4_nvdec_ops,
+        &nv_mpeg4_mspdec_ops,
         &nv_mpeg2_mspdec_ops,
         &nv_vc1_nvdec_ops,
         &nv_h264_nvdec_ops,

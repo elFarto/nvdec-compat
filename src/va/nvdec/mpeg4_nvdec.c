@@ -52,9 +52,7 @@ static int mpeg4_nvdec_decode(nv_decoder *dec, const nv_picture *picture,
     *p = pic->setup;
     p->tileFormat = 1; /* KBL */
     p->gob_height = 0; /* two GOBs */
-    /* VDPAU uses ptype zero for both reference VOPs on C2B0 and CFB0. */
     bool b_vop = pic->setup.ptype == MPEG4_B;
-    p->ptype = b_vop ? MPEG4_B : MPEG4_I;
     p->scratch_pic_buffer_size = scratch;
     p->HistBufferSize = history_units;
     p->FrameStride[0] = y->pitch;

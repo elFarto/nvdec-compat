@@ -4,16 +4,51 @@
 #include "video/mpeg4.h"
 
 #include <drm_fourcc.h>
+#include <string.h>
+
+typedef struct mpeg4_matrices {
+    uint8_t intra[64], nonintra[64];
+} mpeg4_matrices;
 
 typedef struct mpeg4_picture {
     nv_picture_mpeg4 hw;
     VASliceParameterBufferMPEG4 slice;
+    mpeg4_matrices matrices;
     unsigned threshold;
     bool have_params, have_slice;
 } mpeg4_picture;
 
 static VAStatus begin(nv_va_context *ctx)
 {
+    mpeg4_picture *pic = (mpeg4_picture *)ctx->picture;
+    const mpeg4_matrices *saved = ctx->state;
+    if (saved->intra[0]) {
+        pic->matrices = *saved;
+    } else {
+        /* MPEG-4 Visual default matrices in raster order. */
+        pic->matrices = (mpeg4_matrices){
+            .intra = {
+                 8, 17, 18, 19, 21, 23, 25, 27,
+                17, 18, 19, 21, 23, 25, 27, 28,
+                20, 21, 22, 23, 24, 26, 28, 30,
+                21, 22, 23, 24, 26, 28, 30, 32,
+                22, 23, 24, 26, 28, 30, 32, 35,
+                23, 24, 26, 28, 30, 32, 35, 38,
+                25, 26, 28, 30, 32, 35, 38, 41,
+                27, 28, 30, 32, 35, 38, 41, 45,
+            },
+            .nonintra = {
+                16, 17, 18, 19, 20, 21, 22, 23,
+                17, 18, 19, 20, 21, 22, 23, 24,
+                18, 19, 20, 21, 22, 23, 24, 25,
+                19, 20, 21, 22, 23, 24, 26, 27,
+                20, 21, 22, 23, 25, 26, 27, 28,
+                21, 22, 23, 24, 26, 27, 28, 30,
+                22, 23, 24, 26, 27, 28, 30, 31,
+                23, 24, 25, 27, 28, 30, 31, 33,
+            },
+        };
+    }
     return ctx->picture->target->fourcc == DRM_FORMAT_NV12 ?
            VA_STATUS_SUCCESS : VA_STATUS_ERROR_INVALID_SURFACE;
 }
@@ -33,8 +68,10 @@ static VAStatus parameters(nv_va_context *ctx, const VAPictureParameterBufferMPE
                              params->TRB <= 0 || params->TRB >= params->TRD))) {
         return VA_STATUS_ERROR_INVALID_PARAMETER;
     }
-    if (vol.short_video_header || vol.chroma_format != 1 || vol.interlaced ||
-        !vol.obmc_disable || vol.sprite_enable || vol.quant_type || vol.quarter_sample ||
+    /* GMC-capable VOLs can still carry ordinary I/P/B pictures.
+     * Neither firmware setup has trajectory fields for an S-VOP. */
+    if (vol.short_video_header || vol.chroma_format != 1 ||
+        !vol.obmc_disable || (vol.sprite_enable && vol.sprite_enable != 2) ||
         vol.data_partitioned || vol.reversible_vlc || params->quant_precision != 5 ||
         type > MPEG4_B) {
         return VA_STATUS_ERROR_UNIMPLEMENTED;
@@ -64,6 +101,11 @@ static VAStatus parameters(nv_va_context *ctx, const VAPictureParameterBufferMPE
         .FrameWidth = base->coded.width, .FrameHeight = base->coded.height,
         .width = base->coded.width, .height = base->coded.height,
         .vop_time_increment_bitcount = bits,
+        .quant_type = vol.quant_type,
+        .quarter_sample = vol.quarter_sample,
+        .interlaced = vol.interlaced,
+        .top_field_flag = vol.interlaced && vop.top_field_first,
+        .alternate_vertical_scan_flag = vol.interlaced && vop.alternate_vertical_scan_flag,
         .resync_marker_disable = vol.resync_marker_disable,
         .trd = { params->TRD, type == MPEG4_B ? params->TRD : 0 },
         .trb = { type == MPEG4_B ? params->TRB : 0, type == MPEG4_B ? params->TRB : 0 },
@@ -91,8 +133,15 @@ static VAStatus slice_data(mpeg4_picture *pic, const uint8_t *data, size_t size)
     pic->have_slice = false;
     data += s->slice_data_offset;
     size = s->slice_data_size;
-    if (stream->size || s->macroblock_number || s->slice_data_flag != VA_SLICE_DATA_FLAG_ALL) {
+    if (stream->fragment_open) {
+        return nv_va_bitstream_slice(stream, data, size, s->slice_data_flag);
+    }
+    if (stream->size || s->macroblock_number) {
         return VA_STATUS_ERROR_UNIMPLEMENTED;
+    }
+    bool fragmented = s->slice_data_flag == VA_SLICE_DATA_FLAG_BEGIN;
+    if (!fragmented && s->slice_data_flag != VA_SLICE_DATA_FLAG_ALL) {
+        return VA_STATUS_ERROR_INVALID_PARAMETER;
     }
     if (s->quant_scale < 1 || s->quant_scale > 31 || s->macroblock_offset >= 8ull * size) {
         return VA_STATUS_ERROR_INVALID_PARAMETER;
@@ -104,7 +153,7 @@ static VAStatus slice_data(mpeg4_picture *pic, const uint8_t *data, size_t size)
     unsigned time_bits = p->vop_time_increment_bitcount;
     unsigned type = p->ptype;
     unsigned length = 2 + 1 + 1 + time_bits + 1 + 1 + (type == MPEG4_P) +
-                      3 + 5 + 3 * (type != MPEG4_I) + 3 * (type == MPEG4_B);
+                      3 + 2 * p->interlaced + 5 + 3 * (type != MPEG4_I) + 3 * (type == MPEG4_B);
     unsigned modulo = (skip + 8 - length % 8) % 8;
     uint64_t bits = ((uint64_t)type << modulo) | ((1u << modulo) - 1);
     bits = (bits << 2) | 1; /* end of unary code and marker */
@@ -112,7 +161,11 @@ static VAStatus slice_data(mpeg4_picture *pic, const uint8_t *data, size_t size)
     if (type == MPEG4_P) {
         bits = (bits << 1) | p->rnd;
     }
-    bits = (bits << 8) | (pic->threshold << 5) | s->quant_scale;
+    bits = (bits << 3) | pic->threshold;
+    if (p->interlaced) {
+        bits = (bits << 2) | (p->top_field_flag << 1) | p->alternate_vertical_scan_flag;
+    }
+    bits = (bits << 5) | s->quant_scale;
     if (type != MPEG4_I) {
         bits = (bits << 3) | p->vop_fcode_forward;
     }
@@ -128,7 +181,8 @@ static VAStatus slice_data(mpeg4_picture *pic, const uint8_t *data, size_t size)
     if (status != VA_STATUS_SUCCESS) {
         return status;
     }
-    status = nv_va_bitstream_slice(stream, data, size, VA_SLICE_DATA_FLAG_END);
+    status = nv_va_bitstream_slice(stream, data, size, fragmented ?
+                                   VA_SLICE_DATA_FLAG_MIDDLE : VA_SLICE_DATA_FLAG_END);
     if (status == VA_STATUS_SUCCESS && skip) {
         stream->data[4 + bytes] = (bits << (8 - skip)) | (*data & (0xffu >> skip));
     }
@@ -144,6 +198,19 @@ static VAStatus process_buffer(nv_va_context *ctx, const nv_va_buffer *buffer)
             return VA_STATUS_ERROR_INVALID_BUFFER;
         }
         return parameters(ctx, buffer->data);
+    case VAIQMatrixBufferType: {
+        if (buffer->count != 1 || buffer->size != sizeof(VAIQMatrixBufferMPEG4)) {
+            return VA_STATUS_ERROR_INVALID_BUFFER;
+        }
+        const VAIQMatrixBufferMPEG4 *iq = buffer->data;
+        if (iq->load_intra_quant_mat) {
+            nv_va_raster_order(pic->matrices.intra, iq->intra_quant_mat);
+        }
+        if (iq->load_non_intra_quant_mat) {
+            nv_va_raster_order(pic->matrices.nonintra, iq->non_intra_quant_mat);
+        }
+        return VA_STATUS_SUCCESS;
+    }
     case VASliceParameterBufferType:
         if (pic->have_slice || buffer->count != 1 || buffer->size != sizeof pic->slice) {
             return VA_STATUS_ERROR_INVALID_BUFFER;
@@ -166,6 +233,10 @@ static VAStatus finish(nv_va_context *ctx)
         return VA_STATUS_ERROR_INVALID_PARAMETER;
     }
     VAStatus status = nv_va_bitstream_finish(&ctx->picture->stream, padding, sizeof padding);
+    if (pic->hw.setup.quant_type) {
+        memcpy(pic->hw.setup.intra_quant_mat, pic->matrices.intra, 64);
+        memcpy(pic->hw.setup.nonintra_quant_mat, pic->matrices.nonintra, 64);
+    }
     pic->hw.setup.stream_len = ctx->picture->stream.size;
     pic->hw.setup.slice_count = 1;
     return status;
@@ -173,11 +244,14 @@ static VAStatus finish(nv_va_context *ctx)
 
 static void release(nv_va_context *ctx, bool submitted)
 {
-    (void)ctx;
-    (void)submitted;
+    if (submitted) {
+        const mpeg4_picture *pic = (mpeg4_picture *)ctx->picture;
+        *(mpeg4_matrices *)ctx->state = pic->matrices;
+    }
 }
 
 const nv_va_codec_ops nv_va_mpeg4_ops = {
+    .state_size = sizeof(mpeg4_matrices),
     .picture_size = sizeof(mpeg4_picture),
     .surface_attributes = nv_va_nv12_attributes,
     .begin = begin,

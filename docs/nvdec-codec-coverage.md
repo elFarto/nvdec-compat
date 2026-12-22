@@ -13,7 +13,7 @@ A separate [284×160 native EGL sweep](nvdec-small-surfaces.md) tests shared lum
 | --- | --- | --- | --- |
 | MPEG-1 Video | 8-bit 4:2:0 MPEG-1 | MPEG-1 from feature set C | Historical. Progressive I/P/B and native NV12 EGL import verified |
 | MPEG-2 Video | Simple and Main, 8-bit 4:2:0 | Simple and Main from C | Partial. Progressive Main-style I/P and I/P/B fixtures |
-| MPEG-4 Part 2 | Simple and Advanced Simple, 8-bit 4:2:0 | Simple, Advanced Simple and DivX 4/5 QMobile, Mobile, Home Theater and HD 1080p from C | Partial. Progressive Simple I/P and Advanced Simple I/P/B with native NV12 EGL import |
+| MPEG-4 Part 2 | Simple and Advanced Simple, 8-bit 4:2:0 | Simple, Advanced Simple and DivX 4/5 QMobile, Mobile, Home Theater and HD 1080p from C | Partial. VA-API Simple and Advanced Simple I/P/B, packed Xvid, quarter-pel, matrices and interlacing through EGL |
 | VC-1 | Simple, Main and Advanced, 8-bit 4:2:0. Include WMV3 and Advanced Profile framing in the test plan | Simple, Main and Advanced from C | Partial. VA-API verified progressive Simple/Main I/P and progressive and interlaced Advanced Profile through EGL. Main Profile P/B differences from FFmpeg 8.1.4 traced to software decoding |
 | H.264 / AVC | Baseline, Main and High at 8-bit 4:2:0. Blackwell adds High 10 and High 4:2:2, with MBAFF excluded for those added profiles | Main, High, Constrained Baseline, Progressive High and Constrained High from C. Baseline and Extended have partial acceleration and documented syntax exclusions | Partial. 8-bit Constrained Baseline, Main and High I/P/B including PAFF and MBAFF verified through VA-API and native EGL |
 | H.265 / HEVC | Main/Main 10/Main 12 at 4:2:0, 4:4:4 at 8/10/12 on supporting GPUs, and 4:2:2 on Blackwell. SDK profile table names Main 4:2:2 10/12 and excludes YUV400. Probe 8-bit 4:2:2 separately | Main/Main 10 from F, Main 12 from G, Main 4:4:4, Main 4:4:4 10 and Main 4:4:4 12 from J | Partial. Progressive Main I/P and native NV12 EGL import verified |
@@ -78,23 +78,25 @@ The native EGL suite compares rendered RGB against dav1d. On RTX 5070 all 191 di
 
 The direct suite uses two moving 640×360 elementary streams and imports the original NV12 VRAM into EGL. GP106 on 580.196.11 and GB205 on 615.78.08 each matched VDPAU in display order with zero differing RGB pixels across all 12 Simple and 16 Advanced Simple frames, including ten B-VOPs. [MPEG-4 Part 2 implementation and verification](mpeg4-nvdec.md) The GK104 R470 split-engine path implements the compact MSVLD/MSPDEC descriptors from the [GTX 760 trace](nvdec-compat.md#gtx-760-trace-on-r470) and compares NV12 readback.
 
-The [GTX 760 VA-API backend](vc1-nvdec.md#va-api-on-gtx-760) passed all
-1,538 frames per EGL importer on 470.256.02 with the GTX 760, GTX 1060 and
-Intel HD 4600. MSPPP supports the 566 mapped frames above and another 240
-UV-only frames. NVDEC rejects UV-only mapping before submission.
+The [VA-API suite](mpeg4-nvdec.md#verification) passed 266 displayed frames per path against FFmpeg software through EGL on the 5070, 1060 and 760, including the two older cards presenting to each other and Intel HD 4600.
 
-| Feature to cover | Support and fixture notes |
+| Feature | VA-API coverage |
 | --- | --- |
-| Simple and Advanced Simple profiles, I/P VOPs and reference refresh | Progressive Simple and Advanced Simple I/P verified. Short-header mode, targeted resynchronization and sequence changes remain open |
-| B-VOPs, direct mode and reordering | Advanced Simple B-VOPs, both references, the colocated buffer, temporal distances and display reordering verified. Packed DivX bitstreams, uncoded VOPs and targeted direct-mode coverage remain open |
-| Half-pel and quarter-pel motion, four-vector blocks, chroma rounding | Exercise each path with moving content and distinct chroma |
-| Interlace, field prediction/DCT and field order | Separate fixtures from progressive ASP. Verify presentation independently |
-| H.263 versus MPEG quantization, default/custom matrices and alternate scans | Exercise both quantizer families, matrix loading and coefficient scans |
-| Global motion compensation and sprite VOPs, data partitioning and reversible VLC | NVIDIA explicitly excludes GMC, partitioning and reversible VLC from VDPAU. Native support for those modes and sprite decoding is unknown |
+| Simple and Advanced Simple, I/P/B, resynchronization | Verified including resync packets in one VA slice. Short headers and sequence changes remain open |
+| B-VOPs and display order | Both references, temporal distances and packed Xvid B pictures through FFmpeg verified. DIVX and DX50 remuxes test tags only |
+| Half-pel, quarter-pel and four-vector mode | Quarter-pel and combined four-vector encoder options verified. Individual vector modes and DivX rounding quirks need targeted coverage |
+| Interlace | Both field orders verified for I/P with field motion estimation and I/P/B with interlaced DCT. Field motion estimation combined with B pictures matches CUVID on 5070 but differs from software |
+| Quantization and scans | H.263 and MPEG quantization, default and custom matrices and alternate scan verified |
+| GMC, data partitioning and reversible VLC | VDPAU excludes all three. The VA frontend rejects S pictures, partitioning and reversible VLC. CUVID diverged on the first S picture of the pan fixture |
 
 [NVIDIA VDPAU limitations](https://download.nvidia.com/XFree86/Linux-x86_64/615.78.08/README/vdpausupport.html) · [MPEG-4 firmware descriptor](../open-gpu-doc/classes/video/nvdec_drv.h#L1213)
 
 ## VC-1
+
+The [GTX 760 VA-API backend](vc1-nvdec.md#va-api-on-gtx-760) passed all
+1,538 frames per EGL importer on 470.256.02 with the GTX 760, GTX 1060 and
+Intel HD 4600. MSPPP supports the 566 mapped frames above and another 240
+UV-only frames. NVDEC rejects UV-only mapping before submission.
 
 The [VA-API driver](vc1-nvdec.md#va-api-on-rtx-5070) on GB205 with
 620.85.02 passed 135 frames across four progressive Advanced Profile
