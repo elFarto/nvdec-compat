@@ -4,6 +4,7 @@
 
 #include <ctrl/ctrl0080/ctrl0080nvdec.h>
 
+#include "../../common/nvdec_caps.h"
 #include "device.h"
 #include "transport.h"
 
@@ -93,7 +94,8 @@ static const nv_decode_caps
                             [NV_DECODE_CODEC_VC1] = DECODE_CAP(2048, 2048, 8, CHROMA_420),
                             [NV_DECODE_CODEC_H264] = DECODE_CAP(4096, 4096, 8, CHROMA_420),
                             [NV_DECODE_CODEC_HEVC] = DECODE_CAP(8192, 8192, 12, CHROMA_420),
-                            [NV_DECODE_CODEC_VP8] = DECODE_CAP(8192, 8192, 8, CHROMA_420),
+                            /* Product support is filtered by caps[4] bit 2. */
+                            [NV_DECODE_CODEC_VP8] = DECODE_CAP(4096, 4096, 8, CHROMA_420),
                             [NV_DECODE_CODEC_VP9] = DECODE_CAP(8192, 8192, 12, CHROMA_420),
                         },
                 },
@@ -108,7 +110,7 @@ static const nv_decode_caps
                             [NV_DECODE_CODEC_VC1] = DECODE_CAP(2048, 2048, 8, CHROMA_420),
                             [NV_DECODE_CODEC_H264] = DECODE_CAP(4096, 4096, 8, CHROMA_420),
                             [NV_DECODE_CODEC_HEVC] = DECODE_CAP(8192, 8192, 12, CHROMA_420),
-                            [NV_DECODE_CODEC_VP8] = DECODE_CAP(8192, 8192, 8, CHROMA_420),
+                            [NV_DECODE_CODEC_VP8] = DECODE_CAP(4096, 4096, 8, CHROMA_420),
                             [NV_DECODE_CODEC_VP9] = DECODE_CAP(8192, 8192, 12, CHROMA_420),
                         },
                 },
@@ -123,7 +125,7 @@ static const nv_decode_caps
                             [NV_DECODE_CODEC_VC1] = DECODE_CAP(2048, 2048, 8, CHROMA_420),
                             [NV_DECODE_CODEC_H264] = DECODE_CAP(4096, 4096, 8, CHROMA_420),
                             [NV_DECODE_CODEC_HEVC] = DECODE_CAP(8192, 8192, 12, CHROMA_420_444),
-                            [NV_DECODE_CODEC_VP8] = DECODE_CAP(8192, 8192, 8, CHROMA_420),
+                            [NV_DECODE_CODEC_VP8] = DECODE_CAP(4096, 4096, 8, CHROMA_420),
                             [NV_DECODE_CODEC_VP9] = DECODE_CAP(8192, 8192, 12, CHROMA_420),
                         },
                 },
@@ -138,7 +140,7 @@ static const nv_decode_caps
                             [NV_DECODE_CODEC_VC1] = DECODE_CAP(2048, 2048, 8, CHROMA_420),
                             [NV_DECODE_CODEC_H264] = DECODE_CAP(4096, 4096, 8, CHROMA_420),
                             [NV_DECODE_CODEC_HEVC] = DECODE_CAP(8192, 8192, 12, CHROMA_420_444),
-                            [NV_DECODE_CODEC_VP8] = DECODE_CAP(8192, 8192, 8, CHROMA_420),
+                            [NV_DECODE_CODEC_VP8] = DECODE_CAP(4096, 4096, 8, CHROMA_420),
                             [NV_DECODE_CODEC_VP9] = DECODE_CAP(8192, 8192, 12, CHROMA_420),
                             [NV_DECODE_CODEC_AV1] = DECODE_CAP(8192, 8192, 10, CHROMA_420),
                         },
@@ -146,13 +148,16 @@ static const nv_decode_caps
 };
 
 static void apply_bsp_caps(nv_decode_caps* out, const uint8_t* caps) {
-   if (caps[2] & 0x01u) {
+   if (nvdec_caps_h264_disabled(caps)) {
       out->codecs[NV_DECODE_CODEC_H264] = (nv_decode_codec_caps){0};
    }
-   if (caps[1] & 0x01u) {
+   if (nvdec_caps_hevc_disabled(caps)) {
       out->codecs[NV_DECODE_CODEC_HEVC] = (nv_decode_codec_caps){0};
    }
-   if (!(caps[0] & 0x01u) || !(caps[4] & 0x10u)) {
+   if (!nvdec_caps_vp8_supported(caps)) {
+      out->codecs[NV_DECODE_CODEC_VP8] = (nv_decode_codec_caps){0};
+   }
+   if (!nvdec_caps_vp9_high_supported(caps)) {
       nv_decode_codec_caps* vp9 = &out->codecs[NV_DECODE_CODEC_VP9];
       if (vp9->supported && vp9->max_bit_depth > 8u) {
          vp9->max_bit_depth = 8u;

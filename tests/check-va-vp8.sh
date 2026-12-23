@@ -8,6 +8,17 @@ meson compile -C "$build" va va-mpeg2-egl
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
+# VP8 is not available on every NVDEC product (for example Pascal GP106).
+probe=$(LIBVA_DRIVER_NAME=nvidia LIBVA_DRIVERS_PATH="$build" \
+    ffmpeg -nostdin -v error -filter_threads 1 \
+    -init_hw_device "drm=out:$node" -filter_hw_device out \
+    -hwaccel vaapi -hwaccel_device "$node" -hwaccel_output_format vaapi \
+    -i samples/compat/vp8-ip.ivf -frames:v 1 -f null - 2>&1) || true
+if grep -q "No support for codec vp8 profile" <<<"$probe"; then
+    echo "Skipping VP8 fixtures (hardware does not advertise VAProfileVP8Version0_3)" >&2
+    exit 0
+fi
+
 compare() {
     local input=$1 size=$2 frames=$3 output
     echo "$input"

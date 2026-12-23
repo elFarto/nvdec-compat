@@ -168,6 +168,8 @@ int main(void)
     CHECK(caps.codecs[NV_DECODE_CODEC_VP9].max_height == 8192);
     CHECK(caps.codecs[NV_DECODE_CODEC_VP9].max_bit_depth == 12);
     CHECK(caps.codecs[NV_DECODE_CODEC_VP8].supported);
+    CHECK(caps.codecs[NV_DECODE_CODEC_VP8].max_width == 4096);
+    CHECK(caps.codecs[NV_DECODE_CODEC_VP8].max_height == 4096);
     CHECK(!caps.codecs[NV_DECODE_CODEC_AV1].supported);
 
     CHECK(nv_va_profiles_resolve(&profiles, &dev.profile, &caps, false) == 0);
@@ -312,16 +314,30 @@ int main(void)
     check_no_duplicates(&profiles);
 
     {
-        const uint8_t bsp_all[5] = {0x01, 0x00, 0x00, 0x00, 0x10};
-        const uint8_t bsp_no_h264[5] = {0x01, 0x00, 0x01, 0x00, 0x10};
-        const uint8_t bsp_no_hevc[5] = {0x01, 0x01, 0x00, 0x00, 0x10};
-        const uint8_t bsp_no_vp9_high[5] = {0x00, 0x00, 0x00, 0x00, 0x10};
-        const uint8_t bsp_no_vp9_high_caps4[5] = {0x01, 0x00, 0x00, 0x00, 0x00};
+        const uint8_t bsp_all[5] = {0x01, 0x00, 0x00, 0x00, 0x14};
+        const uint8_t bsp_no_h264[5] = {0x01, 0x00, 0x01, 0x00, 0x14};
+        const uint8_t bsp_no_hevc[5] = {0x01, 0x01, 0x00, 0x00, 0x14};
+        const uint8_t bsp_no_vp9_high[5] = {0x00, 0x00, 0x00, 0x00, 0x14};
+        const uint8_t bsp_no_vp9_high_caps4[5] = {0x01, 0x00, 0x00, 0x00, 0x04};
+        const uint8_t bsp_vp8[5] = {0x01, 0x00, 0x00, 0x00, 0x04};
+        const uint8_t bsp_no_vp8[5] = {0x01, 0x00, 0x00, 0x00, 0x10};
+        const uint8_t bsp_no_vp8_base[5] = {0x00, 0x00, 0x00, 0x00, 0x14};
 
         CHECK(rm_decode_caps_resolve(10, bsp_all, sizeof bsp_all, &caps) == 0);
         CHECK(caps.codecs[NV_DECODE_CODEC_H264].supported);
         CHECK(caps.codecs[NV_DECODE_CODEC_HEVC].supported);
+        CHECK(caps.codecs[NV_DECODE_CODEC_VP8].supported);
         CHECK(caps.codecs[NV_DECODE_CODEC_VP9].max_bit_depth == 12);
+        CHECK(rm_decode_caps_resolve(10, bsp_vp8, sizeof bsp_vp8, &caps) == 0);
+        CHECK(caps.codecs[NV_DECODE_CODEC_VP8].supported);
+        CHECK(rm_decode_caps_resolve(10, bsp_no_vp8, sizeof bsp_no_vp8, &caps) == 0);
+        CHECK(!caps.codecs[NV_DECODE_CODEC_VP8].supported);
+        CHECK(rm_decode_caps_resolve(10, bsp_no_vp8_base, sizeof bsp_no_vp8_base, &caps) == 0);
+        CHECK(!caps.codecs[NV_DECODE_CODEC_VP8].supported);
+        CHECK(rm_decode_caps_resolve(8, bsp_vp8, sizeof bsp_vp8, &caps) == 0);
+        CHECK(caps.codecs[NV_DECODE_CODEC_VP8].supported);
+        CHECK(rm_decode_caps_resolve(8, bsp_no_vp8, sizeof bsp_no_vp8, &caps) == 0);
+        CHECK(!caps.codecs[NV_DECODE_CODEC_VP8].supported);
 
         CHECK(rm_decode_caps_resolve(10, bsp_no_h264, sizeof bsp_no_h264, &caps) == 0);
         CHECK(!caps.codecs[NV_DECODE_CODEC_H264].supported);

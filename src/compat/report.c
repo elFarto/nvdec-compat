@@ -1,4 +1,5 @@
 #include "report.h"
+#include "../common/nvdec_caps.h"
 #include "../nvdec_classes.h"
 #include <stdio.h>
 #include <ctrl/ctrl0080/ctrl0080nvdec.h>
@@ -88,11 +89,11 @@ static const struct {
 static uint32_t decoder_mask(uint32_t arch, const NvU8 *caps)
 {
     uint32_t mask = 0xffd;
-    if (caps[2] & 1)
+    if (nvdec_caps_h264_disabled(caps))
         mask &= ~1u;  /* H.264 */
-    if (!(caps[1] & 1))
+    if (!nvdec_caps_hevc_disabled(caps))
         mask |= 0x7000;  /* HEVC */
-    if ((caps[0] & 1) && (caps[4] & 0x10))
+    if (nvdec_caps_vp9_high_supported(caps))
         mask |= 0x8000;  /* VP9 profile 2 */
     if (arch > NV2080_CTRL_MC_ARCH_INFO_ARCHITECTURE_GA100)
         mask |= 0x10000;  /* AV1 Main */
@@ -208,6 +209,13 @@ void report_gpu(const struct rm_device *rm, struct gpu_info *info, bool details)
             for (unsigned j = 0; j < sizeof caps.capsTbl; ++j)
                 printf("%02x", caps.capsTbl[j]);
         putchar('\n');
+        if (!rc && caps.instanceId == 0 && details) {
+            printf("  NVDEC0 codec caps: H264=%s HEVC=%s VP8=%s VP9-high=%s\n",
+                   nvdec_caps_h264_disabled(caps.capsTbl) ? "no" : "yes",
+                   nvdec_caps_hevc_disabled(caps.capsTbl) ? "no" : "yes",
+                   nvdec_caps_vp8_supported(caps.capsTbl) ? "yes" : "no",
+                   nvdec_caps_vp9_high_supported(caps.capsTbl) ? "yes" : "no");
+        }
         /* The VDPAU model uses instance zero for the device-wide mask. */
         if (!rc && caps.instanceId == 0)
             report_profiles(info, caps.capsTbl, details);

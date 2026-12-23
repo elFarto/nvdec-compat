@@ -50,6 +50,18 @@ units. Luma and chroma methods use the plane bases directly, so the
 descriptor's chroma top and frame offsets stay zero. Firmware status must
 report the full macroblock count. Other bitstream versions remain rejected.
 
+VP8 availability is filtered by the 8-byte NVDEC capability table returned
+by `NV0080_CTRL_CMD_NVDEC_GET_CAPS`. Inspection of libnvcuvid shows that both
+470 and 620 require `capsTbl[0]` bit 0 and `capsTbl[4]` bit 2 (`0x04`): the
+470 `cuvidGetDecoderCaps` VP8 case checks the derived capability byte, and
+the 620 per-NVDEC codec filter reads the same bit. On the RTX 5070
+`capBits` is `0100000016000000` (`capsTbl[4] = 0x16`, bit 2 set). The remote
+GTX 1060 reports `010000000112dfba` on 470 and `0100000002000000` on 580,
+both with bit 2 clear; a forced keyframe reported all 920 macroblocks in
+error with firmware status 42. The capability helper is shared with
+`src/compat/report.c`, which prints the decoded codec bits. CUVID also
+reports VP8's maximum as 4096×4096, not 8192×8192.
+
 Run the native EGL comparison after generating the compat samples:
 
 ```sh
