@@ -5,7 +5,7 @@
 static bool decode_two_plane_layout(const nv_picture* pic, const nv_surface_alloc* dst, bool high_depth_formats) {
    const nv_layout* layout = &dst->layout;
    const nv_plane *y = &layout->planes[0], *uv = &layout->planes[1];
-   bool fourcc_ok = layout->fourcc == DRM_FORMAT_NV12 || (high_depth_formats && (layout->fourcc == DRM_FORMAT_P010 || layout->fourcc == DRM_FORMAT_P012));
+   bool fourcc_ok = high_depth_formats ? nv_format_is_420_8_10_12(layout->fourcc) : layout->fourcc == DRM_FORMAT_NV12;
    if (!dst->exportable || !fourcc_ok || layout->plane_count != 2 || layout->object_count != 1 || y->object_index || uv->object_index ||
        !pic->coded.width || !pic->coded.height || layout->allocation_size > UINT32_MAX || !nv_layout_covers(layout, pic->coded.width, pic->coded.height) ||
        y->pitch < layout->width || (y->pitch & 63) || uv->pitch != y->pitch || y->padded_rows < layout->height ||

@@ -24,6 +24,7 @@
 static unsigned visible_width = 640, visible_height = 360, frames = 36;
 static uint32_t expected_va_fourcc = VA_FOURCC_NV12;
 static uint32_t expected_drm_fourcc = DRM_FORMAT_NV12;
+static const char *format_name = "NV12";
 static unsigned bytes_per_sample = 1;
 static bool format_initialised;
 
@@ -37,14 +38,17 @@ static void initialise_format(void)
     if (!format || !strcmp(format, "nv12")) {
         expected_va_fourcc = VA_FOURCC_NV12;
         expected_drm_fourcc = DRM_FORMAT_NV12;
+        format_name = "NV12";
         bytes_per_sample = 1;
     } else if (!strcmp(format, "p010")) {
         expected_va_fourcc = VA_FOURCC_P010;
         expected_drm_fourcc = DRM_FORMAT_P010;
+        format_name = "P010";
         bytes_per_sample = 2;
     } else if (!strcmp(format, "p012")) {
         expected_va_fourcc = VA_FOURCC_P012;
         expected_drm_fourcc = DRM_FORMAT_P012;
+        format_name = "P012";
         bytes_per_sample = 2;
     } else {
         fprintf(stderr, "unknown NV_TEST_FORMAT %s\n", format);
@@ -390,10 +394,10 @@ VAStatus vaExportSurfaceHandle(VADisplay dpy, VASurfaceID id, uint32_t type,
         eglDestroyContext(display, context);
         eglTerminate(display);
         if (max_delta) {
-            fprintf(stderr, "NV12 peak delta %u, mean absolute error %.6f\n",
-                    peak, (double)total_delta / samples);
+            fprintf(stderr, "%s peak delta %u, mean absolute error %.6f\n",
+                    format_name, peak, (double)total_delta / samples);
         }
-        fprintf(stderr, "Matched %u NV12 frames\n", frame);
+        fprintf(stderr, "Matched %u %s frames\n", frame, format_name);
     }
     return status;
 }

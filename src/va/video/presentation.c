@@ -13,42 +13,38 @@ void nv_presentation_init(nv_presentation_policy* policy, const rm_device* dev, 
    const rm_profile* profile = &dev->profile;
    *policy = (nv_presentation_policy){
        .mode = mode,
-       .nv12_path = NV_PRESENT_GENERIC,
-       .nv12_modifier = DRM_FORMAT_MOD_LINEAR,
+       .path = NV_PRESENT_GENERIC,
+       .tiled_modifier = DRM_FORMAT_MOD_LINEAR,
    };
    if (profile->kind == RM_PROFILE_KEPLER || mode != NV_PRESENTATION_SAME_GPU) {
-      policy->nv12_path = NV_PRESENT_LINEAR_NV12;
+      policy->path = NV_PRESENT_LINEAR_420;
    } else if (consumer && consumer->gpu_id == dev->card.gpu_id && profile->decoder && !profile->reconstruction_class) {
-      policy->nv12_path = NV_PRESENT_TILED_NV12;
+      policy->path = NV_PRESENT_TILED_420;
       policy->split_planes = split_planes && profile->virtual_ranges;
-      policy->nv12_modifier = DRM_FORMAT_MOD_NVIDIA_BLOCK_LINEAR_2D(0, consumer->sector_layout, consumer->page_kind_generation, consumer->generic_page_kind, 1);
+      policy->tiled_modifier = DRM_FORMAT_MOD_NVIDIA_BLOCK_LINEAR_2D(0, consumer->sector_layout, consumer->page_kind_generation, consumer->generic_page_kind, 1);
    }
 }
 
-static bool is_tiled_420(uint32_t fourcc) {
-   return fourcc == DRM_FORMAT_NV12 || fourcc == DRM_FORMAT_P010 || fourcc == DRM_FORMAT_P012;
-}
-
 static enum nv_presentation_layout presentation_path(const nv_presentation_policy* policy, const nv_surface* surface) {
-   if (!is_tiled_420(surface->fourcc)) {
+   if (!nv_format_is_420_8_10_12(surface->fourcc)) {
       return NV_PRESENT_GENERIC;
    }
    /* Only the same-GPU native path has a verified high-bit-depth layout.
     * Other 16-bit surfaces remain generic linear allocations. */
-   if (surface->fourcc != DRM_FORMAT_NV12 && policy->nv12_path != NV_PRESENT_TILED_NV12) {
+   if (surface->fourcc != DRM_FORMAT_NV12 && policy->path != NV_PRESENT_TILED_420) {
       return NV_PRESENT_GENERIC;
    }
    /* A generic linear allocation is fine for export-only usage. Publishing
     * one for decode would pin a destination the native path cannot fill. */
-   if (policy->nv12_path == NV_PRESENT_TILED_NV12 && !(surface->usage & NV_SURFACE_USAGE_DECODE) && !surface_allows_modifier(surface, policy->nv12_modifier)) {
+   if (policy->path == NV_PRESENT_TILED_420 && !(surface->usage & NV_SURFACE_USAGE_DECODE) && !surface_allows_modifier(surface, policy->tiled_modifier)) {
       return NV_PRESENT_GENERIC;
    }
-   return policy->nv12_path;
+   return policy->path;
 }
 
 int nv_presentation_default(const nv_presentation_policy* policy, const nv_surface* surface, nv_surface_alloc* out) {
    enum nv_presentation_layout path = presentation_path(policy, surface);
-   uint64_t modifier = path == NV_PRESENT_TILED_NV12 ? policy->nv12_modifier : DRM_FORMAT_MOD_LINEAR;
+   uint64_t modifier = path == NV_PRESENT_TILED_420 ? policy->tiled_modifier : DRM_FORMAT_MOD_LINEAR;
    if (!surface_allows_modifier(surface, modifier)) {
       return -ENOTSUP;
    }
@@ -80,11 +76,11 @@ int nv_presentation_default(const nv_presentation_policy* policy, const nv_surfa
       return -EOVERFLOW;
    }
    req.layout.allocation_size = (req.layout.allocation_size + 0xffffu) & ~0xffffull;
-   if (path == NV_PRESENT_TILED_NV12) {
+   if (path == NV_PRESENT_TILED_420) {
       req.image_kind = NV_IMAGE_BLOCK_LINEAR;
       req.split_planes = policy->split_planes;
       req.memory_flags |= RM_MEMORY_BLOCK_LINEAR;
-   } else if (path == NV_PRESENT_LINEAR_NV12) {
+   } else if (path == NV_PRESENT_LINEAR_420) {
       /* R470 NVIDIA EGL imports RM system memory through NVKMS. i915
        * needs the scatterlist provided by a userspace GEM object. */
       if (policy->mode == NV_PRESENTATION_OTHER_NVIDIA) {
@@ -121,13 +117,17 @@ void nv_presentation_surface_usage(const nv_presentation_policy* policy, nv_surf
    }
 }
 
-uint32_t nv_presentation_nv12_chroma(const nv_presentation_policy* policy, const nv_layout* layout) {
-   /* NVIDIA EGL needs RG88 for tiled NV12 and R470 linear output.
-    * Mesa imports the same linear chroma plane as GR88. */
-   if (fourcc_mod_is_vendor(layout->modifier, NVIDIA) || (policy->nv12_path == NV_PRESENT_LINEAR_NV12 && policy->mode != NV_PRESENTATION_FOREIGN)) {
-      return DRM_FORMAT_RG88;
+uint32_t nv_presentation_chroma(const nv_presentation_policy* policy, const nv_layout* layout) {
+   /* NVIDIA EGL needs RG88/RG1616 for tiled 4:2:0 and R470 linear output.
+    * Mesa imports the same linear chroma plane as GR88/GR1616. */
+   const nv_format* format = nv_format_find(layout->fourcc);
+   bool wide = format && format->container_bits > 8;
+   bool nvidia = fourcc_mod_is_vendor(layout->modifier, NVIDIA) ||
+                 (!wide && policy->path == NV_PRESENT_LINEAR_420 && policy->mode != NV_PRESENTATION_FOREIGN);
+   if (wide) {
+      return nvidia ? DRM_FORMAT_RG1616 : DRM_FORMAT_GR1616;
    }
-   return DRM_FORMAT_GR88;
+   return nvidia ? DRM_FORMAT_RG88 : DRM_FORMAT_GR88;
 }
 
 static int export_object(nv_surface_object* obj, int drm_fd, uint32_t pitch, bool tiled) {

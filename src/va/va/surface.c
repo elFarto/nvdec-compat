@@ -39,71 +39,35 @@ uint32_t nv_va_fourcc_from_drm(uint32_t drm_fourcc) {
    return 0;
 }
 
-static const uint32_t rt_yuv420_formats[] = {
-    DRM_FORMAT_NV12,
-    DRM_FORMAT_NV21,
-    DRM_FORMAT_YUV420,
-};
-
-static const uint32_t rt_yuv422_formats[] = {
-    DRM_FORMAT_NV16,
-    DRM_FORMAT_NV61,
-};
-
-static const uint32_t rt_yuv420_10_formats[] = {
-    DRM_FORMAT_P010,
-};
-
-static const uint32_t rt_yuv422_10_formats[] = {
-    DRM_FORMAT_P210,
-};
-
-static const uint32_t rt_yuv420_12_formats[] = {
-    DRM_FORMAT_P012,
-};
-
-static const uint32_t rt_yuv444_formats[] = {
-    DRM_FORMAT_YUV444,
-};
-
-static bool rt_format_candidates(uint32_t format, const uint32_t** formats, size_t* count) {
+static bool rt_format_matches(uint32_t format, const nv_format* candidate) {
+   if (!candidate || candidate->plane_count < 2) {
+      return false;
+   }
+   bool is_420 = candidate->planes[1].x_divisor == 2 && candidate->planes[1].y_divisor == 2;
+   bool is_422 = candidate->planes[1].x_divisor == 2 && candidate->planes[1].y_divisor == 1;
+   bool is_444 = candidate->plane_count >= 3 && candidate->planes[1].x_divisor == 1 && candidate->planes[1].y_divisor == 1;
    switch (format) {
       case VA_RT_FORMAT_YUV420:
-         *formats = rt_yuv420_formats;
-         *count = sizeof rt_yuv420_formats / sizeof *rt_yuv420_formats;
-         return true;
+         return candidate->bit_depth == 8 && is_420;
       case VA_RT_FORMAT_YUV422:
-         *formats = rt_yuv422_formats;
-         *count = sizeof rt_yuv422_formats / sizeof *rt_yuv422_formats;
-         return true;
-      case VA_RT_FORMAT_YUV420_10:
-         *formats = rt_yuv420_10_formats;
-         *count = sizeof rt_yuv420_10_formats / sizeof *rt_yuv420_10_formats;
-         return true;
-      case VA_RT_FORMAT_YUV422_10:
-         *formats = rt_yuv422_10_formats;
-         *count = sizeof rt_yuv422_10_formats / sizeof *rt_yuv422_10_formats;
-         return true;
-      case VA_RT_FORMAT_YUV420_12:
-         *formats = rt_yuv420_12_formats;
-         *count = sizeof rt_yuv420_12_formats / sizeof *rt_yuv420_12_formats;
-         return true;
+         return candidate->bit_depth == 8 && is_422;
       case VA_RT_FORMAT_YUV444:
-         *formats = rt_yuv444_formats;
-         *count = sizeof rt_yuv444_formats / sizeof *rt_yuv444_formats;
-         return true;
+         return candidate->bit_depth == 8 && is_444;
+      case VA_RT_FORMAT_YUV420_10:
+         return candidate->bit_depth == 10 && is_420;
+      case VA_RT_FORMAT_YUV422_10:
+         return candidate->bit_depth == 10 && is_422;
+      case VA_RT_FORMAT_YUV444_10:
+         return candidate->bit_depth == 10 && is_444;
+      case VA_RT_FORMAT_YUV420_12:
+         return candidate->bit_depth == 12 && is_420;
+      case VA_RT_FORMAT_YUV422_12:
+         return candidate->bit_depth == 12 && is_422;
+      case VA_RT_FORMAT_YUV444_12:
+         return candidate->bit_depth == 12 && is_444;
       default:
          return false;
    }
-}
-
-static bool candidates_contain(const uint32_t* formats, size_t count, uint32_t fourcc) {
-   for (size_t i = 0; i < count; ++i) {
-      if (formats[i] == fourcc) {
-         return true;
-      }
-   }
-   return false;
 }
 
 static bool map_va_fourcc(uint32_t va_fourcc, uint32_t* drm_fourcc) {
@@ -130,16 +94,12 @@ VAStatus nv_va_surface_desc_parse(const rm_profile* profile, uint32_t format, ui
       return VA_STATUS_ERROR_INVALID_PARAMETER;
    }
 
-   const uint32_t* candidates = NULL;
-   size_t candidate_count = 0;
-   if (!rt_format_candidates(format, &candidates, &candidate_count)) {
-      return VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT;
-   }
-
+   size_t format_count = 0;
+   const nv_format* formats = nv_format_table(&format_count);
    uint32_t fourcc = 0;
-   for (size_t i = 0; i < candidate_count; ++i) {
-      if (rm_profile_supports_fourcc(profile, candidates[i])) {
-         fourcc = candidates[i];
+   for (size_t i = 0; i < format_count; ++i) {
+      if (rt_format_matches(format, &formats[i]) && rm_profile_supports_fourcc(profile, formats[i].fourcc)) {
+         fourcc = formats[i].fourcc;
          break;
       }
    }
@@ -210,7 +170,7 @@ VAStatus nv_va_surface_desc_parse(const rm_profile* profile, uint32_t format, ui
 
    if (have_pixel_format) {
       uint32_t drm_fourcc = 0;
-      if (!map_va_fourcc(pixel_format, &drm_fourcc) || !candidates_contain(candidates, candidate_count, drm_fourcc) ||
+      if (!map_va_fourcc(pixel_format, &drm_fourcc) || !rt_format_matches(format, nv_format_find(drm_fourcc)) ||
           !rm_profile_supports_fourcc(profile, drm_fourcc)) {
          return VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT;
       }

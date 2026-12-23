@@ -95,6 +95,23 @@ const nv_format* nv_format_table(size_t* count) {
    return formats;
 }
 
+uint32_t nv_fourcc_for_420_depth(uint8_t bit_depth) {
+   switch (bit_depth) {
+      case 8:
+         return DRM_FORMAT_NV12;
+      case 10:
+         return DRM_FORMAT_P010;
+      case 12:
+         return DRM_FORMAT_P012;
+      default:
+         return 0;
+   }
+}
+
+bool nv_format_is_420_8_10_12(uint32_t fourcc) {
+   return fourcc == DRM_FORMAT_NV12 || fourcc == DRM_FORMAT_P010 || fourcc == DRM_FORMAT_P012;
+}
+
 static bool add_overflow(uint64_t a, uint64_t b, uint64_t* out) {
    if (a > UINT64_MAX - b) {
       return true;

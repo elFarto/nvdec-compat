@@ -7,6 +7,8 @@ enum { NVDEC_SUBCHANNEL = 2 };
 enum { NVDEC_DECODED, NVDEC_COPIED };
 
 bool nvdec_probe_nv12(const rm_profile* profile, bool cross_gpu);
+int nvdec_plan_420(const nv_decoder* dec, const nv_picture* pic, const nv_surface_alloc* dst, const nv_surface_alloc* display_dst, uint32_t fourcc,
+                   nv_decode_plan* out);
 int nvdec_plan_nv12(const nv_decoder* dec, const nv_picture* pic, const nv_surface_alloc* dst, const nv_surface_alloc* display_dst, nv_decode_plan* out);
 int nvdec_plan_display_nv12(const nv_decoder* dec, const nv_picture* pic, const nv_surface_alloc* dst, const nv_surface_alloc* display_dst,
                             nv_decode_plan* out);

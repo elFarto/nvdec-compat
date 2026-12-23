@@ -59,10 +59,8 @@ static int fill_separate_layers(const nv_layout* layout, const nv_presentation_p
       out->layers[i].offset[0] = (uint32_t)layout->planes[i].offset;
       out->layers[i].pitch[0] = layout->planes[i].pitch;
    }
-   if (layout->fourcc == DRM_FORMAT_NV12) {
-      out->layers[1].drm_format = nv_presentation_nv12_chroma(policy, layout);
-   } else if ((layout->fourcc == DRM_FORMAT_P010 || layout->fourcc == DRM_FORMAT_P012) && fourcc_mod_is_vendor(layout->modifier, NVIDIA)) {
-      out->layers[1].drm_format = DRM_FORMAT_RG1616;
+   if (nv_format_is_420_8_10_12(layout->fourcc)) {
+      out->layers[1].drm_format = nv_presentation_chroma(policy, layout);
    }
    return 0;
 }

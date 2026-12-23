@@ -27,7 +27,7 @@ compare() {
         -i "$input" -map 0:v:0 -vf hwmap=mode=read,format=drm_prime -fps_mode passthrough \
         -f null - 2>&1) || { echo "$output" >&2; exit 1; }
     echo "$output"
-    grep -qx "Matched $frames NV12 frames" <<<"$output"
+    grep -qx "Matched $frames ${format^^} frames" <<<"$output"
 }
 
 verify_stream() {

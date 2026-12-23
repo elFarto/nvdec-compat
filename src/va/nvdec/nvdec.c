@@ -30,12 +30,14 @@ bool nvdec_probe_nv12(const rm_profile* profile, bool cross_gpu) {
    }
 }
 
-int nvdec_plan_nv12(const nv_decoder* dec, const nv_picture* pic, const nv_surface_alloc* dst, const nv_surface_alloc* display_dst, nv_decode_plan* out) {
+int nvdec_plan_420(const nv_decoder* dec, const nv_picture* pic, const nv_surface_alloc* dst, const nv_surface_alloc* display_dst, uint32_t fourcc,
+                   nv_decode_plan* out) {
    if (display_dst) {
       return -ENOTSUP;
    }
    const nv_layout* layout = &dst->layout;
-   if (!nv_decode_nv12_layout(pic, dst) || (layout->planes[0].padded_rows & 31) || (layout->planes[1].padded_rows & 31)) {
+   if (!fourcc || !nv_decode_420_layout(pic, dst) || layout->fourcc != fourcc || (layout->planes[0].padded_rows & 31) ||
+       (layout->planes[1].padded_rows & 31)) {
       return -ENOTSUP;
    }
    if (dst->image_kind == NV_IMAGE_BLOCK_LINEAR) {
@@ -49,7 +51,7 @@ int nvdec_plan_nv12(const nv_decoder* dec, const nv_picture* pic, const nv_surfa
       *out = (nv_decode_plan){.reconstruction = *dst, .output = NV_OUTPUT_DIRECT};
       return 0;
    }
-   if (!c1b5_supports_nv12(&dec->dev->profile, dst)) {
+   if (fourcc != DRM_FORMAT_NV12 || !c1b5_supports_nv12(&dec->dev->profile, dst)) {
       return -ENOTSUP;
    }
    *out = (nv_decode_plan){
@@ -57,6 +59,10 @@ int nvdec_plan_nv12(const nv_decoder* dec, const nv_picture* pic, const nv_surfa
        .output = NV_OUTPUT_COPY,
    };
    return 0;
+}
+
+int nvdec_plan_nv12(const nv_decoder* dec, const nv_picture* pic, const nv_surface_alloc* dst, const nv_surface_alloc* display_dst, nv_decode_plan* out) {
+   return nvdec_plan_420(dec, pic, dst, display_dst, DRM_FORMAT_NV12, out);
 }
 
 int nvdec_plan_display_nv12(const nv_decoder* dec, const nv_picture* pic, const nv_surface_alloc* dst, const nv_surface_alloc* display_dst,

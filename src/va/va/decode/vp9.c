@@ -6,6 +6,7 @@
 #include "bitreader.h"
 #include "bitstream.h"
 #include "driver.h"
+#include "drm/layout.h"
 #include "video/vp9.h"
 
 typedef struct vp9_picture {
@@ -85,21 +86,7 @@ static VAStatus vp9_surface_attributes(const nv_decode_codec_caps* caps, VASurfa
 }
 
 static VAStatus begin(nv_va_context* ctx) {
-   uint32_t fourcc = ctx->picture->target->fourcc;
-   return fourcc == DRM_FORMAT_NV12 || fourcc == DRM_FORMAT_P010 || fourcc == DRM_FORMAT_P012 ? VA_STATUS_SUCCESS : VA_STATUS_ERROR_INVALID_SURFACE;
-}
-
-static uint32_t fourcc_for_depth(unsigned depth) {
-   switch (depth) {
-      case 8:
-         return DRM_FORMAT_NV12;
-      case 10:
-         return DRM_FORMAT_P010;
-      case 12:
-         return DRM_FORMAT_P012;
-      default:
-         return 0;
-   }
+   return nv_format_is_420_8_10_12(ctx->picture->target->fourcc) ? VA_STATUS_SUCCESS : VA_STATUS_ERROR_INVALID_SURFACE;
 }
 
 static VAStatus parameters(nv_va_context* ctx, const VADecPictureParameterBufferVP9* va) {
@@ -131,7 +118,7 @@ static VAStatus parameters(nv_va_context* ctx, const VADecPictureParameterBuffer
    if (!flags.subsampling_x || !flags.subsampling_y) {
       return VA_STATUS_ERROR_UNIMPLEMENTED;
    }
-   uint32_t fourcc = fourcc_for_depth(depth);
+   uint32_t fourcc = nv_fourcc_for_420_depth((uint8_t)depth);
    if (pic->base.target->fourcc != fourcc) {
       return VA_STATUS_ERROR_INVALID_SURFACE;
    }

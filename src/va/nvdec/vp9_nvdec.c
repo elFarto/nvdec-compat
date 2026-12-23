@@ -9,6 +9,7 @@
 #include <classes/video/clc9b0.h>
 
 #include "copy_c1b5.h"
+#include "drm/layout.h"
 #include "layout.h"
 #include "nvdec.h"
 #include "vp9_probs.h"
@@ -145,47 +146,10 @@ static void vp9_nvdec_close(nv_decoder* dec) {
    nv_decoder_release(dec);
 }
 
-static uint32_t expected_fourcc(uint8_t bit_depth) {
-   switch (bit_depth) {
-      case 8:
-         return DRM_FORMAT_NV12;
-      case 10:
-         return DRM_FORMAT_P010;
-      case 12:
-         return DRM_FORMAT_P012;
-      default:
-         return 0;
-   }
-}
-
 static int vp9_nvdec_plan(const nv_decoder* dec, const nv_picture* picture, const nv_surface_alloc* dst, const nv_surface_alloc* display_dst,
                           nv_decode_plan* out) {
    const nv_picture_vp9* pic = (const nv_picture_vp9*)picture;
-   if (display_dst) {
-      return -ENOTSUP;
-   }
-   uint32_t fourcc = expected_fourcc(pic->bit_depth);
-   if (!fourcc || !nv_decode_420_layout(picture, dst) || dst->layout.fourcc != fourcc ||
-       (dst->layout.planes[0].padded_rows & 31) || (dst->layout.planes[1].padded_rows & 31)) {
-      return -ENOTSUP;
-   }
-   if (dst->image_kind == NV_IMAGE_BLOCK_LINEAR) {
-      const uint64_t fixed = DRM_FORMAT_MOD_NVIDIA_BLOCK_LINEAR_2D(0, 0, 0, 0, 1);
-      const uint64_t variable = DRM_FORMAT_MOD_NVIDIA_BLOCK_LINEAR_2D(0, 7, 3, 255, 1) ^ fixed;
-      if (dst->kind != RM_MEMORY_KIND_LOCAL || !(dst->memory_flags & RM_MEMORY_BLOCK_LINEAR) || (dst->layout.modifier & ~variable) != fixed) {
-         return -ENOTSUP;
-      }
-      *out = (nv_decode_plan){.reconstruction = *dst, .output = NV_OUTPUT_DIRECT};
-      return 0;
-   }
-   if (fourcc == DRM_FORMAT_NV12 && c1b5_supports_nv12(&dec->dev->profile, dst)) {
-      *out = (nv_decode_plan){
-          .reconstruction = nv_decode_private_image(&dst->layout, NV_IMAGE_BLOCK_LINEAR),
-          .output = NV_OUTPUT_COPY,
-      };
-      return 0;
-   }
-   return -ENOTSUP;
+   return nvdec_plan_420(dec, picture, dst, display_dst, nv_fourcc_for_420_depth(pic->bit_depth), out);
 }
 
 static int prepare_tiles(vp9_tile_geometry* geometry, unsigned width, unsigned height, unsigned log2_cols, unsigned log2_rows, const uint8_t* payload,
@@ -247,7 +211,7 @@ static int vp9_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
       return -EINVAL;
    }
    unsigned width = pic->setup.width, height = pic->setup.height;
-   uint32_t fourcc = expected_fourcc(pic->bit_depth);
+   uint32_t fourcc = nv_fourcc_for_420_depth(pic->bit_depth);
    if (!fourcc || layout->fourcc != fourcc || layout->plane_count != 2 || layout->object_count != 1) {
       return -EINVAL;
    }

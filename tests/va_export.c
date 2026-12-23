@@ -88,6 +88,19 @@ static void test_separate(void)
     CHECK(out.objects[0].drm_format_modifier == layout.modifier);
     CHECK(out.layers[1].drm_format == DRM_FORMAT_RG88);
 
+    nv_layout high = nv12_layout();
+    high.fourcc = DRM_FORMAT_P010;
+    CHECK(nv_va_export_fill_descriptor(&high, VA_FOURCC_P010,
+                                       VA_EXPORT_SURFACE_SEPARATE_LAYERS,
+                                       &(nv_export_object){ 9, 0x60000 }, &policy, &out) == 0);
+    CHECK(out.layers[0].drm_format == DRM_FORMAT_R16);
+    CHECK(out.layers[1].drm_format == DRM_FORMAT_GR1616);
+    high.modifier = layout.modifier;
+    CHECK(nv_va_export_fill_descriptor(&high, VA_FOURCC_P010,
+                                       VA_EXPORT_SURFACE_SEPARATE_LAYERS,
+                                       &(nv_export_object){ 9, 0x60000 }, &policy, &out) == 0);
+    CHECK(out.layers[1].drm_format == DRM_FORMAT_RG1616);
+
     nv_layout yuv = {0};
     yuv.width = 64;
     yuv.height = 64;

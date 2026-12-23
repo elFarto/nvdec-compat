@@ -12,15 +12,15 @@ typedef enum nv_presentation_mode {
 
 enum nv_presentation_layout {
    NV_PRESENT_GENERIC,
-   NV_PRESENT_TILED_NV12,
-   NV_PRESENT_LINEAR_NV12,
+   NV_PRESENT_TILED_420,
+   NV_PRESENT_LINEAR_420,
 };
 
 /* Fixed at display creation. The consumer can differ from the RM device. */
 typedef struct nv_presentation_policy {
    nv_presentation_mode mode;
-   enum nv_presentation_layout nv12_path;
-   uint64_t nv12_modifier;
+   enum nv_presentation_layout path;
+   uint64_t tiled_modifier;
    bool split_planes;
 } nv_presentation_policy;
 
@@ -28,7 +28,7 @@ void nv_presentation_init(nv_presentation_policy* policy, const rm_device* dev, 
                           bool split_planes);
 int nv_presentation_default(const nv_presentation_policy* policy, const nv_surface* surface, nv_surface_alloc* out);
 void nv_presentation_surface_usage(const nv_presentation_policy* policy, nv_surface_desc* desc);
-uint32_t nv_presentation_nv12_chroma(const nv_presentation_policy* policy, const nv_layout* layout);
+uint32_t nv_presentation_chroma(const nv_presentation_policy* policy, const nv_layout* layout);
 
 typedef struct nv_export_object {
    int fd;
