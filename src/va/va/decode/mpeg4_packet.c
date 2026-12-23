@@ -2,44 +2,19 @@
 
 #include <stdlib.h>
 
+#include "bitreader.h"
+
 typedef struct vlc {
    uint16_t prefix, length, value;
 } vlc;
 
 #include "mpeg4_codes.h"
 
-typedef struct reader {
-   const uint8_t* data;
-   size_t pos, end;
-   bool failed;
-} reader;
-
 typedef struct writer {
    uint8_t* data;
    size_t pos, capacity;
    bool failed;
 } writer;
-
-static unsigned peek(const reader* r, unsigned n) {
-   size_t offset = r->pos / 8;
-   size_t bytes = r->end / 8 - offset;
-   uint32_t word = 0;
-   /* No padding required on client data. At most 24 bits per read. */
-   for (unsigned i = 0; i < 4 && i < bytes; ++i) {
-      word |= (uint32_t)r->data[offset + i] << (24 - 8 * i);
-   }
-   return n ? (word << (r->pos % 8)) >> (32 - n) : 0;
-}
-
-static unsigned take(reader* r, unsigned n) {
-   if (n > r->end - r->pos) {
-      r->failed = true;
-      return 0;
-   }
-   unsigned value = peek(r, n);
-   r->pos += n;
-   return value;
-}
 
 static void put(writer* w, unsigned n, unsigned value) {
    if (n > w->capacity - w->pos) {
@@ -56,19 +31,19 @@ static void put(writer* w, unsigned n, unsigned value) {
    }
 }
 
-static void copy(writer* w, reader start, size_t end) {
-   if (end > start.end) {
+static void copy(writer* w, nv_bitreader start, size_t end) {
+   if (end > start.bits) {
       w->failed = true;
       return;
    }
    while (start.pos < end && !w->failed) {
       unsigned n = end - start.pos > 24 ? 24 : end - start.pos;
-      put(w, n, take(&start, n));
+      put(w, n, nv_bitreader_read(&start, n));
    }
 }
 
-static unsigned symbol(reader* r, const vlc* table, size_t count) {
-   unsigned prefix = peek(r, 16);
+static unsigned symbol(nv_bitreader* r, const vlc* table, size_t count) {
+   unsigned prefix = nv_bitreader_peek(r, 16);
    size_t lo = 0, hi = count;
    while (lo + 1 < hi) {
       size_t mid = (lo + hi) / 2;
@@ -79,7 +54,7 @@ static unsigned symbol(reader* r, const vlc* table, size_t count) {
       }
    }
    const vlc* c = &table[lo];
-   if (take(r, c->length) != (unsigned)c->prefix >> (16 - c->length)) {
+   if (nv_bitreader_read(r, c->length) != (unsigned)c->prefix >> (16 - c->length)) {
       r->failed = true;
    }
    return c->value;
@@ -98,10 +73,10 @@ static void escape(writer* w, unsigned last, unsigned run, int level) {
    put(w, 1, 1);
 }
 
-static bool texture(reader* r, writer* w, bool intra, bool reversible, bool h263) {
+static bool texture(nv_bitreader* r, writer* w, bool intra, bool reversible, bool h263) {
    unsigned position = intra;
    for (unsigned i = 0; i < 64 && !r->failed && !w->failed; ++i) {
-      reader start = *r;
+      nv_bitreader start = *r;
       unsigned code, last;
       if (reversible || h263) {
          code = h263 ? VLC(r, ac_inter) : intra ? VLC(r, rev_intra) : VLC(r, rev_inter);
@@ -111,30 +86,30 @@ static bool texture(reader* r, writer* w, bool intra, bool reversible, bool h263
             last = code >> 12;
             run = (code >> 6) & 63;
             level = code & 63;
-            if (take(r, 1)) {
+            if (nv_bitreader_read(r, 1)) {
                level = -level;
             }
          } else if (h263) {
-            last = take(r, 1);
-            run = take(r, 6);
-            level = (int8_t)take(r, 8);
+            last = nv_bitreader_read(r, 1);
+            run = nv_bitreader_read(r, 6);
+            level = (int8_t)nv_bitreader_read(r, 8);
             if (level == -128) {
                return false;
             }
          } else {
-            if (!take(r, 1)) {
+            if (!nv_bitreader_read(r, 1)) {
                return false;
             }
-            last = take(r, 1);
-            run = take(r, 6);
-            if (!take(r, 1)) {
+            last = nv_bitreader_read(r, 1);
+            run = nv_bitreader_read(r, 6);
+            if (!nv_bitreader_read(r, 1)) {
                return false;
             }
-            level = take(r, 11);
-            if (take(r, 5) != 16) {
+            level = nv_bitreader_read(r, 11);
+            if (nv_bitreader_read(r, 5) != 16) {
                return false;
             }
-            if (take(r, 1)) {
+            if (nv_bitreader_read(r, 1)) {
                level = -level;
             }
          }
@@ -150,9 +125,9 @@ static bool texture(reader* r, writer* w, bool intra, bool reversible, bool h263
          }
       } else {
          code = intra ? VLC(r, ac_intra) : VLC(r, ac_inter);
-         if (!code && take(r, 1) && take(r, 1)) {
-            last = take(r, 1);
-            take(r, 20);
+         if (!code && nv_bitreader_read(r, 1) && nv_bitreader_read(r, 1)) {
+            last = nv_bitreader_read(r, 1);
+            nv_bitreader_read(r, 20);
          } else {
             if (!code) {
                code = intra ? VLC(r, ac_intra) : VLC(r, ac_inter);
@@ -161,7 +136,7 @@ static bool texture(reader* r, writer* w, bool intra, bool reversible, bool h263
                }
             }
             last = code >> 12;
-            take(r, 1);
+            nv_bitreader_read(r, 1);
          }
          copy(w, start, r->pos);
       }
@@ -178,19 +153,19 @@ typedef struct macroblock {
    unsigned cbp;
 } macroblock;
 
-static void dc_codes(reader* r, macroblock* mb) {
+static void dc_codes(nv_bitreader* r, macroblock* mb) {
    for (unsigned i = 0; i < 6; ++i) {
       mb->dc[i] = r->pos;
       unsigned n = i < 4 ? VLC(r, dc_y) : VLC(r, dc_c);
-      take(r, n + (n > 8));
+      nv_bitreader_read(r, n + (n > 8));
    }
    mb->dc[6] = r->pos;
 }
 
-static void vectors(reader* r, unsigned count, unsigned fcode) {
+static void vectors(nv_bitreader* r, unsigned count, unsigned fcode) {
    for (unsigned i = 0; i < count; ++i) {
       if (VLC(r, motion)) {
-         take(r, fcode);
+         nv_bitreader_read(r, fcode);
       }
    }
 }
@@ -202,13 +177,13 @@ static void stuffing(writer* w) {
 
 /* The first partition carries motion (or intra DC), the second carries
  * patterns and the remaining DCs. Keep bit spans until texture arrives. */
-static bool packet(reader* r, writer* w, macroblock* list, unsigned remaining, unsigned* count, bool intra, unsigned fcode, bool reversible) {
+static bool packet(nv_bitreader* r, writer* w, macroblock* list, unsigned remaining, unsigned* count, bool intra, unsigned fcode, bool reversible) {
    unsigned marker = intra ? 0x6b001 : 0x1f001;
    unsigned length = intra ? 19 : 17;
    unsigned n = 0;
-   while (peek(r, length) != marker && !r->failed) {
-      if (peek(r, intra ? 9 : 10) == 1) {
-         take(r, intra ? 9 : 10);
+   while (nv_bitreader_peek(r, length) != marker && !r->failed) {
+      if (nv_bitreader_peek(r, intra ? 9 : 10) == 1) {
+         nv_bitreader_read(r, intra ? 9 : 10);
          continue;
       }
       if (n == remaining) {
@@ -216,7 +191,7 @@ static bool packet(reader* r, writer* w, macroblock* list, unsigned remaining, u
       }
       macroblock* mb = &list[n++];
       *mb = (macroblock){.start = r->pos};
-      if (!intra && take(r, 1)) {
+      if (!intra && nv_bitreader_read(r, 1)) {
          mb->skip = true;
          continue;
       }
@@ -228,7 +203,7 @@ static bool packet(reader* r, writer* w, macroblock* list, unsigned remaining, u
       if (intra) {
          mb->quant = r->pos;
          if (mb->dquant) {
-            take(r, 2);
+            nv_bitreader_read(r, 2);
          }
          dc_codes(r, mb);
       } else if (!mb->intra) {
@@ -236,7 +211,7 @@ static bool packet(reader* r, writer* w, macroblock* list, unsigned remaining, u
          mb->motion_end = r->pos;
       }
    }
-   if (!n || take(r, length) != marker) {
+   if (!n || nv_bitreader_read(r, length) != marker) {
       return false;
    }
    for (unsigned i = 0; i < n; ++i) {
@@ -246,14 +221,14 @@ static bool packet(reader* r, writer* w, macroblock* list, unsigned remaining, u
       }
       mb->pattern = r->pos;
       if (mb->intra) {
-         take(r, 1);
+         nv_bitreader_read(r, 1);
       }
       mb->cbp |= (VLC(r, cbpy) ^ (mb->intra ? 0 : 15)) << 2;
       mb->pattern_end = r->pos;
       if (!intra) {
          mb->quant = r->pos;
          if (mb->dquant) {
-            take(r, 2);
+            nv_bitreader_read(r, 2);
          }
          if (mb->intra) {
             dc_codes(r, mb);
@@ -263,7 +238,7 @@ static bool packet(reader* r, writer* w, macroblock* list, unsigned remaining, u
    if (r->failed) {
       return false;
    }
-   reader span = *r;
+   nv_bitreader span = *r;
    for (unsigned i = 0; i < n; ++i) {
       const macroblock* mb = &list[i];
       if (mb->skip) {
@@ -296,7 +271,7 @@ static bool packet(reader* r, writer* w, macroblock* list, unsigned remaining, u
    return !w->failed && !r->failed;
 }
 
-static bool partitions(reader* r, writer* w, macroblock* list, unsigned total, const nvdec_mpeg4_pic_s* p, bool reversible) {
+static bool partitions(nv_bitreader* r, writer* w, macroblock* list, unsigned total, const nvdec_mpeg4_pic_s* p, bool reversible) {
    unsigned mb_bits = 1;
    while ((1u << mb_bits) < total) {
       ++mb_bits;
@@ -310,9 +285,9 @@ static bool partitions(reader* r, writer* w, macroblock* list, unsigned total, c
       done += count;
       stuffing(w);
       if (done < total) {
-         take(r, 8 - r->pos % 8);
-         reader header = *r;
-         if (take(r, 16 + p->vop_fcode_forward) != 1 || take(r, mb_bits) != done || !take(r, 5) || take(r, 1)) {
+         nv_bitreader_read(r, 8 - r->pos % 8);
+         nv_bitreader header = *r;
+         if (nv_bitreader_read(r, 16 + p->vop_fcode_forward) != 1 || nv_bitreader_read(r, mb_bits) != done || !nv_bitreader_read(r, 5) || nv_bitreader_read(r, 1)) {
             return false;
          }
          copy(w, header, r->pos);
@@ -352,7 +327,7 @@ static unsigned dc_scale(unsigned q, bool luma) {
 
 /* H.263 baseline uses absolute intra DC and the inter VLC for all AC.
  * Keep a one-block border of neutral DC predictors around each plane. */
-static bool short_packet(reader* r, writer* w, unsigned width, unsigned height, bool intra, unsigned q, int* dc) {
+static bool short_packet(nv_bitreader* r, writer* w, unsigned width, unsigned height, bool intra, unsigned q, int* dc) {
    unsigned stride = 2 * width + 1;
    unsigned plane = stride * (2 * height + 1);
    unsigned chroma = (width + 1) * (height + 1);
@@ -366,16 +341,16 @@ static bool short_packet(reader* r, writer* w, unsigned width, unsigned height, 
    for (unsigned i = 0; i < width * height && !r->failed;) {
       /* A baseline GOB starts on a row boundary. Recreate the
        * equivalent video packet and reset the top DC predictors. */
-      if (i && !(i % width) && !peek(r, 16)) {
+      if (i && !(i % width) && !nv_bitreader_peek(r, 16)) {
          unsigned row = i / width;
          unsigned rows = height > 36 ? 4 : height > 18 ? 2 : 1;
-         while (!r->failed && !take(r, 1)) {
+         while (!r->failed && !nv_bitreader_read(r, 1)) {
          }
-         if (take(r, 5) * rows != row) {
+         if (nv_bitreader_read(r, 5) * rows != row) {
             return false;
          }
-         take(r, 2); /* GFID */
-         q = take(r, 5);
+         nv_bitreader_read(r, 2); /* GFID */
+         q = nv_bitreader_read(r, 5);
          if (!q) {
             return false;
          }
@@ -392,8 +367,8 @@ static bool short_packet(reader* r, writer* w, unsigned width, unsigned height, 
             dc[plane + chroma + row * (width + 1) + k] = 1024;
          }
       }
-      reader start = *r;
-      if (!intra && take(r, 1)) {
+      nv_bitreader start = *r;
+      if (!intra && nv_bitreader_read(r, 1)) {
          put(w, 1, 1);
          ++i;
          continue;
@@ -411,7 +386,7 @@ static bool short_packet(reader* r, writer* w, unsigned width, unsigned height, 
       unsigned cbp = (type & 3) | ((VLC(r, cbpy) ^ (spatial ? 0 : 15)) << 2);
       if (type & (intra ? 4 : 8)) {
          static const int delta[] = {-1, -2, 1, 2};
-         q += delta[take(r, 2)];
+         q += delta[nv_bitreader_read(r, 2)];
          if (!q || q > 31) {
             return false;
          }
@@ -427,7 +402,7 @@ static bool short_packet(reader* r, writer* w, unsigned width, unsigned height, 
             unsigned pos = j < 4 ? (2 * y + 1 + j / 2) * stride + 2 * x + 1 + j % 2 : plane + (j - 4) * chroma + (y + 1) * pitch + x + 1;
             int left = dc[pos - 1], above = dc[pos - pitch], corner = dc[pos - pitch - 1];
             int pred = abs(left - corner) < abs(above - corner) ? above : left;
-            int value = take(r, 8);
+            int value = nv_bitreader_read(r, 8);
             if (!value || value == 128) {
                return false;
             }
@@ -459,7 +434,8 @@ VAStatus nv_va_mpeg4_repack(nv_picture_mpeg4* pic, unsigned header_bits, unsigne
    if (bytes > 64 * 1024 * 1024) {
       return VA_STATUS_ERROR_INVALID_PARAMETER;
    }
-   reader r = {.data = stream->data, .end = stream->size * 8};
+   nv_bitreader r;
+   nv_bitreader_init(&r, stream->data, stream->size);
    writer w = {.data = calloc(1, bytes), .capacity = bytes * 8};
    void* work = h263 ? calloc(3 * (2 * width + 1) * (2 * height + 1), sizeof(int)) : calloc(width * height, sizeof(macroblock));
    if (!w.data || !work) {

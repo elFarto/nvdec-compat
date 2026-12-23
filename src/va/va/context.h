@@ -37,6 +37,7 @@ struct nv_va_context {
 };
 
 VAStatus nv_va_set_display_target(nv_va_context* ctx, VASurfaceID id);
+nv_surface* nv_va_reference(nv_va_context* ctx, VASurfaceID id, uint32_t fourcc);
 nv_surface* nv_va_nv12_reference(nv_va_context* ctx, VASurfaceID id);
 VAStatus nv_va_nv12_attributes(const nv_decode_codec_caps* caps, VASurfaceAttrib* attrs, unsigned* count);
 

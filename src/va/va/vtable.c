@@ -1,5 +1,6 @@
 #include "driver.h"
 
+#include <drm_fourcc.h>
 #include <errno.h>
 
 #include <va/va_backend.h>
@@ -269,12 +270,28 @@ static VAStatus nv_va_query_image_formats(VADriverContextP ctx, VAImageFormat* f
       return VA_STATUS_ERROR_INVALID_PARAMETER;
    }
    /* FFmpeg also uses this list to select its hardware frame format. */
-   format_list[0] = (VAImageFormat){
+   int count = 0;
+   format_list[count++] = (VAImageFormat){
        .fourcc = VA_FOURCC_NV12,
        .byte_order = VA_LSB_FIRST,
        .bits_per_pixel = 12,
    };
-   *num_formats = 1;
+   if (rm_profile_supports_fourcc(&drv->rm->profile, DRM_FORMAT_P010)) {
+      format_list[count++] = (VAImageFormat){
+          .fourcc = VA_FOURCC_P010,
+          .byte_order = VA_LSB_FIRST,
+          .bits_per_pixel = 24,
+      };
+   }
+   if (rm_profile_supports_fourcc(&drv->rm->profile, DRM_FORMAT_P012)) {
+      format_list[count++] = (VAImageFormat){
+          .fourcc = VA_FOURCC_P012,
+          .byte_order = VA_LSB_FIRST,
+          .bits_per_pixel = 24,
+      };
+      format_list[count - 1].depth = 12;
+   }
+   *num_formats = count;
    return VA_STATUS_SUCCESS;
 }
 
@@ -641,7 +658,7 @@ void nv_va_init_vtable(VADriverContextP ctx, nv_driver* drv) {
    ctx->max_entrypoints = 1;
    ctx->max_attributes = 1;
    ctx->max_display_attributes = 1;
-   ctx->max_image_formats = 1;
+   ctx->max_image_formats = 3;
    ctx->max_subpic_formats = 1;
    ctx->str_vendor = "VA-API NVDEC driver";
    *ctx->vtable = nv_vtable;

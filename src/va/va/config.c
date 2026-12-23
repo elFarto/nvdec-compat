@@ -8,6 +8,7 @@
 #include "decode/mpeg4.h"
 #include "decode/vc1.h"
 #include "decode/vp8.h"
+#include "decode/vp9.h"
 #include "driver.h"
 
 #include "drm/layout.h"
@@ -131,6 +132,7 @@ int nv_va_profiles_resolve(nv_va_profiles* out, const rm_profile* profile, const
    static const nv_va_codec_ops* const adapters[NV_DECODE_CODEC_COUNT] = {
        [NV_DECODE_CODEC_MPEG2] = &nv_va_mpeg2_ops, [NV_DECODE_CODEC_MPEG4] = &nv_va_mpeg4_ops, [NV_DECODE_CODEC_VC1] = &nv_va_vc1_ops,
        [NV_DECODE_CODEC_H264] = &nv_va_h264_ops,   [NV_DECODE_CODEC_VP8] = &nv_va_vp8_ops,
+       [NV_DECODE_CODEC_VP9] = &nv_va_vp9_ops,
    };
    for (unsigned i = 0; i < NV_DECODE_CODEC_COUNT; ++i) {
       if (!adapters[i] || !decode_caps->codecs[i].supported) {

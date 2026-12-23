@@ -11,11 +11,12 @@
 #include "nvdec/vc1_mspdec.h"
 #include "nvdec/vc1_nvdec.h"
 #include "nvdec/vp8_nvdec.h"
+#include "nvdec/vp9_nvdec.h"
 
 const nv_decoder_ops* nv_decoder_select(enum nv_decode_codec codec, const rm_profile* profile, bool cross_gpu) {
    static const nv_decoder_ops* const backends[] = {
        &nv_mpeg2_nvdec_ops, &nv_mpeg4_nvdec_ops, &nv_mpeg4_mspdec_ops, &nv_mpeg2_mspdec_ops, &nv_vc1_nvdec_ops,
-       &nv_h264_nvdec_ops,  &nv_h264_mspdec_ops, &nv_vc1_mspdec_ops,   &nv_vp8_nvdec_ops,
+       &nv_h264_nvdec_ops,  &nv_h264_mspdec_ops, &nv_vc1_mspdec_ops,   &nv_vp8_nvdec_ops,   &nv_vp9_nvdec_ops,
    };
    for (size_t i = 0; i < sizeof backends / sizeof *backends; ++i) {
       const nv_decoder_ops* ops = backends[i];
@@ -58,6 +59,7 @@ void nv_decoder_detach(nv_decoder* dec, nv_decoder_guard* guard) {
        .done = dec->done,
        .aux = dec->aux,
        .gpu = dec->gpu,
+       .aux_cpu = dec->aux_cpu,
        .memory = dec->memory,
        .cpu = dec->cpu,
    };
@@ -67,6 +69,7 @@ void nv_decoder_detach(nv_decoder* dec, nv_decoder_guard* guard) {
    dec->done = NULL;
    dec->aux = (rm_gpu_mapping){0};
    dec->gpu = (rm_gpu_mapping){0};
+   dec->aux_cpu = (rm_cpu_mapping){0};
    dec->memory = NULL;
    dec->cpu = (rm_cpu_mapping){0};
 }
@@ -91,6 +94,9 @@ void nv_decoder_guard_release(nv_decoder_guard* guard) {
    rm_memory* aux_memory = guard->aux.region.memory;
    if (guard->aux.va) {
       rm_memory_gpu_unmap(dev, &guard->aux);
+   }
+   if (guard->aux_cpu.base) {
+      rm_memory_cpu_unmap(aux_memory, &guard->aux_cpu);
    }
    if (aux_memory) {
       rm_memory_unref(aux_memory);
@@ -127,10 +133,14 @@ static void release_aux(nv_decoder* dec) {
    if (dec->aux.va) {
       rm_memory_gpu_unmap(dec->dev, &dec->aux);
    }
+   if (dec->aux_cpu.base) {
+      rm_memory_cpu_unmap(memory, &dec->aux_cpu);
+   }
    if (memory) {
       rm_memory_unref(memory);
    }
    dec->aux = (rm_gpu_mapping){0};
+   dec->aux_cpu = (rm_cpu_mapping){0};
 }
 
 bool nv_decoder_aux_growth_blocked(const nv_decoder* dec, const nv_picture* pic, uint64_t bytes) {
@@ -160,6 +170,41 @@ int nv_decoder_reserve_aux(nv_decoder* dec, uint64_t bytes) {
    /* Previous jobs are synchronous and already complete. Keep the old
     * region until the replacement is fully allocated and mapped. */
    release_aux(dec);
+   rm_memory_gpu_move(dec->dev, &dec->aux, &aux);
+   return 0;
+}
+
+int nv_decoder_reserve_aux_cpu(nv_decoder* dec, uint64_t bytes) {
+   if (dec->aux.region.size >= bytes && dec->aux_cpu.base) {
+      return 0;
+   }
+   if (bytes > UINT64_MAX - 0xffff) {
+      return -EOVERFLOW;
+   }
+   bytes = (bytes + 0xffff) & ~0xffffull;
+   rm_memory* memory = NULL;
+   int rc = rm_memory_alloc(dec->dev, RM_MEMORY_KIND_SYSTEM, bytes, 0, RM_MEMORY_NONCONTIGUOUS | RM_MEMORY_CACHED, &memory);
+   if (rc) {
+      return rc;
+   }
+   rm_cpu_mapping cpu = {0};
+   rc = rm_memory_cpu_map(memory, 0, bytes, &cpu);
+   if (rc) {
+      rm_memory_unref(memory);
+      return rc;
+   }
+   rm_gpu_mapping aux = {0};
+   rm_region region = {.memory = memory, .size = bytes};
+   rc = rm_memory_gpu_map(dec->dev, region, RM_GPU_MAP_4KB | RM_GPU_MAP_COHERENT | RM_GPU_MAP_DEFER_TLB, &aux);
+   if (rc) {
+      rm_memory_cpu_unmap(memory, &cpu);
+      rm_memory_unref(memory);
+      return rc;
+   }
+   /* Previous jobs are synchronous and already complete. Keep the old
+    * region until the replacement is fully allocated and mapped. */
+   release_aux(dec);
+   dec->aux_cpu = cpu;
    rm_memory_gpu_move(dec->dev, &dec->aux, &aux);
    return 0;
 }

@@ -61,6 +61,8 @@ static int fill_separate_layers(const nv_layout* layout, const nv_presentation_p
    }
    if (layout->fourcc == DRM_FORMAT_NV12) {
       out->layers[1].drm_format = nv_presentation_nv12_chroma(policy, layout);
+   } else if ((layout->fourcc == DRM_FORMAT_P010 || layout->fourcc == DRM_FORMAT_P012) && fourcc_mod_is_vendor(layout->modifier, NVIDIA)) {
+      out->layers[1].drm_format = DRM_FORMAT_RG1616;
    }
    return 0;
 }

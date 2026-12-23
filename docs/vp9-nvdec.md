@@ -308,3 +308,57 @@ To reproduce, trace `cuModuleGetFunction`, `cuvidMapVideoFrame64` and `cuLaunchK
 The same single 640×360 `testsrc2` source frame was encoded as progressive MPEG-2 and lossless VP9. On driver 615.78.08, `cuvidMapVideoFrame64` dispatched `ConvertNV24toNV12` for MPEG-2 with a `64×1×1` CUDA block, and `ConvertNV12BLtoNV12` for VP9 with a `64×2×1` block. Both grids were `3×90×1`. Both launches received separate Y and UV device addresses with a separation of `0x3c000`, and both returned their third argument as a pitch-linear NV12 pointer with 1,024-byte pitch. Each map made one observed kernel launch.
 
 The kernel-only dumps of the same two encodings have the same 640-byte source pitch and block geometry. Within a GOB, MPEG-2 stores eight consecutive rows of each 8-byte luma group and each 16-byte UV group. VP9 stores groups of four 16-byte rows for both planes. Applying the other codec's detiler produced large pixel differences against each stream's own software reference. An embedded SM90 build of the CUVID kernels also shows distinct global-load address calculations. The running Blackwell kernels' full address arithmetic was not independently reconstructed from machine code. The MPEG-2 kernel's name does not establish a packed NV24/4:4:4 source format. [MPEG-2 CUVID trace](mpeg2-nvdec.md#cuvid-map-conversion-and-reference-lifetime)
+
+## VA-API on RTX 5070
+
+The [VA frontend](../src/va/va/decode/vp9.c) accepts 4:2:0 Profile 0
+(8-bit NV12) and Profile 2 (10-bit P010 or 12-bit P012),
+`VADecPictureParameterBufferVP9`, one `VASliceParameterBufferVP9` and one
+slice-data buffer. It validates the VA fields against the uncompressed header
+it parses from the slice data, including the reference indices, sign biases,
+loop-filter and quantizer fields, segmentation updates, tile geometry and
+partition lengths. FFmpeg sends the complete frame starting with the
+uncompressed header. `show_existing_frame` pictures are expanded by FFmpeg
+before this path; the driver handles hidden pictures and redisplayed reference
+surfaces normally.
+
+The [NVDEC backend](../src/va/nvdec/vp9_nvdec.c) selects application 9 and
+host probability parsing, as on the direct path. The compressed-header
+probability update and backward adaptation are shared with the compatibility
+decoder in [src/common](../src/common/vp9_probs.c). Persistent frame contexts,
+loop-filter deltas and segmentation feature sets live in the decoder state.
+The segmentation map and motion-vector buffers are cleared on sequence
+resets, and the map and motion-vector bindings swap after successful use.
+Scratch is a decoder-owned CPU-mapped coherent system allocation sized from
+the active geometry: 32 bytes per superblock for each segmentation map, 2048
+bytes per superblock for each motion-vector field, `(3072 + 256) * h64 * fmax`
+bytes for the filter left/tile-edge area plus `8192 * (w64 + 2)` above rows,
+a 64 KiB minimum intra-top buffer and a `(ceil(width / 128) + 1) * 16384`-byte
+buffer for method `0x4dc`. The descriptor's dynamic filter offsets are
+`12 * h64 * f1` and `13 * h64 * f1` in 256-byte units, where `f1` is the
+maximum of one and `(1 << log2_tile_columns) - 1`. The setup extension at
+byte `0x108` uses `ceil(width / 128) + 1` on CFB0. On Pascal the optional
+intra-top and `0x4dc` methods are omitted and the layout selectors and
+extension remain zero.
+
+VA surfaces use the existing native two-GOB tiled block-linear layout with
+modifier `0x0300000000606011` on the RTX 5070. NV12 exports as R8/RG88
+layers; P010 and P012 export as R16/RG1616 layers on NVIDIA, with the composed
+P010/P012 format unchanged. The presentation policy now selects the native
+tiled path for P010 and P012 as well as NV12 on the same GPU; other placements
+remain generic linear export-only storage. `vaQueryImageFormats` advertises
+NV12, P010 and P012 when the device supports those formats.
+
+The [native EGL comparison](../tests/check-va-vp9.sh) decodes the five Profile 0
+compatibility fixtures plus generated 284×160, 398×258, 1920×1080, repeated
+keyframe and error-resilient streams, and Profile 2 10-bit and 12-bit streams
+at 640×360 and 284×160. The RTX 5070 (GB205, driver 620.85.02) matched all 261
+displayed frames against libvpx with zero differing samples through native
+NV12, P010 and P012 EGL import. The GTX 1060 (GP106, driver 470.256.02,
+modifier `0x03000000004fe011`) matched all 189 Profile 0 displayed frames
+through native NV12 EGL and matched the split-plane fixture; Profile 2 was
+skipped because that installation does not advertise it. The 640×360 Profile
+0 fixture also passed with split-plane exports (`NVD_SPLIT_PLANES=1`) on the
+RTX 5070. Reference resizing, intra-only frames and linear/cross-GPU Profile 2
+presentation remain unverified; other grid shapes and malformed-stream
+handling also need targeted fixtures.

@@ -2,12 +2,11 @@
 
 #include <drm_fourcc.h>
 
-/* The NV12 backends currently use one pitch for a contiguous NV12 pair.
- * Validate the candidate before deriving private offsets or allocating memory. */
-bool nv_decode_nv12_layout(const nv_picture* pic, const nv_surface_alloc* dst) {
+static bool decode_two_plane_layout(const nv_picture* pic, const nv_surface_alloc* dst, bool high_depth_formats) {
    const nv_layout* layout = &dst->layout;
    const nv_plane *y = &layout->planes[0], *uv = &layout->planes[1];
-   if (!dst->exportable || layout->fourcc != DRM_FORMAT_NV12 || layout->plane_count != 2 || layout->object_count != 1 || y->object_index || uv->object_index ||
+   bool fourcc_ok = layout->fourcc == DRM_FORMAT_NV12 || (high_depth_formats && (layout->fourcc == DRM_FORMAT_P010 || layout->fourcc == DRM_FORMAT_P012));
+   if (!dst->exportable || !fourcc_ok || layout->plane_count != 2 || layout->object_count != 1 || y->object_index || uv->object_index ||
        !pic->coded.width || !pic->coded.height || layout->allocation_size > UINT32_MAX || !nv_layout_covers(layout, pic->coded.width, pic->coded.height) ||
        y->pitch < layout->width || (y->pitch & 63) || uv->pitch != y->pitch || y->padded_rows < layout->height ||
        uv->padded_rows < (layout->height + 1ull) / 2 || y->offset || uv->offset != (uint64_t)y->pitch * y->padded_rows || uv->offset > layout->image_size ||
@@ -15,6 +14,16 @@ bool nv_decode_nv12_layout(const nv_picture* pic, const nv_surface_alloc* dst) {
       return false;
    }
    return (uint64_t)uv->pitch * uv->padded_rows <= layout->image_size - uv->offset;
+}
+
+/* The NV12 backends currently use one pitch for a contiguous NV12 pair.
+ * Validate the candidate before deriving private offsets or allocating memory. */
+bool nv_decode_nv12_layout(const nv_picture* pic, const nv_surface_alloc* dst) {
+   return decode_two_plane_layout(pic, dst, false);
+}
+
+bool nv_decode_420_layout(const nv_picture* pic, const nv_surface_alloc* dst) {
+   return decode_two_plane_layout(pic, dst, true);
 }
 
 nv_surface_alloc nv_decode_private_image(const nv_layout* layout, enum nv_image_kind kind) {

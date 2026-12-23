@@ -474,8 +474,21 @@ static void test_nv12_presentation(rm_device *dev)
     surface.modifier_count = 0;
     surface.fourcc = DRM_FORMAT_P010;
     CHECK(nv_presentation_default(&policy, &surface, &spec) == 0);
-    CHECK(spec.layout.fourcc == DRM_FORMAT_P010 && spec.image_kind == NV_IMAGE_LINEAR);
+    CHECK(spec.layout.fourcc == DRM_FORMAT_P010 && spec.image_kind == NV_IMAGE_BLOCK_LINEAR);
+    CHECK(spec.layout.modifier == policy.nv12_modifier);
+    CHECK(spec.layout.planes[0].pitch == 576 && spec.layout.planes[0].padded_rows == 192);
+    CHECK(spec.layout.planes[1].offset == 576 * 192);
     CHECK(!surface.presentation);
+    surface.modifier_count = 1;
+    CHECK(nv_presentation_default(&policy, &surface, &spec) == -ENOTSUP);
+    uint64_t linear_only = DRM_FORMAT_MOD_LINEAR;
+    surface.modifiers = &linear_only;
+    surface.usage = NV_SURFACE_USAGE_EXPORT;
+    CHECK(nv_presentation_default(&policy, &surface, &spec) == 0);
+    CHECK(spec.layout.fourcc == DRM_FORMAT_P010 && spec.image_kind == NV_IMAGE_LINEAR);
+    CHECK(spec.layout.modifier == DRM_FORMAT_MOD_LINEAR);
+    surface.modifiers = modifiers;
+    surface.modifier_count = 0;
     pthread_mutex_unlock(&surface.lock);
     pthread_mutex_destroy(&surface.lock);
 }

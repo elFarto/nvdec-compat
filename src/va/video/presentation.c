@@ -25,8 +25,17 @@ void nv_presentation_init(nv_presentation_policy* policy, const rm_device* dev, 
    }
 }
 
+static bool is_tiled_420(uint32_t fourcc) {
+   return fourcc == DRM_FORMAT_NV12 || fourcc == DRM_FORMAT_P010 || fourcc == DRM_FORMAT_P012;
+}
+
 static enum nv_presentation_layout presentation_path(const nv_presentation_policy* policy, const nv_surface* surface) {
-   if (surface->fourcc != DRM_FORMAT_NV12) {
+   if (!is_tiled_420(surface->fourcc)) {
+      return NV_PRESENT_GENERIC;
+   }
+   /* Only the same-GPU native path has a verified high-bit-depth layout.
+    * Other 16-bit surfaces remain generic linear allocations. */
+   if (surface->fourcc != DRM_FORMAT_NV12 && policy->nv12_path != NV_PRESENT_TILED_NV12) {
       return NV_PRESENT_GENERIC;
    }
    /* A generic linear allocation is fine for export-only usage. Publishing

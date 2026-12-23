@@ -1,0 +1,303 @@
+#include <drm_fourcc.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "decode/vp9.h"
+#include "driver.h"
+#include "nvdec/vp9_nvdec.h"
+#include "video/vp9.h"
+
+#define CHECK(cond)                                                        \
+   do {                                                                    \
+      if (!(cond)) {                                                       \
+         fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);   \
+         exit(EXIT_FAILURE);                                               \
+      }                                                                    \
+   } while (0)
+
+static VAStatus send_buffer(nv_va_context* ctx, VABufferType type, void* data, unsigned size, unsigned count) {
+   nv_va_buffer buffer = {.type = type, .data = data, .size = size, .count = count};
+   return ctx->codec->process_buffer(ctx, &buffer);
+}
+
+static void release_picture(nv_picture* pic) {
+   for (unsigned i = 0; i < NV_MAX_REFERENCES; ++i) {
+      surface_unref(pic->refs[i]);
+   }
+   free(pic->stream.data);
+   free(pic->stream.offsets);
+   free(pic);
+}
+
+typedef struct bit_writer {
+   uint8_t data[64];
+   size_t pos;
+} bit_writer;
+
+static void put_bits(bit_writer* bw, uint32_t value, unsigned count) {
+   for (unsigned i = 0; i < count; ++i) {
+      unsigned bit = (value >> (count - 1 - i)) & 1u;
+      if (bit) {
+         bw->data[bw->pos >> 3] |= (uint8_t)(1u << (7 - (bw->pos & 7)));
+      }
+      ++bw->pos;
+   }
+}
+
+/* A profile 0 or profile 2 keyframe with one partition header byte and one
+ * tile byte. The frontend parser does not decode the compressed contents. */
+static size_t build_key_header(bit_writer* bw, unsigned width, unsigned height, unsigned depth) {
+   memset(bw, 0, sizeof *bw);
+   put_bits(bw, 2, 2); /* frame marker */
+   put_bits(bw, 0, 1);
+   put_bits(bw, depth > 8 ? 1 : 0, 1); /* profile low/high bits */
+   put_bits(bw, 0, 1); /* show_existing_frame */
+   put_bits(bw, 0, 1); /* frame_type bit: zero is key */
+   put_bits(bw, 1, 1); /* show_frame */
+   put_bits(bw, 0, 1); /* error_resilient_mode */
+   put_bits(bw, 0x498342, 24);
+   if (depth > 8) {
+      put_bits(bw, depth == 12 ? 1 : 0, 1);
+   }
+   put_bits(bw, 2, 3); /* color_space: BT.709 */
+   put_bits(bw, 0, 1); /* color_range */
+   put_bits(bw, width - 1, 16);
+   put_bits(bw, height - 1, 16);
+   put_bits(bw, 0, 1); /* render_size_present */
+   put_bits(bw, 1, 1); /* refresh_frame_context */
+   put_bits(bw, 0, 1); /* frame_parallel_decoding_mode */
+   put_bits(bw, 0, 2); /* frame_context_idx */
+   put_bits(bw, 2, 6); /* loop_filter_level */
+   put_bits(bw, 0, 3); /* sharpness */
+   put_bits(bw, 0, 1); /* loop_filter_delta_enabled */
+   put_bits(bw, 100, 8); /* base_q */
+   put_bits(bw, 0, 1); put_bits(bw, 0, 1); put_bits(bw, 0, 1); /* quantizer deltas */
+   put_bits(bw, 0, 1); /* segmentation_enabled */
+   put_bits(bw, 0, 1); /* log2_tile_columns increment */
+   put_bits(bw, 0, 1); /* log2_tile_rows low bit */
+   put_bits(bw, 1, 16); /* first_partition_size */
+   return (bw->pos + 7) / 8;
+}
+
+static VADecPictureParameterBufferVP9 key_params(const bit_writer* bw, size_t header_bytes, unsigned depth) {
+   VADecPictureParameterBufferVP9 params = {
+       .frame_width = 640,
+       .frame_height = 360,
+       .filter_level = 2,
+       .sharpness_level = 0,
+       .log2_tile_rows = 0,
+       .log2_tile_columns = 0,
+       .frame_header_length_in_bytes = (uint8_t)header_bytes,
+       .first_partition_size = 1,
+       .profile = depth > 8 ? 2 : 0,
+       .bit_depth = (uint8_t)depth,
+   };
+   params.pic_fields.bits.subsampling_x = 1;
+   params.pic_fields.bits.subsampling_y = 1;
+   params.pic_fields.bits.frame_type = 0;
+   params.pic_fields.bits.show_frame = 1;
+   params.pic_fields.bits.refresh_frame_context = 1;
+   for (unsigned i = 0; i < 8; ++i) {
+      params.reference_frames[i] = VA_INVALID_SURFACE;
+   }
+   (void)bw;
+   return params;
+}
+
+static void check_parse(nv_driver* drv, VASurfaceID target_id, VADecPictureParameterBufferVP9 params, unsigned depth, uint32_t fourcc) {
+   nv_va_context ctx = {
+       .config.desc.profile = depth > 8 ? VAProfileVP9Profile2 : VAProfileVP9Profile0,
+       .config.desc.codec = NV_DECODE_CODEC_VP9,
+       .drv = drv,
+       .codec = &nv_va_vp9_ops,
+       .width = 640,
+       .height = 368,
+   };
+   ctx.picture = calloc(1, ctx.codec->picture_size);
+   CHECK(ctx.picture);
+   ctx.picture->target = nv_va_surface_pool_get(&drv->surfaces, target_id);
+   CHECK(ctx.picture->target && ctx.picture->target->fourcc == fourcc);
+   CHECK(ctx.codec->begin(&ctx) == VA_STATUS_SUCCESS);
+
+   bit_writer bw;
+   size_t header_bytes = build_key_header(&bw, 640, 360, depth);
+   CHECK(header_bytes == params.frame_header_length_in_bytes);
+   uint8_t data[80] = {0};
+   memcpy(data, bw.data, header_bytes);
+   data[header_bytes] = 0x00;     /* compressed header partition */
+   data[header_bytes + 1] = 0x80; /* final tile byte */
+   unsigned data_size = (unsigned)header_bytes + 2;
+   CHECK(send_buffer(&ctx, VAPictureParameterBufferType, &params, sizeof params, 1) == VA_STATUS_SUCCESS);
+   CHECK(send_buffer(&ctx, VAPictureParameterBufferType, &params, sizeof params, 1) == VA_STATUS_ERROR_INVALID_PARAMETER);
+
+   VASliceParameterBufferVP9 slice = {
+       .slice_data_size = data_size,
+       .slice_data_offset = 0,
+       .slice_data_flag = VA_SLICE_DATA_FLAG_ALL,
+   };
+   CHECK(send_buffer(&ctx, VASliceParameterBufferType, &slice, sizeof slice, 1) == VA_STATUS_SUCCESS);
+   CHECK(send_buffer(&ctx, VASliceDataBufferType, data, data_size, 1) == VA_STATUS_SUCCESS);
+   CHECK(ctx.codec->finish(&ctx) == VA_STATUS_SUCCESS);
+   const nv_picture_vp9* hw = (const nv_picture_vp9*)ctx.picture;
+   CHECK(ctx.picture->coded.width == 640 && ctx.picture->coded.height == 360);
+   CHECK(hw->profile == (depth > 8 ? 2 : 0) && hw->bit_depth == depth);
+   CHECK(hw->key_frame && !hw->intra_only && hw->show_frame);
+   CHECK(!hw->error_resilient && hw->refresh_frame_context && !hw->frame_parallel_decoding);
+   CHECK(hw->setup.width == 640 && hw->setup.height == 360);
+   CHECK(hw->setup.loopFilterLevel == 2 && hw->setup.qpYAc == 100);
+   CHECK(hw->setup.mcomp_filter_type == 1 && hw->setup.log2_tile_columns == 0 && hw->setup.log2_tile_rows == 0);
+   CHECK(hw->setup.v1.bit_depth == depth && hw->setup.stream_len == data_size);
+   CHECK(hw->header_size == header_bytes && hw->first_partition_size == 1 && hw->tile_offset == header_bytes + 1);
+   CHECK(hw->frame_size == data_size && !hw->seg_enabled && !hw->lf_delta_enabled);
+   ctx.codec->release(&ctx, false);
+   release_picture(ctx.picture);
+}
+
+static void check_attributes(nv_driver* drv) {
+   VASurfaceAttrib attrs[8];
+   unsigned count = 8;
+   CHECK(nv_va_vp9_ops.surface_attributes(&drv->profiles.hardware.codecs[NV_DECODE_CODEC_VP9], attrs, &count) == VA_STATUS_SUCCESS);
+   CHECK(count == 5);
+   bool have_nv12 = false, have_p010 = false, have_p012 = false;
+   for (unsigned i = 0; i < count; ++i) {
+      if (attrs[i].type == VASurfaceAttribPixelFormat) {
+         uint32_t fourcc = (uint32_t)attrs[i].value.value.i;
+         have_nv12 |= fourcc == VA_FOURCC_NV12;
+         have_p010 |= fourcc == VA_FOURCC_P010;
+         have_p012 |= fourcc == VA_FOURCC_P012;
+      }
+   }
+   CHECK(have_nv12 && have_p010 && have_p012);
+   nv_decode_codec_caps low = drv->profiles.hardware.codecs[NV_DECODE_CODEC_VP9];
+   low.max_bit_depth = 8;
+   count = 8;
+   CHECK(nv_va_vp9_ops.surface_attributes(&low, attrs, &count) == VA_STATUS_SUCCESS);
+   CHECK(count == 3);
+}
+
+int main(void) {
+   static const uint32_t formats[] = {DRM_FORMAT_NV12, DRM_FORMAT_P010, DRM_FORMAT_P012};
+   rm_device dev = {0};
+   dev.profile.surface_fourccs = formats;
+   dev.profile.surface_fourcc_count = 3;
+   dev.profile.max_surface_width = 4096;
+   dev.profile.max_surface_height = 4096;
+   nv_driver drv = {.rm = &dev};
+   drv.profiles.hardware.codecs[NV_DECODE_CODEC_VP9] = (nv_decode_codec_caps){
+       .supported = true,
+       .max_width = 8192,
+       .max_height = 8192,
+       .max_surface_width = 8192,
+       .max_surface_height = 8192,
+       .max_bit_depth = 12,
+       .chroma = NV_DECODE_CHROMA_420,
+   };
+   drv.profiles.frontend[NV_DECODE_CODEC_VP9] = &nv_va_vp9_ops;
+   drv.profiles.backend[NV_DECODE_CODEC_VP9] = &nv_vp9_nvdec_ops;
+   check_attributes(&drv);
+
+   VASurfaceID ids[4], p010, p012;
+   CHECK(!nv_va_surface_pool_init(&drv.surfaces));
+   CHECK(!nv_va_surface_pool_create(&drv.surfaces, &drv, VA_RT_FORMAT_YUV420, 640, 448, NULL, 0, 4, ids));
+   CHECK(!nv_va_surface_pool_create(&drv.surfaces, &drv, VA_RT_FORMAT_YUV420_10, 640, 448, NULL, 0, 1, &p010));
+   CHECK(!nv_va_surface_pool_create(&drv.surfaces, &drv, VA_RT_FORMAT_YUV420_12, 640, 448, NULL, 0, 1, &p012));
+
+   bit_writer bw;
+   size_t header_bytes = build_key_header(&bw, 640, 360, 8);
+   VADecPictureParameterBufferVP9 params = key_params(&bw, header_bytes, 8);
+   check_parse(&drv, ids[3], params, 8, DRM_FORMAT_NV12);
+   header_bytes = build_key_header(&bw, 640, 360, 10);
+   check_parse(&drv, p010, key_params(&bw, header_bytes, 10), 10, DRM_FORMAT_P010);
+   header_bytes = build_key_header(&bw, 640, 360, 12);
+   check_parse(&drv, p012, key_params(&bw, header_bytes, 12), 12, DRM_FORMAT_P012);
+
+   /* Parameter validation and reference pinning. */
+   nv_va_context ctx = {
+       .config.desc.profile = VAProfileVP9Profile0,
+       .config.desc.codec = NV_DECODE_CODEC_VP9,
+       .drv = &drv,
+       .codec = &nv_va_vp9_ops,
+       .width = 640,
+       .height = 368,
+   };
+   ctx.picture = calloc(1, ctx.codec->picture_size);
+   CHECK(ctx.picture);
+   ctx.picture->target = nv_va_surface_pool_get(&drv.surfaces, ids[3]);
+   CHECK(ctx.codec->begin(&ctx) == VA_STATUS_SUCCESS);
+
+   params = key_params(&bw, build_key_header(&bw, 640, 360, 8), 8);
+   VADecPictureParameterBufferVP9 bad = params;
+   bad.profile = 1;
+   CHECK(send_buffer(&ctx, VAPictureParameterBufferType, &bad, sizeof bad, 1) == VA_STATUS_ERROR_UNIMPLEMENTED);
+   bad.profile = 2;
+   CHECK(send_buffer(&ctx, VAPictureParameterBufferType, &bad, sizeof bad, 1) == VA_STATUS_ERROR_INVALID_PARAMETER);
+   bad = params;
+   bad.bit_depth = 10;
+   CHECK(send_buffer(&ctx, VAPictureParameterBufferType, &bad, sizeof bad, 1) == VA_STATUS_ERROR_INVALID_PARAMETER);
+   bad = params;
+   bad.frame_width = 0;
+   CHECK(send_buffer(&ctx, VAPictureParameterBufferType, &bad, sizeof bad, 1) == VA_STATUS_ERROR_INVALID_PARAMETER);
+   bad = params;
+   bad.frame_width = 640;
+   bad.frame_height = 448;
+   CHECK(send_buffer(&ctx, VAPictureParameterBufferType, &bad, sizeof bad, 1) == VA_STATUS_ERROR_INVALID_PARAMETER);
+   bad = params;
+   bad.pic_fields.bits.frame_type = 1;
+   bad.pic_fields.bits.golden_ref_frame = 1;
+   bad.pic_fields.bits.alt_ref_frame = 2;
+   CHECK(send_buffer(&ctx, VAPictureParameterBufferType, &bad, sizeof bad, 1) == VA_STATUS_ERROR_INVALID_SURFACE);
+   bad.reference_frames[0] = ids[0];
+   bad.reference_frames[1] = ids[1];
+   bad.reference_frames[2] = ids[2];
+   CHECK(send_buffer(&ctx, VAPictureParameterBufferType, &bad, sizeof bad, 1) == VA_STATUS_SUCCESS);
+   nv_picture_vp9* hw = (nv_picture_vp9*)ctx.picture;
+   CHECK(ctx.picture->refs[VP9_REF_LAST] && ctx.picture->refs[VP9_REF_GOLDEN] && ctx.picture->refs[VP9_REF_ALTREF]);
+   CHECK(ctx.picture->refs[VP9_REF_LAST] != ctx.picture->refs[VP9_REF_ALTREF]);
+   CHECK(hw->ref_width[0] == 640 && hw->ref_height[0] == 360);
+   release_picture(ctx.picture);
+
+   /* Slice validation and a mismatched uncompressed header. */
+   ctx.picture = calloc(1, ctx.codec->picture_size);
+   CHECK(ctx.picture);
+   ctx.picture->target = nv_va_surface_pool_get(&drv.surfaces, ids[3]);
+   CHECK(ctx.codec->begin(&ctx) == VA_STATUS_SUCCESS);
+   params = key_params(&bw, build_key_header(&bw, 640, 360, 8), 8);
+   CHECK(send_buffer(&ctx, VAPictureParameterBufferType, &params, sizeof params, 1) == VA_STATUS_SUCCESS);
+   VASliceParameterBufferVP9 slice = {
+       .slice_data_size = (uint32_t)(params.frame_header_length_in_bytes + 2),
+       .slice_data_flag = VA_SLICE_DATA_FLAG_BEGIN,
+   };
+   CHECK(send_buffer(&ctx, VASliceParameterBufferType, &slice, sizeof slice, 1) == VA_STATUS_ERROR_UNIMPLEMENTED);
+   slice.slice_data_flag = VA_SLICE_DATA_FLAG_ALL;
+   slice.slice_data_size = (uint32_t)(params.frame_header_length_in_bytes + 2);
+   CHECK(send_buffer(&ctx, VASliceParameterBufferType, &slice, sizeof slice, 1) == VA_STATUS_SUCCESS);
+   uint8_t data[80] = {0};
+   memcpy(data, bw.data, params.frame_header_length_in_bytes);
+   data[params.frame_header_length_in_bytes + 1] = 0x80;
+   CHECK(send_buffer(&ctx, VASliceDataBufferType, data, params.frame_header_length_in_bytes + 1, 1) == VA_STATUS_ERROR_INVALID_PARAMETER);
+   CHECK(send_buffer(&ctx, VASliceDataBufferType, data, sizeof data, 1) == VA_STATUS_SUCCESS);
+   CHECK(ctx.codec->finish(&ctx) == VA_STATUS_SUCCESS);
+   release_picture(ctx.picture);
+
+   /* A header length that does not match the bitstream is rejected. */
+   ctx.picture = calloc(1, ctx.codec->picture_size);
+   CHECK(ctx.picture);
+   ctx.picture->target = nv_va_surface_pool_get(&drv.surfaces, ids[3]);
+   CHECK(ctx.codec->begin(&ctx) == VA_STATUS_SUCCESS);
+   params = key_params(&bw, build_key_header(&bw, 640, 360, 8), 8);
+   params.frame_header_length_in_bytes++;
+   CHECK(send_buffer(&ctx, VAPictureParameterBufferType, &params, sizeof params, 1) == VA_STATUS_SUCCESS);
+   slice = (VASliceParameterBufferVP9){
+       .slice_data_size = (uint32_t)(params.frame_header_length_in_bytes + 1),
+       .slice_data_flag = VA_SLICE_DATA_FLAG_ALL,
+   };
+   CHECK(send_buffer(&ctx, VASliceParameterBufferType, &slice, sizeof slice, 1) == VA_STATUS_SUCCESS);
+   CHECK(send_buffer(&ctx, VASliceDataBufferType, data, sizeof data, 1) == VA_STATUS_SUCCESS);
+   CHECK(ctx.codec->finish(&ctx) == VA_STATUS_ERROR_INVALID_PARAMETER);
+   release_picture(ctx.picture);
+
+   nv_va_surface_pool_fini(&drv.surfaces);
+   return 0;
+}

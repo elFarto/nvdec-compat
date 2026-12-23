@@ -59,6 +59,7 @@ typedef struct nv_decoder_guard {
    nv_channel *present, *reconstruct, *channel;
    rm_semaphore* done;
    rm_gpu_mapping aux, gpu;
+   rm_cpu_mapping aux_cpu;
    rm_memory* memory;
    rm_cpu_mapping cpu;
 } nv_decoder_guard;
@@ -75,6 +76,7 @@ struct nv_decoder {
    rm_semaphore* done;
    uint32_t sequence;
    rm_gpu_mapping aux; /* decoder-owned VRAM, survives input growth */
+   rm_cpu_mapping aux_cpu; /* optional CPU view of a coherent system aux */
    rm_memory* memory;
    rm_cpu_mapping cpu;
    rm_gpu_mapping gpu;
@@ -99,6 +101,7 @@ bool nv_decoder_cancel(nv_decoder* dec, nv_channel* const* queued, unsigned coun
  * the pending second field. */
 bool nv_decoder_aux_growth_blocked(const nv_decoder* dec, const nv_picture* pic, uint64_t bytes);
 int nv_decoder_reserve_aux(nv_decoder* dec, uint64_t bytes);
+int nv_decoder_reserve_aux_cpu(nv_decoder* dec, uint64_t bytes);
 int nv_decoder_reserve(nv_decoder* dec, uint64_t bytes);
 
 #endif

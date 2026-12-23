@@ -22,6 +22,35 @@
 #include <xf86drm.h>
 
 static unsigned visible_width = 640, visible_height = 360, frames = 36;
+static uint32_t expected_va_fourcc = VA_FOURCC_NV12;
+static uint32_t expected_drm_fourcc = DRM_FORMAT_NV12;
+static unsigned bytes_per_sample = 1;
+static bool format_initialised;
+
+static void initialise_format(void)
+{
+    if (format_initialised) {
+        return;
+    }
+    format_initialised = true;
+    const char *format = getenv("NV_TEST_FORMAT");
+    if (!format || !strcmp(format, "nv12")) {
+        expected_va_fourcc = VA_FOURCC_NV12;
+        expected_drm_fourcc = DRM_FORMAT_NV12;
+        bytes_per_sample = 1;
+    } else if (!strcmp(format, "p010")) {
+        expected_va_fourcc = VA_FOURCC_P010;
+        expected_drm_fourcc = DRM_FORMAT_P010;
+        bytes_per_sample = 2;
+    } else if (!strcmp(format, "p012")) {
+        expected_va_fourcc = VA_FOURCC_P012;
+        expected_drm_fourcc = DRM_FORMAT_P012;
+        bytes_per_sample = 2;
+    } else {
+        fprintf(stderr, "unknown NV_TEST_FORMAT %s\n", format);
+        exit(EXIT_FAILURE);
+    }
+}
 
 static EGLDisplay display;
 static EGLContext context;
@@ -173,8 +202,10 @@ static void check_plane(const VADRMPRIMESurfaceDescriptor *desc, unsigned plane)
     CHECK(modifier == desc->objects[0].drm_format_modifier);
     CHECK(desc->layers[plane].num_planes == 1);
     bool nvidia = strstr((const char *)glGetString(GL_VENDOR), "NVIDIA") != NULL;
-    uint32_t uv = nvidia ? DRM_FORMAT_RG88 : DRM_FORMAT_GR88;
-    CHECK(desc->layers[plane].drm_format == (plane ? uv : DRM_FORMAT_R8));
+    uint32_t uv = bytes_per_sample == 1 ? (nvidia ? DRM_FORMAT_RG88 : DRM_FORMAT_GR88)
+                                        : (fourcc_mod_is_vendor(modifier, NVIDIA) ? DRM_FORMAT_RG1616 : DRM_FORMAT_GR1616);
+    uint32_t plane_format = plane ? uv : (bytes_per_sample == 1 ? DRM_FORMAT_R8 : DRM_FORMAT_R16);
+    CHECK(desc->layers[plane].drm_format == plane_format);
     CHECK(desc->layers[plane].object_index[0] == object);
     if (desc->num_objects == 2) {
         CHECK(desc->layers[plane].offset[0] == 0);
@@ -197,7 +228,7 @@ static void check_plane(const VADRMPRIMESurfaceDescriptor *desc, unsigned plane)
         fprintf(stderr, "plane %u EGL error %#x\n", plane, eglGetError());
     }
     CHECK(image);
-    size_t bytes = (visible_width * visible_height) >> plane;
+    size_t bytes = (size_t)((visible_width * visible_height) >> plane) * bytes_per_sample;
     uint8_t *actual = malloc(bytes), *expected = malloc(bytes);
     CHECK(actual && expected);
     glPixelStorei(GL_PACK_ALIGNMENT, 1);
@@ -220,7 +251,9 @@ static void check_plane(const VADRMPRIMESurfaceDescriptor *desc, unsigned plane)
         CHECK(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
 
         glReadPixels(0, 0, visible_width >> plane, visible_height >> plane,
-                     plane ? GL_RG : GL_RED, GL_UNSIGNED_BYTE, actual);
+                     plane ? GL_RG : GL_RED,
+                     bytes_per_sample == 2 ? GL_UNSIGNED_SHORT : GL_UNSIGNED_BYTE,
+                     actual);
         CHECK(glGetError() == GL_NO_ERROR);
         glDeleteFramebuffers(1, &framebuffer);
         glDeleteTextures(1, &texture);
@@ -272,13 +305,15 @@ static void publish_target(VADisplay dpy, VASurfaceID id)
                   VA_EXPORT_SURFACE_READ_ONLY | VA_EXPORT_SURFACE_COMPOSED_LAYERS,
                   desc) == VA_STATUS_SUCCESS);
     CHECK(desc->num_objects == expected_objects() && desc->num_layers == 1);
-    CHECK(desc->layers[0].drm_format == DRM_FORMAT_NV12 && desc->layers[0].num_planes == 2);
+    CHECK(desc->fourcc == expected_va_fourcc);
+    CHECK(desc->layers[0].drm_format == expected_drm_fourcc && desc->layers[0].num_planes == 2);
     early[published++].id = id;
 }
 
 VAStatus vaExportSurfaceHandle(VADisplay dpy, VASurfaceID id, uint32_t type,
                                uint32_t flags, void *descriptor)
 {
+    initialise_format();
     typeof(&vaExportSurfaceHandle) real = dlsym(RTLD_NEXT, "vaExportSurfaceHandle");
     CHECK(real);
     VAStatus status = real(dpy, id, type, flags, descriptor);
@@ -288,7 +323,7 @@ VAStatus vaExportSurfaceHandle(VADisplay dpy, VASurfaceID id, uint32_t type,
     CHECK(type == VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2);
     VADRMPRIMESurfaceDescriptor view = *(VADRMPRIMESurfaceDescriptor *)descriptor;
     const VADRMPRIMESurfaceDescriptor *desc = &view;
-    CHECK(desc->fourcc == VA_FOURCC_NV12 && desc->num_layers == 2);
+    CHECK(desc->fourcc == expected_va_fourcc && desc->num_layers == 2);
     if (!frame && getenv("NV_TEST_VIDEO")) {
         CHECK(sscanf(getenv("NV_TEST_VIDEO"), "%ux%ux%u", &visible_width,
                      &visible_height, &frames) == 3);
