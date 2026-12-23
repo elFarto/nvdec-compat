@@ -131,8 +131,7 @@ static int vp8_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
 
    uint32_t control = DRF_DEF(C9B0, _SET_CONTROL_PARAMS, _CODEC_TYPE, _VP8) | DRF_NUM(C9B0, _SET_CONTROL_PARAMS, _GPTIMER_ON, 1) |
                       DRF_NUM(C9B0, _SET_CONTROL_PARAMS, _ERR_CONCEAL_ON, 1) | DRF_NUM(C9B0, _SET_CONTROL_PARAMS, _MBTIMER_ON, 1) |
-                      DRF_NUM(C9B0, _SET_CONTROL_PARAMS, _EVENT_TRACE_LOGGING_ON, 1) |
-                      DRF_DEF(C9B0, _SET_CONTROL_PARAMS, _TESTRUN_ENV, _PROD_RUN) |
+                      DRF_NUM(C9B0, _SET_CONTROL_PARAMS, _EVENT_TRACE_LOGGING_ON, 1) | DRF_DEF(C9B0, _SET_CONTROL_PARAMS, _TESTRUN_ENV, _PROD_RUN) |
                       DRF_NUM(C9B0, _SET_CONTROL_PARAMS, _ERROR_FRM_IDX, key ? VP8_CURR_FRAME_SFC : VP8_GOLDEN_FRAME_SFC);
    const struct {
       uint32_t method, value;

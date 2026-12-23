@@ -22,6 +22,7 @@
 #include <class/clc2b0.h>
 #include <class/cl50a0.h>
 #include <classes/dma-copy/clc1b5.h>
+#include <classes/dma-copy/clcab5.h>
 #include <classes/host/clc46f.h>
 #include <classes/video/clc9b0.h>
 #include <ctrl/ctrl906f.h>
@@ -297,7 +298,9 @@ static void blackwell_caps(rm_capabilities *caps)
     add_class(caps, BLACKWELL_CHANNEL_GPFIFO_B);
     add_class(caps, HOPPER_USERMODE_A);
     add_class(caps, NVCFB0_VIDEO_DECODER);
+    add_class(caps, BLACKWELL_DMA_COPY_B);
     add_engine(caps, NV2080_ENGINE_TYPE_NVDEC0);
+    add_engine(caps, NV2080_ENGINE_TYPE_COPY0);
 }
 
 static void pascal_caps(rm_capabilities *caps)
@@ -405,6 +408,7 @@ static int test_profile_and_backend(void)
     CHECK_RC(rm_profile_select(&caps, &profile));
     CHECK(profile.kind == RM_PROFILE_BLACKWELL);
     CHECK(profile.decoder == NVCFB0_VIDEO_DECODER);
+    CHECK(profile.copy_class == BLACKWELL_DMA_COPY_B);
     CHECK(profile.usermode == HOPPER_USERMODE_A);
     CHECK(profile.virtual_ranges);
     CHECK(profile.video_version == 11);

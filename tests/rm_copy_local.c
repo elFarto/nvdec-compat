@@ -69,9 +69,10 @@ static bool has_engine(const rm_capabilities *caps, uint32_t engine)
     return false;
 }
 
-static int submit_copy(nv_channel *ch, uint64_t src, uint64_t dst,
-                       uint64_t done, uint32_t value)
+static int submit_copy(nv_channel *ch, uint32_t copy_class, uint64_t src,
+                       uint64_t dst, uint64_t done, uint32_t value)
 {
+    (void)copy_class;
     uint32_t set_block[] = {
         DRF_DEF(C1B5, _SET_SRC_BLOCK_SIZE, _HEIGHT, _TWO_GOBS) |
             DRF_DEF(C1B5, _SET_SRC_BLOCK_SIZE, _GOB_HEIGHT,
@@ -212,10 +213,10 @@ int main(void)
     uint64_t done_va = 0;
     CHECK_RC(rm_semaphore_address(done, 0, &done_va));
 
-    CHECK_RC(submit_copy(channel, source_gpu.va, system_gpu.va,
+    CHECK_RC(submit_copy(channel, copy_class, source_gpu.va, system_gpu.va,
                          done_va, 7));
     CHECK_RC(rm_semaphore_wait(done, 0, 7, 2000));
-    CHECK_RC(submit_copy(channel, source_gpu.va, local_gpu.va,
+    CHECK_RC(submit_copy(channel, copy_class, source_gpu.va, local_gpu.va,
                          done_va, 8));
     CHECK_RC(rm_semaphore_wait(done, 0, 8, 2000));
     __atomic_thread_fence(__ATOMIC_SEQ_CST);

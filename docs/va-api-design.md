@@ -510,14 +510,21 @@ exports are unsupported because updates would bypass the reconstruction.
 
 For GP106, the [Pascal copy engine](../src/va/nvdec/copy_c1b5.c)
 provides the same linear presentation when the VA display uses another
-GPU’s DRM fd and RM reports both `PASCAL_DMA_COPY_B` and `COPY0`. The same
-copy path also writes pitch-linear local VRAM for a same-GPU linear-only
-request or imported linear presentation surface. Native same-GPU
-presentation continues to export the block-linear reconstruction directly.
+GPU’s DRM fd and RM reports both `PASCAL_DMA_COPY_B` and `COPY0`.
+Blackwell selects `BLACKWELL_DMA_COPY_B` in the same way when `CAB5` and
+`COPY0` are present; static assertions check that the needed CAB5 methods
+and fields match C1B5, so both use one transfer encoder.
+The same copy path also writes pitch-linear local VRAM for a same-GPU
+linear-only request or imported linear presentation surface. Native
+same-GPU presentation continues to export the block-linear reconstruction
+directly. The `rm-copy-local` tool verified block-linear local VRAM to
+pitch-linear system and local VRAM copies with CAB5 on the RTX 5070.
+Blackwell cross-GPU presentation still needs a hardware test with a second
+GPU or display.
 
 For cross-GPU presentation, NVDEC writes a private two-GOB NV12 allocation
 in VRAM. The copy channel acquires the decode semaphore before launching
-one non-pipelined C1B5 transfer to the shared linear allocation. Both
+one non-pipelined C1B5/CAB5 transfer to the shared linear allocation. Both
 planes have equal byte pitches and the same block height. UV begins on
 a whole block row, so the transfer spans all padded Y rows and the
 advertised UV rows. The destination uses the same pitch and UV offset.
@@ -651,9 +658,10 @@ buffers, advances the sequence, dispatches all stages and waits once for
 MSPPP. Adding a codec with the same protocol requires no dispatch branch in
 `mspdec.c`.
 
-The copy path uses the RM class identifier C1B5. Keep class differences handled
-by `rm_profile.video` in the same implementation. Both paths share the
-hardware-independent VA adapter `va/decode/mpeg2.c`.
+The copy path uses the RM class identifier C1B5 on Pascal and CAB5 on
+Blackwell. Keep class differences handled by `rm_profile` in the same
+implementation. Both paths share the hardware-independent VA adapter
+`va/decode/mpeg2.c`.
 
 ### Decoder object and operations
 
@@ -669,7 +677,7 @@ specifications, plus the output operation for each client target.
 | Backend | Destination | Reconstruction and output |
 |---|---|---|
 | NVDEC | Two-GOB block-linear local NV12 | Reuse that allocation directly |
-| NVDEC with C1B5 | Linear NV12 in local VRAM, RM system memory or shared pages | Private block-linear NV12 with matching plane geometry, followed by a detiling copy |
+| NVDEC with C1B5/CAB5 | Linear NV12 in local VRAM, RM system memory or shared pages | Private block-linear NV12 with matching plane geometry, followed by a detiling copy |
 | MSPDEC with MSPPP | Linear NV12 | Private 16×16 split fields sized by coded height, followed by a weave into the destination |
 
 The backend checks prediction layouts via `reference_compatible` before
@@ -963,6 +971,70 @@ linear staging storage. Keep `vaDeriveImage` unsupported initially. Some
 clients have preferred it over DMA-BUF when available. Recheck client
 behaviour and measure copies before enabling it. Defer `vaPutImage` until
 a concrete upload use case warrants it.
+
+FFmpeg 8.1.4 explains the observed image calls (`libavutil/hwcontext_vaapi.c`):
+
+- `vaapi_frames_init` probes `vaDeriveImage` once per `AVHWFramesContext`
+  using a temporary surface and destroys the image on success. A failure
+  disables direct mapping for that pool. It is not a per-frame decode call;
+  repeated warnings come from creating multiple frames contexts or processes.
+- `vaapi_map_frame` uses `vaCreateImage` and `vaGetImage` for a CPU-visible
+  software frame such as `hwdownload`. With a read request it takes this
+  path even when `derive_works` is set, unless direct mapping was requested.
+- `vaapi_map_to_drm` tries `vaapi_map_to_drm_esh` (`vaExportSurfaceHandle`
+  with DRM PRIME 2) first. It falls back to `vaDeriveImage` plus
+  `vaAcquireBufferHandle` only when the export call returns
+  `VA_STATUS_ERROR_UNIMPLEMENTED`.
+
+Implementing `vaDeriveImage` therefore does not replace the DMA-BUF export
+path while `vaExportSurfaceHandle` succeeds. It does change direct CPU map
+and write paths, and makes the fallback succeed whenever export reports
+`VA_STATUS_ERROR_UNIMPLEMENTED`. Verified against the local FFmpeg 8.1.4 on
+the RTX 5070: a DRM PRIME `hwmap` caused one failed derive probe and no
+image creation, while `hwdownload` added a failed `vaCreateImage` after the
+probe.
+
+mpv 0.41.0 exposes a related per-frame path. Its autoconvert target list
+stores VAAPI with an unset sub-format, so it cannot directly match a
+`vaapi[nv12]` frame. It probes same-hardware conversion with a temporary
+16x16 software-to-VAAPI upload (`f_hwtransfer.c` `try_format_upload` and
+`hwdec_vaapi.c`), which reaches `vaapi_transfer_data_to` with
+`MAP_WRITE | MAP_OVERWRITE`. While the derive probe fails, FFmpeg tries
+`vaCreateImage` here, followed by `vaMapBuffer` and `vaPutImage` on unmap.
+Failure makes mpv insert its `hwdownload` fallback. Each frame then calls
+`vaCreateImage` and `vaGetImage`; when those fail, mpv's hwdownload filter
+passes the original VAAPI frame through to the VO, so display still uses
+DMA-BUF export but the log reports an error for every frame. Verified with
+the local mpv against the RTX 5070.
+
+Working `vaCreateImage` and image-buffer mapping are enough to change this.
+In `vaapi_map_frame`, `vaPutImage` runs later from `vaapi_unmap_frame`,
+whose status is only logged; `vaapi_transfer_data_to` still returns success.
+mpv's same-hardware probe therefore passes without checking the surface
+contents, and its autoconvert keeps the VAAPI pass-through path instead of
+inserting `hwdownload`. Actual display frames still go through
+`vaExportSurfaceHandle`. `vaDeriveImage` is still not needed on this path.
+
+The existing nvidia-vaapi-driver illustrates this: its `vaDeriveImage`
+returns `VA_STATUS_ERROR_OPERATION_FAILED`, `vaCreateImage` and
+`vaGetImage` use a host-mapped image buffer and CUDA copy, and `vaPutImage`
+returns success without writing anything. mpv's probe succeeds and frames
+stay on VAAPI/DMA-BUF. Its no-op `vaPutImage` would make a real upload
+silently leave the surface unchanged; do not imitate that success return.
+An unimplemented put still lets the probe pass, but logs one error and also
+leaves real uploads unsupported. `vaDeriveImage` failure status only needs
+to be non-success; any such result disables direct mapping.
+
+The older driver's `vaGetImage` is not directly portable: it copies from
+CUDA arrays with `cuMemcpy2D` and assumes matching image/surface formats.
+Its NV12-to-ARGB conversion belongs to the VideoProc path, not the image
+API. Our driver currently advertises only NV12 images, so `vaGetImage`
+needs a plane-preserving NV12 copy, not colour conversion. The copy engine
+already performs block-linear NV12 to pitch-linear NV12 with C1B5 on Pascal
+and CAB5 on Blackwell. Implementation should choose image backing that the
+copy engine can write and map (`RM_MEMORY_KIND_SYSTEM` with CPU mapping),
+validate format/rectangle/layout, and leave `vaPutImage`, `vaDeriveImage`
+and subpictures unsupported.
 
 ## One picture, from submission to reuse
 

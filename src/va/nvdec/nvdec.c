@@ -11,7 +11,7 @@
 #include <classes/video/clc9b0.h>
 
 bool nvdec_probe_nv12(const rm_profile* profile, bool cross_gpu) {
-   if (!rm_profile_supports_fourcc(profile, DRM_FORMAT_NV12) || profile->reconstruction_class || (cross_gpu && profile->copy_class != PASCAL_DMA_COPY_B)) {
+   if (!rm_profile_supports_fourcc(profile, DRM_FORMAT_NV12) || profile->reconstruction_class || (cross_gpu && !nv_copy_class_supported(profile->copy_class))) {
       return false;
    }
    switch (profile->decoder) {

@@ -10,6 +10,7 @@
 #include <class/clc2b0.h>
 
 #include <classes/dma-copy/clc1b5.h>
+#include <classes/dma-copy/clcab5.h>
 #include "config.h"
 #include "video/decoder.h"
 #include "rm/video_classes.h"
@@ -144,6 +145,9 @@ int main(void)
     CHECK(nv_va_profiles_resolve(&profiles, &dev.profile, &caps, true) == 0);
     CHECK(!profiles.count);
     dev.profile.copy_class = PASCAL_DMA_COPY_B;
+    CHECK(nv_va_profiles_resolve(&profiles, &dev.profile, &caps, true) == 0);
+    CHECK(profiles.count == 12);
+    dev.profile.copy_class = BLACKWELL_DMA_COPY_B;
     CHECK(nv_va_profiles_resolve(&profiles, &dev.profile, &caps, true) == 0);
     CHECK(profiles.count == 12);
     CHECK(has_profile(&profiles, VAProfileH263Baseline));

@@ -4,21 +4,45 @@
 #include <class/cl2080.h>
 #include <class/clb0b5sw.h>
 #include <classes/dma-copy/clc1b5.h>
+#include <classes/dma-copy/clcab5.h>
 #include <drm_fourcc.h>
 #include <errno.h>
 
 enum { COPY_SUBCHANNEL = 4 };
 
+_Static_assert(NVC1B5_SET_SRC_BLOCK_SIZE == NVCAB5_SET_SRC_BLOCK_SIZE, "copy block method");
+_Static_assert(NVC1B5_OFFSET_IN_UPPER == NVCAB5_OFFSET_IN_UPPER, "copy address method");
+_Static_assert(NVC1B5_SET_SEMAPHORE_A == NVCAB5_SET_SEMAPHORE_A, "copy semaphore method");
+_Static_assert(NVC1B5_LAUNCH_DMA == NVCAB5_LAUNCH_DMA, "copy launch method");
+_Static_assert(DRF_DEF(C1B5, _SET_SRC_BLOCK_SIZE, _HEIGHT, _TWO_GOBS) == DRF_DEF(CAB5, _SET_SRC_BLOCK_SIZE, _HEIGHT, _TWO_GOBS), "copy block height");
+_Static_assert(DRF_DEF(C1B5, _SET_SRC_BLOCK_SIZE, _GOB_HEIGHT, _GOB_HEIGHT_FERMI_8) == DRF_DEF(CAB5, _SET_SRC_BLOCK_SIZE, _GOB_HEIGHT, _GOB_HEIGHT_FERMI_8),
+               "copy GOB height");
+_Static_assert(DRF_DEF(CAB5, _SET_SRC_BLOCK_SIZE, _KIND_BPP, _BL_32) == 0, "CAB5 32bpp block kind");
+_Static_assert(DRF_DEF(C1B5, _LAUNCH_DMA, _DATA_TRANSFER_TYPE, _NON_PIPELINED) == DRF_DEF(CAB5, _LAUNCH_DMA, _DATA_TRANSFER_TYPE, _NON_PIPELINED),
+               "copy transfer type");
+_Static_assert(DRF_DEF(C1B5, _LAUNCH_DMA, _FLUSH_ENABLE, _TRUE) == DRF_DEF(CAB5, _LAUNCH_DMA, _FLUSH_ENABLE, _TRUE), "copy flush");
+_Static_assert(DRF_DEF(C1B5, _LAUNCH_DMA, _SEMAPHORE_TYPE, _NONE) == DRF_DEF(CAB5, _LAUNCH_DMA, _SEMAPHORE_TYPE, _NONE), "copy no semaphore");
+_Static_assert(DRF_DEF(C1B5, _LAUNCH_DMA, _SEMAPHORE_TYPE, _RELEASE_ONE_WORD_SEMAPHORE) ==
+                   DRF_DEF(CAB5, _LAUNCH_DMA, _SEMAPHORE_TYPE, _RELEASE_ONE_WORD_SEMAPHORE), "copy release semaphore");
+_Static_assert(DRF_DEF(C1B5, _LAUNCH_DMA, _SRC_MEMORY_LAYOUT, _BLOCKLINEAR) == DRF_DEF(CAB5, _LAUNCH_DMA, _SRC_MEMORY_LAYOUT, _BLOCKLINEAR),
+               "copy source layout");
+_Static_assert(DRF_DEF(C1B5, _LAUNCH_DMA, _DST_MEMORY_LAYOUT, _PITCH) == DRF_DEF(CAB5, _LAUNCH_DMA, _DST_MEMORY_LAYOUT, _PITCH), "copy destination layout");
+_Static_assert(DRF_DEF(C1B5, _LAUNCH_DMA, _MULTI_LINE_ENABLE, _TRUE) == DRF_DEF(CAB5, _LAUNCH_DMA, _MULTI_LINE_ENABLE, _TRUE), "copy multi-line");
+
+bool nv_copy_class_supported(uint32_t copy_class) {
+   return copy_class == PASCAL_DMA_COPY_B || copy_class == BLACKWELL_DMA_COPY_B;
+}
+
 /* Local, system and shared pitch-linear destinations share this transfer. */
 bool c1b5_supports_nv12(const rm_profile* profile, const nv_surface_alloc* dst) {
-   return profile->copy_class == PASCAL_DMA_COPY_B &&
+   return nv_copy_class_supported(profile->copy_class) &&
           (dst->kind == RM_MEMORY_KIND_LOCAL || dst->kind == RM_MEMORY_KIND_SYSTEM || dst->kind == RM_MEMORY_KIND_SHARED) &&
           dst->image_kind == NV_IMAGE_LINEAR && !(dst->memory_flags & RM_MEMORY_BLOCK_LINEAR) && dst->layout.modifier == DRM_FORMAT_MOD_LINEAR &&
           dst->layout.fourcc == DRM_FORMAT_NV12;
 }
 
 static int c1b5_open_copy(nv_decoder* dec) {
-   if (dec->dev->profile.copy_class != PASCAL_DMA_COPY_B) {
+   if (!nv_copy_class_supported(dec->dev->profile.copy_class)) {
       return -ENOTSUP;
    }
    nv_channel_desc desc = {.engine_type = NV2080_ENGINE_TYPE_COPY0};
@@ -40,7 +64,8 @@ static int c1b5_open_copy(nv_decoder* dec) {
    return 0;
 }
 
-static int copy_image(nv_cmd_writer* writer, const nv_image_view* source, const nv_image_view* dst_image, uint64_t done, uint32_t value, bool last) {
+static int copy_image(nv_cmd_writer* writer, uint32_t copy_class, const nv_image_view* source, const nv_image_view* dst_image, uint64_t done, uint32_t value,
+                      bool last) {
    /* The UV plane starts at a two-GOB block-row boundary. With identical
     * pitch and padding in both allocations one launch covers both planes. */
    const nv_layout* layout = dst_image->layout;
@@ -59,6 +84,9 @@ static int copy_image(nv_cmd_writer* writer, const nv_image_view* source, const 
       return -EOVERFLOW;
    }
 
+   if (!nv_copy_class_supported(copy_class)) {
+      return -ENOTSUP;
+   }
    uint64_t src = source->va;
    uint64_t dst = dst_image->va;
    const uint32_t block[] = {
@@ -108,13 +136,14 @@ int c1b5_prepare_copy(nv_decoder* dec, nv_cmd_writer* writer, const nv_bindings*
    }
 
    /* One acquire covers both outputs. Only the last copy signals completion. */
+   uint32_t copy_class = dec->dev->profile.copy_class;
    bool copy_display = bindings->output == NV_OUTPUT_COPY;
    if (bindings->clean_output == NV_OUTPUT_COPY) {
-      rc = copy_image(writer, &bindings->target, &bindings->clean_presentation, done, value, !copy_display);
+      rc = copy_image(writer, copy_class, &bindings->target, &bindings->clean_presentation, done, value, !copy_display);
    }
    if (!rc && copy_display) {
       const nv_image_view* source = bindings->display.size ? &bindings->display : &bindings->target;
-      rc = copy_image(writer, source, &bindings->presentation, done, value, true);
+      rc = copy_image(writer, copy_class, source, &bindings->presentation, done, value, true);
    }
    return rc;
 }

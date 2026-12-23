@@ -14,6 +14,7 @@
 #include <class/clc86f.h>
 #include <class/clca6f.h>
 #include <classes/dma-copy/clc1b5.h>
+#include <classes/dma-copy/clcab5.h>
 #include <ctrl/ctrl0080/ctrl0080gpu.h>
 #include <ctrl/ctrl2080/ctrl2080gpu.h>
 #include <ctrl/ctrl2080/ctrl2080mc.h>
@@ -140,6 +141,8 @@ static const profile_path profile_paths[] = {
     {
         .required_classes = blackwell_classes,
         .required_engines = blackwell_engines,
+        .copy_class = BLACKWELL_DMA_COPY_B,
+        .copy_engine = NV2080_ENGINE_TYPE_COPY0,
         .profile =
             {
                 .kind = RM_PROFILE_BLACKWELL,
