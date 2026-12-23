@@ -177,6 +177,7 @@ decoder_sources = files(
   'src/va/nvdec/h264_nvdec.c',
   'src/va/nvdec/vc1_mspdec.c',
   'src/va/nvdec/mpeg2_mspdec.c',
+  'src/va/nvdec/vp8_nvdec.c',
 )
 va_sources = files(
   'src/va/va/decode/bitstream.c',
@@ -185,6 +186,7 @@ va_sources = files(
   'src/va/va/decode/mpeg4_packet.c',
   'src/va/va/decode/vc1.c',
   'src/va/va/decode/h264.c',
+  'src/va/va/decode/vp8.c',
   'src/va/va/buffer.c',
   'src/va/va/context.c',
   'src/va/va/submit.c',
@@ -283,6 +285,16 @@ test('va-vc1', executable('va-vc1',
 ))
 test('va-h264', executable('va-h264',
   'tests/va_h264.c', va_sources,
+  include_directories: [include_directories('src/va', 'src/va/va'), nv_headers],
+  c_args: ['-D_GNU_SOURCE'],
+  dependencies: [
+    dependency('libva'),
+    dependency('threads'),
+    dependency('libdrm'),
+  ],
+))
+test('va-vp8', executable('va-vp8',
+  'tests/va_vp8.c', va_sources,
   include_directories: [include_directories('src/va', 'src/va/va'), nv_headers],
   c_args: ['-D_GNU_SOURCE'],
   dependencies: [

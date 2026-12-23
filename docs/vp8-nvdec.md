@@ -22,4 +22,46 @@ The picture descriptor uses KBL, `gob_height = 0` and progressive output and ref
 
 On a GeForce RTX 5070 with driver 615.78.08, all 12 frames matched the EGL rendering of the libvpx reference with zero differing RGB pixels. The direct decode and display use no surface resolve, conversion copy or CPU detiling. Verification reads back the rendered RGB result.
 
-The tested subset covers displayed, unscaled 640×360 version 0 frames with one token partition and segmentation disabled. [Codec coverage matrix](nvdec-codec-coverage.md)
+The compatibility fixture covers displayed, unscaled 640×360 version 0 frames with one token partition and segmentation disabled. [Codec coverage matrix](nvdec-codec-coverage.md)
+
+## VA-API on RTX 5070
+
+The [VA frontend](../src/va/va/decode/vp8.c) accepts version 0
+`VAPictureParameterBufferVP8`, optional probability and IQ matrix buffers,
+one `VASliceParameterBufferVP8` and one slice-data buffer. FFmpeg removes the
+10-byte keyframe or 3-byte inter-frame uncompressed header before submission.
+The frontend keeps the supplied compressed partitions in place and appends
+the same number of zero bytes at the end of the buffer, so the descriptor's
+`VLDBufferSize` covers the complete frame. It derives `firstPartSize` as
+`partition_size[0] + ceil(macroblock_offset / 8)` and validates the control
+and token partition sizes for one, two, four or eight token partitions. For
+an inter picture it requires LAST, GOLDEN and ALTREF surfaces, which the
+backend binds at offsets 2, 0 and 1 respectively. A keyframe ignores the
+supplied reference IDs and binds all three reference offsets to the new
+reconstruction.
+
+The [NVDEC backend](../src/va/nvdec/vp8_nvdec.c) seeds the 0x4b0-byte
+probability table once in a decoder-owned 64 KiB VRAM context and keeps it
+across pictures. `VP8_SET_PROB_DATA_OFFSET` points at offset zero and
+`SET_HISTORY_OFFSET` at offset 0x4b00 with `HistBufferSize = 0x50`. The
+descriptor uses macroblock-aligned dimensions, KBL with `gob_height = 0`,
+pitch divided by 16 in `FrameStride`, and half-plane offsets in 256-byte
+units. Luma and chroma methods use the plane bases directly, so the
+descriptor's chroma top and frame offsets stay zero. Firmware status must
+report the full macroblock count. Other bitstream versions remain rejected.
+
+Run the native EGL comparison after generating the compat samples:
+
+```sh
+tests/check-va-vp8.sh build /dev/dri/renderD128
+```
+
+On the RTX 5070 (GB205, driver 620.85.02, modifier
+`0x0300000000606011`) all 176 displayed frames matched libvpx exactly across
+the 12-frame compatibility fixture, 284×160 and 398×258 non-macroblock
+sizes, 640×360 with repeated keyframes, 1920×1080, segmentation with map and
+feature updates, 2/4/8 token partitions and a two-pass alternate-reference
+stream with hidden frames. The 640×360 fixture also passed with split-plane
+exports (`NVD_SPLIT_PLANES=1`) and a padded pre-exported surface pool.
+Targeted coverage for other versions, sign bias and all reference copy
+permutations remains open.

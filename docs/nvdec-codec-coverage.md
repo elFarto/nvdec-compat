@@ -17,7 +17,7 @@ A separate [284×160 native EGL sweep](nvdec-small-surfaces.md) tests shared lum
 | VC-1 | Simple, Main and Advanced, 8-bit 4:2:0. Include WMV3 and Advanced Profile framing in the test plan | Simple, Main and Advanced from C | Partial. VA-API verified progressive Simple/Main I/P and progressive and interlaced Advanced Profile through EGL. Main Profile P/B differences from FFmpeg 8.1.4 traced to software decoding |
 | H.264 / AVC | Baseline, Main and High at 8-bit 4:2:0. Blackwell adds High 10 and High 4:2:2, with MBAFF excluded for those added profiles | Main, High, Constrained Baseline, Progressive High and Constrained High from C. Baseline and Extended have partial acceleration and documented syntax exclusions | Partial. 8-bit Constrained Baseline, Main and High I/P/B including PAFF and MBAFF verified through VA-API and native EGL |
 | H.265 / HEVC | Main/Main 10/Main 12 at 4:2:0, 4:4:4 at 8/10/12 on supporting GPUs, and 4:2:2 on Blackwell. SDK profile table names Main 4:2:2 10/12 and excludes YUV400. Probe 8-bit 4:2:2 separately | Main/Main 10 from F, Main 12 from G, Main 4:4:4, Main 4:4:4 10 and Main 4:4:4 12 from J | Partial. Progressive Main I/P and native NV12 EGL import verified |
-| VP8 | 8-bit 4:2:0 VP8 | No profile listed | Partial. Version 0 key/inter decode and native NV12 EGL import verified |
+| VP8 | 8-bit 4:2:0 VP8 | No profile listed | Partial. Version 0 key/inter, segmentation, multi-partition, hidden references and VA-API decode through native NV12 EGL verified |
 | VP9 | Profile 0 at 8-bit and Profile 2 at 10/12-bit 4:2:0 on supporting GPUs. Profiles 1/3 need separate evidence | Profile 0 from F, Profile 2 from H with product exceptions | Partial. Profile 0 keyframe and inter decode, probability adaptation and hidden-picture redisplay verified. 10-bit and 12-bit Profile 2 keyframes and inter frames verified |
 | AV1 | Main/Profile 0 at 8/10-bit 4:2:0 on supported GPUs. Monochrome decode/output needs separate evidence. High, Professional and 12-bit are outside the published desktop scope | Main from K | Partial. 8-bit NV12 and 10-bit P010 |
 | JPEG/MJPEG | SDK lists hybrid CPU/CUDA JPEG. Native MJPEG hardware acceleration is also listed for selected configurations in NVIDIA's FFmpeg integration notes. Probe its engine and product scope separately | No profile listed | Missing |
@@ -190,14 +190,14 @@ The direct suite verifies progressive Main 8-bit 4:2:0 IDR/P, CABAC, short-term 
 
 ## VP8
 
-The trace batch captures VP8 via NVDEC through CUVID. The direct suite verifies 12 moving version 0 pictures through native NV12 EGL sampling against libvpx. The fixture uses one token partition and displays every picture. [VP8 implementation and verification](vp8-nvdec.md)
+The trace batch captures VP8 via NVDEC through CUVID. The direct suite verifies 12 moving version 0 pictures through native NV12 EGL sampling against libvpx. The fixture uses one token partition and displays every picture. [VP8 implementation and verification](vp8-nvdec.md) The VA-API suite verified 176 displayed frames on the RTX 5070 with driver 620.85.02, including non-macroblock sizes, repeated keyframes, segmentation updates, 2/4/8 token partitions, 1920×1080 and hidden alternate-reference frames, all exact against libvpx through native NV12 EGL.
 
 | Feature to cover | Fixture notes |
 | --- | --- |
-| Key/inter, bitstream versions and invisible frames | Version 0 key/inter verified in packet order. Other versions, hidden alternate references and display flags remain open |
-| LAST, GOLDEN and ALTREF | The decoder binds all three slots and applies the parsed copy and refresh rules. Basic inter prediction verified. Targeted coverage for each prediction slot, sign bias and copy permutations remains open |
-| Boolean entropy decoder, probability updates and token partitions | Default table initialization and persistent firmware context verified on a single-partition stream. Targeted probability-update and refresh cases and 2/4/8 token partitions remain open |
-| Segmentation and quantization | Exercise map and data updates, absolute/delta segment features, per-plane quantizer deltas |
+| Key/inter, bitstream versions and invisible frames | Version 0 key/inter verified in packet order and through VA-API with repeated keyframes and hidden alternate-reference frames. Other versions remain rejected and single-frame display flags remain open |
+| LAST, GOLDEN and ALTREF | The decoder binds all three slots and applies the parsed copy and refresh rules. Basic inter prediction and VA-API hidden alternate-reference refreshes verified. Targeted coverage for each prediction slot, sign bias and copy permutations remains open |
+| Boolean entropy decoder, probability updates and token partitions | Default table initialization, persistent firmware context and VA-API 2/4/8 token partitions verified. Targeted probability-update and refresh cases remain open |
+| Segmentation and quantization | VA-API verified segmentation enabled with map and feature updates. Absolute segment features and per-plane quantizer delta fixtures remain open |
 | Normal/simple loop filter and edge controls | Cover both filter types, sharpness, reference/mode deltas and filter disabling |
 | Intra modes, split MV, subpixel inter prediction and coefficient skip | Exercise mode families, motion-vector precision and nontrivial chroma. Add WebP lossy input as a separate framing/compatibility probe if required |
 

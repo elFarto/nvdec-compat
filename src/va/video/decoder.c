@@ -10,11 +10,13 @@
 #include "nvdec/mpeg4_nvdec.h"
 #include "nvdec/vc1_mspdec.h"
 #include "nvdec/vc1_nvdec.h"
+#include "nvdec/vp8_nvdec.h"
 
 const nv_decoder_ops* nv_decoder_select(enum nv_decode_codec codec, const rm_profile* profile, bool cross_gpu) {
    static const nv_decoder_ops* const backends[] = {
        &nv_mpeg2_nvdec_ops, &nv_mpeg4_nvdec_ops, &nv_mpeg4_mspdec_ops, &nv_mpeg2_mspdec_ops,
        &nv_vc1_nvdec_ops,   &nv_h264_nvdec_ops,  &nv_h264_mspdec_ops,  &nv_vc1_mspdec_ops,
+       &nv_vp8_nvdec_ops,
    };
    for (size_t i = 0; i < sizeof backends / sizeof *backends; ++i) {
       const nv_decoder_ops* ops = backends[i];
