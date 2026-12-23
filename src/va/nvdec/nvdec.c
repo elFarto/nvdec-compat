@@ -92,9 +92,9 @@ int nvdec_method(nv_cmd_writer* writer, uint32_t method, uint32_t value) {
    return channel_write_packet(writer, NVDEC_SUBCHANNEL, method, &value, 1);
 }
 
-int nvdec_open(nv_decoder* dec, uint32_t application) {
+int nvdec_open_desc(nv_decoder* dec, uint32_t application, const nv_channel_desc* desc) {
    rm_device* dev = dec->dev;
-   int rc = channel_create(&dec->channel, dev, &(nv_channel_desc){0});
+   int rc = channel_create(&dec->channel, dev, desc ? desc : &(nv_channel_desc){0});
    if (rc) {
       return rc;
    }
@@ -119,6 +119,10 @@ int nvdec_open(nv_decoder* dec, uint32_t application) {
       rc = nvdec_method(&writer, NVC9B0_SET_WATCHDOG_TIMER, 0x0fffffff);
    }
    return rc ? rc : channel_submit(dec->channel, words, writer.count);
+}
+
+int nvdec_open(nv_decoder* dec, uint32_t application) {
+   return nvdec_open_desc(dec, application, NULL);
 }
 
 int nvdec_submit(nv_decoder* dec, const nv_cmd_writer* writer, const nv_bindings* bindings) {

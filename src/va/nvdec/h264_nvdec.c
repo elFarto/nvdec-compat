@@ -1,4 +1,5 @@
 #include "h264_nvdec.h"
+#include "drm/layout.h"
 #include "layout.h"
 #include "nvdec.h"
 #include "h264.h"
@@ -18,6 +19,14 @@ static int h264_nvdec_open(nv_decoder *dec)
 {
     int rc = h264_open(dec);
     return rc ? rc : nvdec_open(dec, NVC9B0_SET_APPLICATION_ID_ID_H264);
+}
+
+static int h264_nvdec_plan(const nv_decoder *dec, const nv_picture *picture,
+                           const nv_surface_alloc *dst, const nv_surface_alloc *display_dst,
+                           nv_decode_plan *out)
+{
+    const nv_picture_h264 *pic = (const nv_picture_h264 *)picture;
+    return nvdec_plan_420(dec, picture, dst, display_dst, nv_fourcc_for_420_depth(pic->bit_depth), out);
 }
 
 static int h264_decode(nv_decoder *dec, const nv_picture *picture,
@@ -135,7 +144,7 @@ const nv_decoder_ops nv_h264_nvdec_ops = {
     .codec = NV_DECODE_CODEC_H264,
     .probe = nvdec_probe_nv12,
     .open = h264_nvdec_open,
-    .plan = nvdec_plan_nv12,
+    .plan = h264_nvdec_plan,
     .reference_compatible = nv_decode_matching_reference,
     .decode = h264_decode,
     .close = h264_close,

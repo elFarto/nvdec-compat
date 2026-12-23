@@ -12,6 +12,7 @@ typedef struct h264_state {
    bool field[H264_SLOTS];
    unsigned field_slot;
    unsigned dpb_position[H264_SLOTS];
+   bool legacy;
 } h264_state;
 
 typedef struct h264_workspace {

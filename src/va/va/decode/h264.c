@@ -22,8 +22,34 @@ typedef struct h264_picture {
    VASurfaceID id;
 } h264_picture;
 
+static VAStatus h264_surface_attributes(const nv_decode_codec_caps* caps, VASurfaceAttrib* attrs, unsigned* count) {
+   const uint32_t formats[] = {VA_FOURCC_NV12, VA_FOURCC_P010};
+   const unsigned format_count = caps->max_bit_depth >= 10 ? 2 : 1;
+   const unsigned required = format_count + 2;
+   if (attrs && *count < required) {
+      *count = required;
+      return VA_STATUS_ERROR_MAX_NUM_EXCEEDED;
+   }
+   if (attrs) {
+      for (unsigned i = 0; i < format_count; ++i) {
+         attrs[i] = (VASurfaceAttrib){
+             VASurfaceAttribPixelFormat,
+             VA_SURFACE_ATTRIB_GETTABLE | VA_SURFACE_ATTRIB_SETTABLE,
+             {VAGenericValueTypeInteger, {.i = (int)formats[i]}},
+         };
+      }
+      attrs[format_count] = (VASurfaceAttrib){
+          VASurfaceAttribMaxWidth, VA_SURFACE_ATTRIB_GETTABLE, {VAGenericValueTypeInteger, {.i = (int)caps->max_surface_width}}};
+      attrs[format_count + 1] = (VASurfaceAttrib){
+          VASurfaceAttribMaxHeight, VA_SURFACE_ATTRIB_GETTABLE, {VAGenericValueTypeInteger, {.i = (int)caps->max_surface_height}}};
+   }
+   *count = required;
+   return VA_STATUS_SUCCESS;
+}
+
 static VAStatus begin(nv_va_context* ctx) {
-   return ctx->picture->target->fourcc == DRM_FORMAT_NV12 ? VA_STATUS_SUCCESS : VA_STATUS_ERROR_INVALID_SURFACE;
+   uint32_t fourcc = ctx->picture->target->fourcc;
+   return fourcc == DRM_FORMAT_NV12 || fourcc == DRM_FORMAT_P010 ? VA_STATUS_SUCCESS : VA_STATUS_ERROR_INVALID_SURFACE;
 }
 
 /* VA supplies parity but no first/second flag. Only a successfully
@@ -74,12 +100,27 @@ static VAStatus parameters(nv_va_context* ctx, const VAPictureParameterBufferH26
 #pragma GCC diagnostic ignored "-Wdeprecated-declarations"
    bool slice_groups = va->num_slice_groups_minus1 != 0;
 #pragma GCC diagnostic pop
-   if (seq.chroma_format_idc != 1 || va->bit_depth_luma_minus8 || va->bit_depth_chroma_minus8 || slice_groups || flags.redundant_pic_cnt_present_flag) {
+   if (seq.chroma_format_idc != 1 || va->bit_depth_luma_minus8 != va->bit_depth_chroma_minus8 || (va->bit_depth_luma_minus8 != 0 && va->bit_depth_luma_minus8 != 2) ||
+       slice_groups || flags.redundant_pic_cnt_present_flag) {
       return VA_STATUS_ERROR_UNIMPLEMENTED;
+   }
+   unsigned bit_depth = 8u + va->bit_depth_luma_minus8;
+   if (bit_depth > ctx->config.desc.bit_depth) {
+      return VA_STATUS_ERROR_INVALID_PARAMETER;
    }
    if ((seq.frame_mbs_only_flag && (flags.field_pic_flag || seq.mb_adaptive_frame_field_flag)) || (!seq.frame_mbs_only_flag && (height & 1))) {
       return VA_STATUS_ERROR_INVALID_PARAMETER;
    }
+   if (bit_depth > 8 && (!seq.frame_mbs_only_flag || flags.field_pic_flag || seq.mb_adaptive_frame_field_flag)) {
+      return VA_STATUS_ERROR_UNIMPLEMENTED;
+   }
+   uint32_t fourcc = bit_depth == 8 ? DRM_FORMAT_NV12 : DRM_FORMAT_P010;
+   if (pic->base.target->fourcc != fourcc) {
+      return VA_STATUS_ERROR_INVALID_SURFACE;
+   }
+   pic->bit_depth = (uint8_t)bit_depth;
+   pic->intra_pic_flag = true;
+   pic->mbaff_stream = seq.mb_adaptive_frame_field_flag != 0;
    nvdec_h264_pic_s* p = &pic->setup;
    p->MbaffFrameFlag = seq.mb_adaptive_frame_field_flag && !flags.field_pic_flag;
    if (flags.field_pic_flag) {
@@ -155,7 +196,7 @@ static VAStatus parameters(nv_va_context* ctx, const VAPictureParameterBufferH26
       if (n >= pic->max_refs) {
          return VA_STATUS_ERROR_INVALID_PARAMETER;
       }
-      pic->base.refs[n] = nv_va_nv12_reference(ctx, ref->picture_id);
+      pic->base.refs[n] = nv_va_reference(ctx, ref->picture_id, fourcc);
       if (!pic->base.refs[n]) {
          return VA_STATUS_ERROR_INVALID_SURFACE;
       }
@@ -196,6 +237,9 @@ static VAStatus slice_data(h264_picture* pic, const uint8_t* data, size_t size) 
       if (!stream->count) {
          pic->hw.setup.num_ref_idx_l0_active_minus1 = s->num_ref_idx_l0_active_minus1;
          pic->hw.setup.num_ref_idx_l1_active_minus1 = s->num_ref_idx_l1_active_minus1;
+      }
+      if (s->slice_type % 5 != 2 && s->slice_type % 5 != 4) {
+         pic->hw.intra_pic_flag = false;
       }
       VAStatus status = nv_va_bitstream_slice(stream, prefix, sizeof prefix, VA_SLICE_DATA_FLAG_BEGIN);
       if (!status) {
@@ -282,7 +326,7 @@ static void release(nv_va_context* ctx, bool submitted) {
 const nv_va_codec_ops nv_va_h264_ops = {
     .state_size = sizeof(h264_pair),
     .picture_size = sizeof(h264_picture),
-    .surface_attributes = nv_va_nv12_attributes,
+    .surface_attributes = h264_surface_attributes,
     .begin = begin,
     .process_buffer = process_buffer,
     .finish = finish,

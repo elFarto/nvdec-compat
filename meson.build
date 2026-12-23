@@ -175,6 +175,7 @@ decoder_sources = files(
   'src/va/nvdec/h264.c',
   'src/va/nvdec/h264_mspdec.c',
   'src/va/nvdec/h264_nvdec.c',
+  'src/va/nvdec/h264_new_nvdec.c',
   'src/va/nvdec/vc1_mspdec.c',
   'src/va/nvdec/mpeg2_mspdec.c',
   'src/va/nvdec/vp8_nvdec.c',

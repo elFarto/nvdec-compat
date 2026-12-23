@@ -41,7 +41,7 @@ static void check_workspace(void)
 
 static void check_fields(nv_driver *drv, VASurfaceID target)
 {
-    nv_va_context ctx = { .config.desc.profile = VAProfileH264Main,
+    nv_va_context ctx = { .config.desc.profile = VAProfileH264Main, .config.desc.bit_depth = 8,
                           .drv = drv, .codec = &nv_va_h264_ops, .width = 400, .height = 288 };
     ctx.state = calloc(1, ctx.codec->state_size);
     ctx.picture = calloc(1, ctx.codec->picture_size);
@@ -61,7 +61,7 @@ static void check_fields(nv_driver *drv, VASurfaceID target)
     }
     ctx.picture->target = surface;
     CHECK(!send_buffer(&ctx, VAPictureParameterBufferType, &params, sizeof params, 1));
-    CHECK(pic->base.part == NV_FRAME && pic->setup.MbaffFrameFlag);
+    CHECK(pic->base.part == NV_FRAME && pic->setup.MbaffFrameFlag && pic->mbaff_stream);
     CHECK(msvld_h264_header(&pic->setup).mbaff);
     ctx.codec->release(&ctx, true);
 
@@ -108,27 +108,94 @@ static void check_fields(nv_driver *drv, VASurfaceID target)
     free(ctx.state);
 }
 
+static void check_attributes(nv_driver* drv)
+{
+    VASurfaceAttrib attrs[8];
+    unsigned count = 8;
+    CHECK(!nv_va_h264_ops.surface_attributes(&drv->profiles.hardware.codecs[NV_DECODE_CODEC_H264], attrs, &count));
+    CHECK(count == 4);
+    bool nv12 = false, p010 = false;
+    for (unsigned i = 0; i < count; ++i) {
+        if (attrs[i].type == VASurfaceAttribPixelFormat) {
+            uint32_t fourcc = (uint32_t)attrs[i].value.value.i;
+            nv12 |= fourcc == VA_FOURCC_NV12;
+            p010 |= fourcc == VA_FOURCC_P010;
+        }
+    }
+    CHECK(nv12 && p010);
+    nv_decode_codec_caps low = drv->profiles.hardware.codecs[NV_DECODE_CODEC_H264];
+    low.max_bit_depth = 8;
+    count = 8;
+    CHECK(!nv_va_h264_ops.surface_attributes(&low, attrs, &count));
+    CHECK(count == 3);
+}
+
+static void check_high10(nv_driver* drv, VASurfaceID target)
+{
+    nv_va_context ctx = { .config.desc.profile = VAProfileH264High10, .config.desc.bit_depth = 10,
+                          .drv = drv, .codec = &nv_va_h264_ops, .width = 400, .height = 256 };
+    ctx.state = calloc(1, ctx.codec->state_size);
+    ctx.picture = calloc(1, ctx.codec->picture_size);
+    CHECK(ctx.state && ctx.picture);
+    nv_surface* surface = nv_va_surface_pool_get(&drv->surfaces, target);
+    CHECK(surface && surface->fourcc == DRM_FORMAT_P010);
+    nv_picture_h264* pic = (nv_picture_h264*)ctx.picture;
+    VAPictureParameterBufferH264 params = {
+        .picture_width_in_mbs_minus1 = 24, .picture_height_in_mbs_minus1 = 15,
+        .seq_fields.bits = { .chroma_format_idc = 1, .frame_mbs_only_flag = 1 },
+        .pic_fields.bits = { .reference_pic_flag = 1 },
+        .CurrPic = { .picture_id = target },
+        .num_ref_frames = 1,
+        .bit_depth_luma_minus8 = 2, .bit_depth_chroma_minus8 = 2,
+    };
+    for (unsigned i = 0; i < NV_MAX_REFERENCES; ++i) {
+        params.ReferenceFrames[i].flags = VA_PICTURE_H264_INVALID;
+    }
+    ctx.picture->target = surface;
+    CHECK(!send_buffer(&ctx, VAPictureParameterBufferType, &params, sizeof params, 1));
+    CHECK(pic->bit_depth == 10 && pic->intra_pic_flag && !pic->mbaff_stream);
+    CHECK(pic->setup.pic_init_qp_minus26 == 0 && pic->setup.FrameHeightInMbs == 16);
+    ctx.codec->release(&ctx, false);
+
+    memset(ctx.picture, 0, ctx.codec->picture_size);
+    ctx.picture->target = nv_va_surface_pool_get(&drv->surfaces, target);
+    CHECK(ctx.picture->target);
+    params.seq_fields.bits.frame_mbs_only_flag = 0;
+    CHECK(send_buffer(&ctx, VAPictureParameterBufferType, &params, sizeof params, 1) == VA_STATUS_ERROR_UNIMPLEMENTED);
+    ctx.codec->release(&ctx, false);
+    surface_unref(ctx.picture->target);
+    surface_unref(surface);
+    free(ctx.picture);
+    free(ctx.state);
+}
+
 int main(void)
 {
     check_workspace();
-    static const uint32_t nv12_formats[] = { DRM_FORMAT_NV12 };
+    static const uint32_t formats[] = { DRM_FORMAT_NV12, DRM_FORMAT_P010 };
     rm_device dev = {0};
-    dev.profile.surface_fourccs = nv12_formats;
-    dev.profile.surface_fourcc_count = 1;
+    dev.profile.surface_fourccs = formats;
+    dev.profile.surface_fourcc_count = 2;
     nv_driver drv = { .rm = &dev };
     drv.profiles.hardware.codecs[NV_DECODE_CODEC_H264] = (nv_decode_codec_caps){
         .supported = true, .max_width = 4096, .max_height = 4096,
         .max_surface_width = 4096, .max_surface_height = 4096,
+        .max_bit_depth = 10,
     };
     drv.profiles.frontend[NV_DECODE_CODEC_H264] = &nv_va_h264_ops;
     drv.profiles.backend[NV_DECODE_CODEC_H264] = &nv_h264_nvdec_ops;
-    VASurfaceID ids[3];
+    check_attributes(&drv);
+    VASurfaceID ids[3], p010;
     CHECK(!nv_va_surface_pool_init(&drv.surfaces));
     CHECK(!nv_va_surface_pool_create(&drv.surfaces, &drv,
                                      VA_RT_FORMAT_YUV420,
                                      448, 288, NULL, 0, 3, ids));
+    CHECK(!nv_va_surface_pool_create(&drv.surfaces, &drv,
+                                     VA_RT_FORMAT_YUV420_10,
+                                     448, 288, NULL, 0, 1, &p010));
     check_fields(&drv, ids[2]);
-    nv_va_context ctx = { .config.desc.profile = VAProfileH264High,
+    check_high10(&drv, p010);
+    nv_va_context ctx = { .config.desc.profile = VAProfileH264High, .config.desc.bit_depth = 8,
                           .drv = &drv, .codec = &nv_va_h264_ops, .width = 400, .height = 272 };
     ctx.picture = calloc(1, ctx.codec->picture_size);
     CHECK(ctx.picture);
@@ -139,11 +206,12 @@ int main(void)
         .seq_fields.bits = { .chroma_format_idc = 1, .frame_mbs_only_flag = 1 },
         .pic_fields.bits = { .entropy_coding_mode_flag = 1, .transform_8x8_mode_flag = 1 },
         .CurrPic = { .picture_id = ids[2], .TopFieldOrderCnt = 2, .BottomFieldOrderCnt = 2 },
-        .num_ref_frames = 2, .bit_depth_luma_minus8 = 2,
+        .num_ref_frames = 2, .bit_depth_luma_minus8 = 2, .bit_depth_chroma_minus8 = 2,
     };
     CHECK(send_buffer(&ctx, VAPictureParameterBufferType, &params, sizeof params, 1)
-          == VA_STATUS_ERROR_UNIMPLEMENTED);
+          == VA_STATUS_ERROR_INVALID_PARAMETER);
     params.bit_depth_luma_minus8 = 0;
+    params.bit_depth_chroma_minus8 = 0;
     params.seq_fields.bits.frame_mbs_only_flag = 0;
     CHECK(send_buffer(&ctx, VAPictureParameterBufferType, &params, sizeof params, 1)
           == VA_STATUS_ERROR_INVALID_PARAMETER); /* odd interlaced MB height */

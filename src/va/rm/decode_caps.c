@@ -138,7 +138,7 @@ static const nv_decode_caps
                             [NV_DECODE_CODEC_MPEG2] = DECODE_CAP(4080, 4080, 8, CHROMA_420),
                             [NV_DECODE_CODEC_MPEG4] = DECODE_CAP(2048, 2048, 8, CHROMA_420),
                             [NV_DECODE_CODEC_VC1] = DECODE_CAP(2048, 2048, 8, CHROMA_420),
-                            [NV_DECODE_CODEC_H264] = DECODE_CAP(4096, 4096, 8, CHROMA_420),
+                            [NV_DECODE_CODEC_H264] = DECODE_CAP(4096, 4096, 10, CHROMA_420),
                             [NV_DECODE_CODEC_HEVC] = DECODE_CAP(8192, 8192, 12, CHROMA_420_444),
                             [NV_DECODE_CODEC_VP8] = DECODE_CAP(4096, 4096, 8, CHROMA_420),
                             [NV_DECODE_CODEC_VP9] = DECODE_CAP(8192, 8192, 12, CHROMA_420),

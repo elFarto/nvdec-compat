@@ -125,7 +125,9 @@ int h264_bind_slots(const h264_state* state, const nv_picture_h264* pic, const n
 
 void h264_commit(nv_decoder* dec, const nvdec_h264_pic_s* p, const h264_state* next) {
    h264_state* state = dec->private_data;
+   bool legacy = state->legacy;
    *state = *next;
+   state->legacy = legacy;
    state->field_slot = p->CurrColIdx;
    state->field[p->CurrColIdx] = p->field_pic_flag;
    if (p->ref_pic_flag) {

@@ -47,6 +47,23 @@ compare() {
     fi
 }
 
+compare10() {
+    local input=$1 size=$2 frames=$3 output
+    echo "$input (P010)"
+    ffmpeg -nostdin -v error -xerror -hwaccel none -i "$input" -map 0:v:0 \
+        -pix_fmt p010le -fps_mode passthrough -f rawvideo -y "$tmp/ref.p010"
+    output=$(LIBVA_DRIVER_NAME=nvidia LIBVA_DRIVERS_PATH="$build" \
+        NV_TEST_FORMAT=p010 NV_TEST_DRM="$node" NV_TEST_REFERENCE="$tmp/ref.p010" NV_TEST_VIDEO="${size}x$frames" \
+        LD_PRELOAD="$build/libva-mpeg2-egl.so" \
+        ffmpeg -nostdin -v error -xerror -filter_threads 1 \
+        -init_hw_device "drm=out:$node" -filter_hw_device out \
+        -hwaccel vaapi -hwaccel_device "$node" -hwaccel_output_format vaapi \
+        -i "$input" -map 0:v:0 -vf hwmap=mode=read,format=drm_prime -fps_mode passthrough \
+        -f null - 2>&1) || { echo "$output" >&2; exit 1; }
+    echo "$output"
+    grep -qx "Matched $frames P010 frames" <<<"$output"
+}
+
 compare samples/compat/h264-ip.h264 640x360 12
 for profile in main high; do
     ffmpeg -nostdin -v error -f lavfi -i testsrc2=size=640x360:rate=24 \
@@ -74,6 +91,31 @@ ffmpeg -nostdin -v error -f lavfi -i testsrc2=size=1920x1080:rate=24 \
     -frames:v 16 -c:v libx264 -profile:v high -threads 2 \
     -x264-params 'cqm=jvt:ref=3:bframes=2:b-adapt=0' "$tmp/scaling.mp4"
 compare "$tmp/scaling.mp4" 1920x1080 16
+
+# High 10 progressive uses P010 and the NEW_H264 backend on Blackwell.
+high_depth=${NV_TEST_HIGH_DEPTH:-}
+if [[ -z $high_depth ]] && command -v vainfo >/dev/null 2>&1; then
+    if LIBVA_DRIVER_NAME=nvidia LIBVA_DRIVERS_PATH="$build" \
+        vainfo --display drm --device "$node" 2>/dev/null | grep -q "VAProfileH264High10"; then
+        high_depth=1
+    else
+        high_depth=0
+    fi
+fi
+if [[ $high_depth == 1 ]]; then
+    ffmpeg -nostdin -v error -f lavfi -i testsrc2=size=640x360:rate=24 \
+        -frames:v 48 -pix_fmt yuv420p10le -c:v libx264 -profile:v high10 -threads 1 \
+        -x264-params 'bframes=3:b-adapt=0:ref=4:slices=4:keyint=24:scenecut=0' \
+        "$tmp/high10.mp4"
+    compare10 "$tmp/high10.mp4" 640x360 48
+    ffmpeg -nostdin -v error -f lavfi -i testsrc2=size=398x258:rate=24 \
+        -frames:v 32 -pix_fmt yuv420p10le -c:v libx264 -profile:v high10 -threads 1 \
+        -x264-params 'ref=8:bframes=3:b-adapt=0:direct=temporal:cqm=jvt:keyint=32:scenecut=0' \
+        "$tmp/high10-cropped.mp4"
+    compare10 "$tmp/high10-cropped.mp4" 398x258 32
+else
+    echo "Skipping H.264 High 10 fixtures (hardware does not advertise VAProfileH264High10)" >&2
+fi
 
 # PAFF mixes frame and field pictures. Keep the original conformance
 # streams in the build tree so rerunning the suite works offline.

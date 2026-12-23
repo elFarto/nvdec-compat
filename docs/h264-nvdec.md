@@ -80,10 +80,14 @@ All 12 displayed frames on each GPU had zero differing RGB pixels against VDPAU,
 
 ## VA-API on RTX 5070
 
-The [VA adapter](../src/va/va/decode/h264.c) and [NVDEC backend](../src/va/nvdec/h264_nvdec.c)
-support 8-bit 4:2:0 Constrained Baseline, Main and High, including interlaced
-Main and High streams. The
-compatibility executable retains its smaller single-reference implementation.
+The [VA adapter](../src/va/va/decode/h264.c) and
+[application-3 backend](../src/va/nvdec/h264_nvdec.c) support 8-bit 4:2:0
+Constrained Baseline, Main and High, including interlaced Main and High
+streams on NVDEC GPUs. On Blackwell, the separate
+[NEW_H264 application-8 backend](../src/va/nvdec/h264_new_nvdec.c) also handles
+8-bit progressive and PAFF pictures and adds High 10 progressive 4:2:0 with
+P010 surfaces. MBAFF streams still use application 3. The compatibility
+executable retains its smaller single-reference implementation.
 
 FFmpeg supplies complete escaped slice NALs, picture parameters, raster-order
 scaling lists and the decoded picture buffer (DPB). The adapter normalises
@@ -132,8 +136,76 @@ writes into a temporary diagnostic mapping on GB205 gave slot strides of
 11,008 bytes at 17×10 macroblocks, 28,928 at 25×17, 61,440 at 40×23 and
 522,240 at 120×68. Only the per-picture setup, status, offsets and stream
 use the growable CPU mapping. Growing that mapping preserves the reference
-motion data. The driver checks firmware errors and the decoded macroblock
-count before reporting success.
+motion data. The application-3 backend checks firmware errors and the
+decoded macroblock count before reporting success.
+
+#### Application 8 layout and High 10
+
+Application 8 writes the same per-picture setup/status/input CPU mapping but
+uses a different compact picture setup and a different VRAM layout. The
+descriptor is 0x2e0 bytes and does not include an application-3 slice offset
+table. Its [fields](../open-gpu-doc/classes/video/nvdec_drv.h) were recovered
+from CUVID traces on GB205 and 620.85.02:
+
+* `0x040..0x13f` holds 16 compact 16-byte DPB entries. `0x140`, `0x160` and
+  `0x180` hold three 32-byte prediction lists. Each entry stores a DPB
+  position in the low five bits, bottom-field parity in bit 5 and `0x1f` as
+  the sentinel. The MVC arrays at `0x1a0` and `0x1b0` are filled with `0x1f`.
+* `0x1c0` and `0x1c4` hold the timer and stream length. Format and depth bits
+  are at `0x1c9`/`0x1ca`, picture and co-located slot indices at `0x1cc`,
+  pitch and depth at `0x1ce`, dimensions and sample depth at `0x1d4`, syntax
+  flags at `0x1de`, field and POC state at `0x1e8..0x1f3`, and the scaling
+  lists at `0x200..0x2df`. VA raster-order 4×4 and 8×8 scaling lists copy
+  directly into that range. For High 10, the descriptor stores
+  `pic_init_qp_minus26 - 6 * (bit_depth - 8)`, matching FFmpeg's CUVID path.
+* Frame pictures use frame-number order in list 0 and picture-order-count
+  order in lists 1 and 2. When lists 1 and 2 are identical, their first two
+  entries are swapped. Field pictures interleave top and bottom variants,
+  starting with the current field, and set the parity bit. A reference that
+  exists only as one field emits only that field. The `is_field` bit retained
+  in a DPB entry describes a complementary pair or unpaired field.
+
+The channel uses a `0x300`-byte pushbuffer slot and 64-bit, non-incrementing
+address packets (`opcode 3`, count 2, low address word and a zero high word)
+for address methods; scalar methods remain increment count 1. The command
+sequence sets application 8, control `0x52053`, setup, input, all 17 luma and
+chroma bases, co-located data, status, picture index, scaling list, filter
+buffer, intra-top buffer, unnamed method `0x4dc`, then execute. Application 8
+does not send the separate slice-offset, history or macroblock-history
+methods. The compact setup zeroes status and the backend checks only firmware
+`error_status`, `mbs_in_error` and `slice_header_error_code`; application 8
+leaves `mbs_correctly_decoded` at zero even in CUVID traces.
+
+Application 8's co-located buffer starts at the aux base, without the
+history and macroblock-history prefix used by application 3. Measuring GPU
+writes through a temporary coherent mapping on GB205 gave these per-slot
+strides, where `pitch16` is the descriptor's luma pitch in 16-pixel units:
+
+| Picture type | Slot stride |
+| --- | ---: |
+| `frame_mbs_only_flag` set | `32 × align8(pitch16) × round_up_even(H)` |
+| `frame_mbs_only_flag` clear | `128 × round_up_even(W) × round_up_even(H)` |
+
+The frame-only measurements were 30,720 bytes at 40×23/pitch16 40, 18,432
+at 25×17/pitch16 28, 12,288 at 20×15/pitch16 20, and 261,120 at
+120×68/pitch16 120. PAFF measurements were 176,640 bytes at 45×30 and 50,688
+at 22×18. 8-bit and 10-bit streams use the same stride for the same geometry.
+The colocated allocation holds `(num_ref_frames + 1)` slots; scratch begins at
+the next 64 KiB boundary. Filter scratch is at offset zero, intra-top at
+`W × 256 + 0x100`, and method `0x4dc` at intra-top plus
+`align256(64 × W)`. The scratch span is
+`align64K(max(0x10000, 2 × scratch_extra))`. Reusing the application-3
+workspace size overlapped the third colocated slot and produced
+`error_status=13` on later PAFF pictures.
+
+High 10 uses 10-bit P010 surfaces and is advertised only when the decode
+capabilities report H.264 version 11 with a 10-bit maximum. The adapter accepts
+1 or 2 in `bit_depth_minus8` and rejects other depths, non-4:2:0 chroma and
+High 10 field or MBAFF syntax. P010 presentation currently uses the native
+block-linear export path; linear P010 conversion is not implemented.
+High 4:2:2 is not advertised because the capability table remains 4:2:0.
+The display script skips its High 10 fixtures when `vainfo` does not report
+`VAProfileH264High10`; set `NV_TEST_HIGH_DEPTH=1` to force them.
 
 ### Display verification
 
@@ -153,10 +225,12 @@ tests/check-va-h264.sh build /dev/dri/renderD128
 NVD_SPLIT_PLANES=1 tests/check-va-h264.sh build /dev/dri/renderD128
 ```
 
-On RTX 5070 with 620.85.02, all 260 progressive frames below matched FFmpeg
-software NV12 byte for byte in each export mode. EGL sampled the original
-reconstruction surfaces with modifier `0x0300000000606011`. Only the test
-probe reads pixels back. The five additional testsrc2 clips are temporary.
+On RTX 5070 with 620.85.02, all 1,055 displayed frames passed through EGL in
+each export mode: 975 NV12 frames and 80 P010 High 10 frames, each matching
+FFmpeg software byte for byte. EGL sampled the original reconstruction
+surfaces with modifier `0x0300000000606011`. Only the test probe reads pixels
+back. The generated Main, High, High 10, temporal, wrap and scaling clips are
+temporary.
 
 | Profile | Visible size | Frames | Coverage |
 | --- | --- | ---: | --- |
@@ -166,6 +240,8 @@ probe reads pixels back. The five additional testsrc2 clips are temporary.
 | High | 398×258 | 96 | 16 references, temporal direct prediction and eviction |
 | Constrained Baseline | 284×160 | 40 | CAVLC, POC type 2 and frame number wrap |
 | High | 1920×1080 | 16 | Explicit scaling matrices and cropped output |
+| High 10 | 640×360 | 48 | Four slices, B pictures, P010 and application 8 |
+| High 10 | 398×258 | 32 | 8 references, temporal direct, scaling matrices and cropped P010 |
 
 ### PAFF and MBAFF
 
@@ -173,8 +249,11 @@ On GB205, `rmtrace-cuvid.so` with FFmpeg's `h264_cuvid -deint weave`
 captured two paths. CUVID used application 8 (NEW_H264) for the Sharp
 PAFF streams and application 3 (H264) for the Motorola MBAFF clips.
 See the [class header](../open-gpu-doc/classes/video/clc9b0.h).
-The direct backend retained application 3 for both. No additional
-presentation surface or conversion was needed.
+The Blackwell backend follows that split: it opens application 8 for
+8-bit progressive, High 10 and PAFF pictures, and opens application 3 when
+the SPS enables MBAFF. The old direct backend remains available for GPUs
+without application 8 and for MBAFF on Blackwell. No additional presentation
+surface or conversion was needed.
 
 * **Picture-adaptive frame/field coding (PAFF).** Each Sharp PAFF clip
   produced seven frame and sixteen field submissions for fifteen displayed
@@ -236,9 +315,11 @@ The test checks this pattern against FFmpeg software decode, then compares
 the VA output with that reference in display order. All 227 frames passed
 both the metadata check and native EGL sampling in each export mode.
 
-Higher bit depths, non-4:2:0 chroma, fragmented slices and slice groups
-are outside this implementation. Long-term reference marking still needs
-a dedicated fixture.
+High 10 progressive 4:2:0 with P010 is verified through application 8.
+High 4:2:2, High 10 interlaced or MBAFF streams, non-4:2:0 chroma,
+fragmented slices, slice groups and linear P010 conversion remain outside
+this implementation. Long-term reference marking still needs a dedicated
+fixture.
 
 ## VA-API on GTX 1060
 

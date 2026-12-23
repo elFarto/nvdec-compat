@@ -15,7 +15,7 @@ A separate [284×160 native EGL sweep](nvdec-small-surfaces.md) tests shared lum
 | MPEG-2 Video | Simple and Main, 8-bit 4:2:0 | Simple and Main from C | Partial. Progressive Main-style I/P and I/P/B fixtures |
 | MPEG-4 Part 2 | Simple and Advanced Simple, 8-bit 4:2:0 | Simple, Advanced Simple and DivX 4/5 QMobile, Mobile, Home Theater and HD 1080p from C | Partial. VA-API Simple and Advanced Simple I/P/B, packed Xvid, quarter-pel, matrices and interlacing through EGL |
 | VC-1 | Simple, Main and Advanced, 8-bit 4:2:0. Include WMV3 and Advanced Profile framing in the test plan | Simple, Main and Advanced from C | Partial. VA-API verified progressive Simple/Main I/P and progressive and interlaced Advanced Profile through EGL. Main Profile P/B differences from FFmpeg 8.1.4 traced to software decoding |
-| H.264 / AVC | Baseline, Main and High at 8-bit 4:2:0. Blackwell adds High 10 and High 4:2:2, with MBAFF excluded for those added profiles | Main, High, Constrained Baseline, Progressive High and Constrained High from C. Baseline and Extended have partial acceleration and documented syntax exclusions | Partial. 8-bit Constrained Baseline, Main and High I/P/B including PAFF and MBAFF verified through VA-API and native EGL |
+| H.264 / AVC | Baseline, Main and High at 8-bit 4:2:0. Blackwell adds High 10 and High 4:2:2, with MBAFF excluded for those added profiles | Main, High, Constrained Baseline, Progressive High and Constrained High from C. Baseline and Extended have partial acceleration and documented syntax exclusions | Partial. 8-bit Constrained Baseline, Main and High I/P/B including PAFF and MBAFF verified through VA-API and native EGL; High 10 progressive 4:2:0 verified with P010 on Blackwell |
 | H.265 / HEVC | Main/Main 10/Main 12 at 4:2:0, 4:4:4 at 8/10/12 on supporting GPUs, and 4:2:2 on Blackwell. SDK profile table names Main 4:2:2 10/12 and excludes YUV400. Probe 8-bit 4:2:2 separately | Main/Main 10 from F, Main 12 from G, Main 4:4:4, Main 4:4:4 10 and Main 4:4:4 12 from J | Partial. Progressive Main I/P and native NV12 EGL import verified |
 | VP8 | 8-bit 4:2:0 VP8 | No profile listed | Partial. Version 0 key/inter, segmentation, multi-partition, hidden references and VA-API decode through native NV12 EGL verified |
 | VP9 | Profile 0 at 8-bit and Profile 2 at 10/12-bit 4:2:0 on supporting GPUs. Profiles 1/3 need separate evidence | Profile 0 from F, Profile 2 from H with product exceptions | Partial. Profile 0 keyframe and inter decode, probability adaptation and hidden-picture redisplay verified. 10-bit and 12-bit Profile 2 keyframes and inter frames verified. VA-API Profile 0 and Profile 2 decode verified through native NV12/P010/P012 EGL |
@@ -134,10 +134,11 @@ UV-only frames. NVDEC rejects UV-only mapping before submission.
 ## H.264 / AVC
 
 The [VA-API suite](h264-nvdec.md#va-api-on-rtx-5070) on GB205 with
-620.85.02 matched all 975 displayed frames against FFmpeg software NV12
-and frame/field flags in each of the normal and split-plane EGL export
-modes. This includes 260 progressive frames and 715 frames from
-the interlaced suite.
+620.85.02 matched all 1,055 displayed frames against FFmpeg software in each
+of the normal and split-plane EGL export modes. This includes 260 progressive
+NV12 frames, 80 High 10 P010 frames and 715 interlaced NV12 frames, with
+frame/field flags matched for every NV12 output. High 10 progressive and PAFF
+use the NEW_H264 application-8 backend; MBAFF opens application 3.
 
 [GTX 1060 decoding on 470.256.02](h264-nvdec.md#va-api-on-gtx-1060)
 matched the same 975 frames and field flags on each of three EGL
@@ -161,11 +162,11 @@ GP106 on 580.196.11 and GB205 on 615.78.08 passed all 12 progressive Constrained
 | Feature to cover | Support and fixture notes |
 | --- | --- |
 | Baseline/Constrained Baseline, Main, High and constrained/progressive variants | Progressive Constrained Baseline, Main and High verified, including Annex B and MP4 input through FFmpeg, four slices per picture and IDR reset. Recovery points remain open |
-| High 10 and High 4:2:2 | Blackwell. Test each supported bit depth and sampling tuple, native plane addressing and reference reuse. High 4:4:4 and higher bit depths are outside the published desktop table |
+| High 10 and High 4:2:2 | High 10 progressive 4:2:0 verified on GB205 with P010 through application 8, including four slices, B pictures, temporal direct prediction, cropping and scaling lists. High 10 field/MBAFF syntax is rejected; High 4:2:2 and High 4:4:4 are not implemented |
 | I/P/B, CAVLC/CABAC, 4×4/8×8 transforms, scaling lists, I_PCM and weighted prediction | I/P/B with CAVLC or CABAC, spatial and temporal direct, 8×8 transform mode and explicit scaling lists verified. I_PCM and explicit weight combinations need targeted tests |
 | POC types 0/1/2, frame-number wrap and gaps, P/B list reordering | POC types 0, 1 and 2, B-picture display order and frame-number wrap verified. Gaps and reference-list modification need dedicated fixtures |
 | Short/long-term references, MMCO, sliding window, non-reference pictures | Verified up to 16 reference pictures, non-reference B pictures and DPB eviction. Long-term references, individual MMCO operations and asynchronous display retention remain open |
-| Progressive, PAFF and MBAFF | [PAFF and MBAFF](h264-nvdec.md#paff-and-mbaff) verified at 8-bit 4:2:0, including mixed frame/field pictures, first-field prediction and both field orders for PAFF and MBAFF. [Bottom-first PAFF](h264-nvdec.md#bottom-first-paff) covers 213 field pairs and 14 frame pictures |
+| Progressive, PAFF and MBAFF | [PAFF and MBAFF](h264-nvdec.md#paff-and-mbaff) verified at 8-bit 4:2:0, including mixed frame/field pictures, first-field prediction and both field orders for PAFF and MBAFF. On Blackwell progressive and PAFF use application 8 while MBAFF uses application 3; High 10 is progressive only. [Bottom-first PAFF](h264-nvdec.md#bottom-first-paff) covers 213 field pairs and 14 frame pictures |
 | In-loop deblocking, QP offsets, per-slice controls, slice boundaries | Cover each filter mode and edge behavior, mixed slice types, monochrome as a separate support probe, format and resolution reconfiguration |
 | FMO, ASO, redundant slices, data partitioning and SI/SP | Explicitly unsupported by NVIDIA VDPAU, with possible corruption on those streams. Baseline/Extended VDPAU partial acceleration includes CPU bitstream processing. Direct hardware-only support for the excluded tools is unknown |
 

@@ -225,6 +225,7 @@ int main(void)
     CHECK(has_profile(&profiles, VAProfileVP9Profile0));
     CHECK(has_profile(&profiles, VAProfileVP9Profile2));
     CHECK(!has_profile(&profiles, VAProfileH264High10));
+    CHECK(!has_profile(&profiles, VAProfileH264High422));
     check_no_duplicates(&profiles);
 
     {
@@ -293,9 +294,10 @@ int main(void)
     CHECK(caps.codecs[NV_DECODE_CODEC_AV1].max_width == 8192);
     CHECK(caps.codecs[NV_DECODE_CODEC_AV1].max_bit_depth == 10);
     CHECK(caps.codecs[NV_DECODE_CODEC_AV1].chroma == NV_DECODE_CHROMA_420);
+    CHECK(caps.codecs[NV_DECODE_CODEC_H264].max_bit_depth == 10);
 
     CHECK(nv_va_profiles_resolve(&profiles, &dev.profile, &caps, false) == 0);
-    CHECK(profiles.count == 14);
+    CHECK(profiles.count == 15);
     CHECK(has_profile(&profiles, VAProfileH263Baseline));
     CHECK(has_profile(&profiles, VAProfileMPEG4Simple));
     CHECK(has_profile(&profiles, VAProfileMPEG4AdvancedSimple));
@@ -310,7 +312,8 @@ int main(void)
     CHECK(has_profile(&profiles, VAProfileVP8Version0_3));
     CHECK(has_profile(&profiles, VAProfileVP9Profile0));
     CHECK(has_profile(&profiles, VAProfileVP9Profile2));
-    CHECK(!has_profile(&profiles, VAProfileH264High10));
+    CHECK(has_profile(&profiles, VAProfileH264High10));
+    CHECK(!has_profile(&profiles, VAProfileH264High422));
     check_no_duplicates(&profiles);
 
     {
