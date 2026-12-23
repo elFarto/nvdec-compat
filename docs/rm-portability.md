@@ -324,6 +324,36 @@ adding a row to `paths`. Test each independently in `tests/rm_profile.c`.
 A matching profile allows testing. Only the hardware runs listed in the
 [README](../README.md#gpu-support) count as verified.
 
+### VA-API profile coverage
+
+The direct VA-API driver selects decoder profiles from the advertised RM
+classes and engines. The table separates hardware runs from profiles inferred
+from NVIDIA headers.
+
+| Generation | Decoder class | Channel / user mode | Status |
+|---|---|---|---|
+| Fermi GF10x | `A0B0` | None selected | No profile. Headers provide only the decoder class ID and disable GF100 support. |
+| Kepler GK104 | `95B1` + `95B2` | `A06F` | Verified on GTX 760 with R470. |
+| Other Kepler | `B0B0` (unconfirmed) | `B06F`? | No profile; no method definitions or trace mapping the decoder class. |
+| Maxwell | `B0B0` / `B6B0` | `B06F` | No profile. Headers provide decoder IDs and the `NVDEC2` descriptor note, but no method header. |
+| Pascal GP100 / GP10B | `C1B0` | `C06F` | Header-derived profile added; untested, NV12 only. |
+| Pascal GP10x | `C2B0` | `C06F` | Verified on GTX 1060 with R580 and `C1B5`. |
+| Volta GV100 / TV100 | `C3B0` | `C36F` / `C361` | Header-derived profile added; untested, NV12 only. |
+| Turing TU10x / TU11x | `C4B0` | `C46F` / `C361` | Header-derived profile added; untested, NV12 only. |
+| Ampere GA100 | `C6B0` | `C56F` / `C361` | Profile present; direct hardware run still needed. |
+| Ampere GA10x | `C7B0` | `C56F` / `C361` | Verified on RTX 3090 and RTX 3060 Ti. |
+| Ada AD10x | `C9B0` | `C56F` / `C361` | Verified on RTX 4080 SUPER. |
+| Hopper GH100 | `B8B0` | `C86F` / `C661` | Profile present; Hopper channel operations added from headers, hardware run still needed. |
+| Blackwell GB20x | `CFB0` | `CA6F` / `C661` | Verified on RTX 5070 and RTX 5080, with `CAB5` copy. |
+| Blackwell GB100/GB10x/GB20Y | `CDB0` / `CEB0` / `D1B0` | `C96F` or `CA6F` | No profile. Classes appear in vendor GPU tables; decoder method differences are unverified. |
+| Rubin GR10x | `D2B0` | `C96F` | No profile. Class ID is present, but no method header or hardware evidence exists. |
+| Tegra194 | `C5B0` | Tegra display stack | Outside the desktop PCI profile. |
+
+The header-derived profiles use the existing `C9B0` method offsets shared by
+all implemented base NVDEC methods and keep the conservative NV12 surface
+format list until a hardware run confirms additional formats. Do not count
+these entries as verified hardware support.
+
 ### Ampere RTX 3090 trace
 
 [Issue #2](https://github.com/elFarto/nvdec-compat/issues/2) supplied 26

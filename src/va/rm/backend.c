@@ -32,8 +32,35 @@ static const rm_channel_ops pascal = {
     .host_semaphore = NV_SEM_METHOD_C06F,
 };
 
+static const rm_channel_ops volta = {
+    .name = "Volta",
+    .doorbell = true,
+    .use_virtual_range = true,
+    .virtual_range_bytes = PUSHBUFFER_VIRTUAL_BYTES,
+    .virtual_range_alignment = PUSHBUFFER_VIRTUAL_ALIGNMENT,
+    .host_semaphore = NV_SEM_METHOD_CA6F,
+};
+
+static const rm_channel_ops turing = {
+    .name = "Turing",
+    .doorbell = true,
+    .use_virtual_range = true,
+    .virtual_range_bytes = PUSHBUFFER_VIRTUAL_BYTES,
+    .virtual_range_alignment = PUSHBUFFER_VIRTUAL_ALIGNMENT,
+    .host_semaphore = NV_SEM_METHOD_CA6F,
+};
+
 static const rm_channel_ops ampere = {
     .name = "Ampere",
+    .doorbell = true,
+    .use_virtual_range = true,
+    .virtual_range_bytes = PUSHBUFFER_VIRTUAL_BYTES,
+    .virtual_range_alignment = PUSHBUFFER_VIRTUAL_ALIGNMENT,
+    .host_semaphore = NV_SEM_METHOD_CA6F,
+};
+
+static const rm_channel_ops hopper = {
+    .name = "Hopper",
     .doorbell = true,
     .use_virtual_range = true,
     .virtual_range_bytes = PUSHBUFFER_VIRTUAL_BYTES,
@@ -56,8 +83,14 @@ const rm_channel_ops* rm_channel_ops_select(enum rm_profile_kind kind) {
          return &kepler;
       case RM_PROFILE_PASCAL:
          return &pascal;
+      case RM_PROFILE_VOLTA:
+         return &volta;
+      case RM_PROFILE_TURING:
+         return &turing;
       case RM_PROFILE_AMPERE:
          return &ampere;
+      case RM_PROFILE_HOPPER:
+         return &hopper;
       case RM_PROFILE_BLACKWELL:
          return &blackwell;
       default:

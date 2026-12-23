@@ -14,12 +14,19 @@
 #include <class/cla06f.h>
 #include <class/clca6f.h>
 #include <class/clc06f.h>
+#include <class/clc1b0.h>
+#include <class/clc2b0.h>
+#include <class/clc36f.h>
+#include <class/clc3b0.h>
+#include <class/clc46f.h>
+#include <class/clc4b0.h>
 #include <class/clc361.h>
 #include <class/clc56f.h>
 #include <class/clc661.h>
 #include <class/clc7b0.h>
+#include <class/clc86f.h>
+#include <class/clb8b0.h>
 #include <class/clcfb0.h>
-#include <class/clc2b0.h>
 #include <class/cl50a0.h>
 #include <classes/dma-copy/clc1b5.h>
 #include <classes/dma-copy/clcab5.h>
@@ -303,10 +310,49 @@ static void blackwell_caps(rm_capabilities *caps)
     add_engine(caps, NV2080_ENGINE_TYPE_COPY0);
 }
 
-static void pascal_caps(rm_capabilities *caps)
+static void hopper_caps(rm_capabilities *caps)
+{
+    *caps = (rm_capabilities){0};
+    caps->architecture = 0x180;
+    add_class(caps, HOPPER_CHANNEL_GPFIFO_A);
+    add_class(caps, HOPPER_USERMODE_A);
+    add_class(caps, NVB8B0_VIDEO_DECODER);
+    add_engine(caps, NV2080_ENGINE_TYPE_NVDEC0);
+}
+
+static void turing_caps(rm_capabilities *caps)
+{
+    *caps = (rm_capabilities){0};
+    caps->architecture = 0x160;
+    add_class(caps, TURING_CHANNEL_GPFIFO_A);
+    add_class(caps, VOLTA_USERMODE_A);
+    add_class(caps, NVC4B0_VIDEO_DECODER);
+    add_engine(caps, NV2080_ENGINE_TYPE_NVDEC0);
+}
+
+static void volta_caps(rm_capabilities *caps)
 {
     *caps = (rm_capabilities){0};
     caps->architecture = 0x140;
+    add_class(caps, VOLTA_CHANNEL_GPFIFO_A);
+    add_class(caps, VOLTA_USERMODE_A);
+    add_class(caps, NVC3B0_VIDEO_DECODER);
+    add_engine(caps, NV2080_ENGINE_TYPE_NVDEC0);
+}
+
+static void pascal_c1b0_caps(rm_capabilities *caps)
+{
+    *caps = (rm_capabilities){0};
+    caps->architecture = 0x130;
+    add_class(caps, PASCAL_CHANNEL_GPFIFO_A);
+    add_class(caps, NVC1B0_VIDEO_DECODER);
+    add_engine(caps, NV2080_ENGINE_TYPE_NVDEC0);
+}
+
+static void pascal_caps(rm_capabilities *caps)
+{
+    *caps = (rm_capabilities){0};
+    caps->architecture = 0x130;
     add_class(caps, PASCAL_CHANNEL_GPFIFO_A);
     add_class(caps, NVC2B0_VIDEO_DECODER);
     add_class(caps, PASCAL_DMA_COPY_B);
@@ -424,6 +470,29 @@ static int test_profile_and_backend(void)
     CHECK_RC(rm_profile_select(&caps, &profile));
     CHECK(profile.kind == RM_PROFILE_AMPERE);
 
+    hopper_caps(&caps);
+    CHECK_RC(rm_profile_select(&caps, &profile));
+    CHECK(profile.kind == RM_PROFILE_HOPPER);
+    CHECK(profile.decoder == NVB8B0_VIDEO_DECODER);
+    CHECK(profile.fifo == HOPPER_CHANNEL_GPFIFO_A);
+
+    turing_caps(&caps);
+    CHECK_RC(rm_profile_select(&caps, &profile));
+    CHECK(profile.kind == RM_PROFILE_TURING);
+    CHECK(profile.decoder == NVC4B0_VIDEO_DECODER);
+    CHECK(profile.video_version == 9);
+
+    volta_caps(&caps);
+    CHECK_RC(rm_profile_select(&caps, &profile));
+    CHECK(profile.kind == RM_PROFILE_VOLTA);
+    CHECK(profile.decoder == NVC3B0_VIDEO_DECODER);
+    CHECK(profile.video_version == 9);
+
+    pascal_c1b0_caps(&caps);
+    CHECK_RC(rm_profile_select(&caps, &profile));
+    CHECK(profile.kind == RM_PROFILE_PASCAL);
+    CHECK(profile.decoder == NVC1B0_VIDEO_DECODER);
+
     caps = (rm_capabilities){0};
     caps.architecture = 0x170;
     add_class(&caps, AMPERE_CHANNEL_GPFIFO_A);
@@ -475,7 +544,16 @@ static int test_profile_and_backend(void)
           ops->host_semaphore == NV_SEM_METHOD_C06F &&
           ops->virtual_range_bytes == 0x1500 &&
           ops->virtual_range_alignment == 0x2000);
+    ops = rm_channel_ops_select(RM_PROFILE_VOLTA);
+    CHECK(ops && ops->doorbell && ops->use_virtual_range &&
+          ops->host_semaphore == NV_SEM_METHOD_CA6F);
+    ops = rm_channel_ops_select(RM_PROFILE_TURING);
+    CHECK(ops && ops->doorbell && ops->use_virtual_range &&
+          ops->host_semaphore == NV_SEM_METHOD_CA6F);
     ops = rm_channel_ops_select(RM_PROFILE_AMPERE);
+    CHECK(ops && ops->doorbell && ops->use_virtual_range &&
+          ops->host_semaphore == NV_SEM_METHOD_CA6F);
+    ops = rm_channel_ops_select(RM_PROFILE_HOPPER);
     CHECK(ops && ops->doorbell && ops->use_virtual_range &&
           ops->host_semaphore == NV_SEM_METHOD_CA6F);
     ops = rm_channel_ops_select(RM_PROFILE_BLACKWELL);

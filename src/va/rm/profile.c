@@ -8,7 +8,9 @@
 #include <class/cl2080.h>
 #include <class/cla06f.h>
 #include <class/clc06f.h>
+#include <class/clc36f.h>
 #include <class/clc361.h>
+#include <class/clc46f.h>
 #include <class/clc56f.h>
 #include <class/clc661.h>
 #include <class/clc86f.h>
@@ -100,6 +102,26 @@ static const uint32_t ampere_c6b0_classes[] = {
 
 static const uint32_t ampere_engines[] = {
     NV2080_ENGINE_TYPE_NVDEC0,
+    0,
+};
+
+static const uint32_t volta_classes[] = {
+    VOLTA_CHANNEL_GPFIFO_A,
+    VOLTA_USERMODE_A,
+    NVC3B0_VIDEO_DECODER,
+    0,
+};
+
+static const uint32_t turing_classes[] = {
+    TURING_CHANNEL_GPFIFO_A,
+    VOLTA_USERMODE_A,
+    NVC4B0_VIDEO_DECODER,
+    0,
+};
+
+static const uint32_t pascal_c1b0_classes[] = {
+    PASCAL_CHANNEL_GPFIFO_A,
+    NVC1B0_VIDEO_DECODER,
     0,
 };
 
@@ -240,6 +262,59 @@ static const profile_path profile_paths[] = {
                 .video = {.intra_top = true},
                 .surface_fourccs = formats_modern,
                 .surface_fourcc_count = NV_ARRAY_SIZE(formats_modern),
+                .max_surface_width = 8192,
+                .max_surface_height = 8192,
+            },
+    },
+    {
+        .required_classes = turing_classes,
+        .required_engines = ampere_engines,
+        .profile =
+            {
+                .kind = RM_PROFILE_TURING,
+                .video_version = 9, /* VP9, no AV1 */
+                .fifo = TURING_CHANNEL_GPFIFO_A,
+                .usermode = VOLTA_USERMODE_A,
+                .decoder = NVC4B0_VIDEO_DECODER,
+                .engine = NV2080_ENGINE_TYPE_NVDEC0,
+                .virtual_ranges = true,
+                .surface_fourccs = formats_pascal,
+                .surface_fourcc_count = NV_ARRAY_SIZE(formats_pascal),
+                .max_surface_width = 8192,
+                .max_surface_height = 8192,
+            },
+    },
+    {
+        .required_classes = volta_classes,
+        .required_engines = ampere_engines,
+        .profile =
+            {
+                .kind = RM_PROFILE_VOLTA,
+                .video_version = 9, /* VP9, no AV1 */
+                .fifo = VOLTA_CHANNEL_GPFIFO_A,
+                .usermode = VOLTA_USERMODE_A,
+                .decoder = NVC3B0_VIDEO_DECODER,
+                .engine = NV2080_ENGINE_TYPE_NVDEC0,
+                .virtual_ranges = true,
+                .surface_fourccs = formats_pascal,
+                .surface_fourcc_count = NV_ARRAY_SIZE(formats_pascal),
+                .max_surface_width = 8192,
+                .max_surface_height = 8192,
+            },
+    },
+    {
+        .required_classes = pascal_c1b0_classes,
+        .required_engines = pascal_engines,
+        .profile =
+            {
+                .kind = RM_PROFILE_PASCAL,
+                .video_version = 8, /* VP8 */
+                .fifo = PASCAL_CHANNEL_GPFIFO_A,
+                .decoder = NVC1B0_VIDEO_DECODER,
+                .engine = NV2080_ENGINE_TYPE_NVDEC0,
+                .virtual_ranges = true,
+                .surface_fourccs = formats_pascal,
+                .surface_fourcc_count = NV_ARRAY_SIZE(formats_pascal),
                 .max_surface_width = 8192,
                 .max_surface_height = 8192,
             },

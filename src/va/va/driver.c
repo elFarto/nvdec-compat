@@ -19,6 +19,10 @@ static const char* profile_name(enum rm_profile_kind kind) {
          return "kepler";
       case RM_PROFILE_PASCAL:
          return "pascal";
+      case RM_PROFILE_VOLTA:
+         return "volta";
+      case RM_PROFILE_TURING:
+         return "turing";
       case RM_PROFILE_AMPERE:
          return "ampere";
       case RM_PROFILE_HOPPER:

@@ -15,7 +15,10 @@ bool nvdec_probe_nv12(const rm_profile* profile, bool cross_gpu) {
       return false;
    }
    switch (profile->decoder) {
+      case NVC1B0_VIDEO_DECODER:
       case NVC2B0_VIDEO_DECODER:
+      case NVC3B0_VIDEO_DECODER:
+      case NVC4B0_VIDEO_DECODER:
       case NVC6B0_VIDEO_DECODER:
       case NVC7B0_VIDEO_DECODER:
       case NVC9B0_VIDEO_DECODER:
