@@ -103,6 +103,20 @@ static void test_separate(void)
                                        &(nv_export_object){ 9, 0x60000 }, &policy, &out) == 0);
     CHECK(out.layers[1].drm_format == DRM_FORMAT_RG1616);
 
+    nv_layout p012 = nv12_layout();
+    p012.fourcc = DRM_FORMAT_P012;
+    CHECK(nv_va_export_fill_descriptor(&p012, VA_FOURCC_P012,
+                                       VA_EXPORT_SURFACE_COMPOSED_LAYERS,
+                                       &(nv_export_object){ 9, 0x60000 }, &policy, &out) == 0);
+    CHECK(out.fourcc == VA_FOURCC_P016);
+    CHECK(out.layers[0].drm_format == DRM_FORMAT_P016);
+    CHECK(nv_va_export_fill_descriptor(&p012, VA_FOURCC_P012,
+                                       VA_EXPORT_SURFACE_SEPARATE_LAYERS,
+                                       &(nv_export_object){ 9, 0x60000 }, &policy, &out) == 0);
+    CHECK(out.fourcc == VA_FOURCC_P016);
+    CHECK(out.layers[0].drm_format == DRM_FORMAT_R16);
+    CHECK(out.layers[1].drm_format == DRM_FORMAT_GR1616);
+
     nv_layout p212 = nv12_layout();
     p212.fourcc = DRM_FORMAT_P212;
     p212.height = 360;

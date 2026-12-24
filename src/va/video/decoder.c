@@ -50,6 +50,31 @@ void nv_decoder_close(nv_decoder* dec) {
    }
 }
 
+void nv_decoder_guard_move(nv_decoder_guard* dst, nv_decoder_guard* src) {
+   if (!dst || !src || dst == src) {
+      return;
+   }
+   rm_device* dev = src->dev;
+   if (dev) {
+      rm_memory_gpu_move(dev, &dst->aux, &src->aux);
+      rm_memory_gpu_move(dev, &dst->gpu, &src->gpu);
+   } else {
+      dst->aux = src->aux;
+      dst->gpu = src->gpu;
+      src->aux = (rm_gpu_mapping){0};
+      src->gpu = (rm_gpu_mapping){0};
+   }
+   dst->dev = src->dev;
+   dst->present = src->present;
+   dst->reconstruct = src->reconstruct;
+   dst->channel = src->channel;
+   dst->done = src->done;
+   dst->aux_cpu = src->aux_cpu;
+   dst->memory = src->memory;
+   dst->cpu = src->cpu;
+   *src = (nv_decoder_guard){0};
+}
+
 void nv_decoder_detach(nv_decoder* dec, nv_decoder_guard* guard) {
    if (!dec || !guard) {
       return;
@@ -60,18 +85,23 @@ void nv_decoder_detach(nv_decoder* dec, nv_decoder_guard* guard) {
        .reconstruct = dec->reconstruct,
        .channel = dec->channel,
        .done = dec->done,
-       .aux = dec->aux,
-       .gpu = dec->gpu,
        .aux_cpu = dec->aux_cpu,
        .memory = dec->memory,
        .cpu = dec->cpu,
    };
+   if (dec->dev) {
+      rm_memory_gpu_move(dec->dev, &guard->aux, &dec->aux);
+      rm_memory_gpu_move(dec->dev, &guard->gpu, &dec->gpu);
+   } else {
+      guard->aux = dec->aux;
+      guard->gpu = dec->gpu;
+      dec->aux = (rm_gpu_mapping){0};
+      dec->gpu = (rm_gpu_mapping){0};
+   }
    dec->present = NULL;
    dec->reconstruct = NULL;
    dec->channel = NULL;
    dec->done = NULL;
-   dec->aux = (rm_gpu_mapping){0};
-   dec->gpu = (rm_gpu_mapping){0};
    dec->aux_cpu = (rm_cpu_mapping){0};
    dec->memory = NULL;
    dec->cpu = (rm_cpu_mapping){0};
@@ -216,6 +246,9 @@ void nv_decoder_release(nv_decoder* dec) {
    nv_decoder_guard guard;
    nv_decoder_detach(dec, &guard);
    nv_decoder_guard_release(&guard);
+   if (dec->guard.dev) {
+      nv_decoder_guard_release(&dec->guard);
+   }
    *dec = (nv_decoder){
        .ops = dec->ops,
        .dev = dec->dev,

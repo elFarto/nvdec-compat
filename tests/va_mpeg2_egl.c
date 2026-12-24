@@ -36,6 +36,7 @@
 
 static unsigned visible_width = 640, visible_height = 360, frames = 36;
 static uint32_t expected_va_fourcc = VA_FOURCC_NV12;
+static uint32_t expected_export_va_fourcc = VA_FOURCC_NV12;
 static uint32_t expected_drm_fourcc = DRM_FORMAT_NV12;
 static uint32_t fake_va_fourcc;
 static const char *format_name = "NV12";
@@ -67,7 +68,8 @@ static void initialise_format(void)
         bytes_per_sample = 2;
     } else if (!strcmp(format, "p012")) {
         expected_va_fourcc = VA_FOURCC_P012;
-        expected_drm_fourcc = DRM_FORMAT_P012;
+        expected_export_va_fourcc = VA_FOURCC_P016;
+        expected_drm_fourcc = DRM_FORMAT_P016;
         format_name = "P012";
         bytes_per_sample = 2;
     } else if (!strcmp(format, "p208")) {
@@ -355,7 +357,7 @@ static void publish_target(VADisplay dpy, VASurfaceID id)
                   VA_EXPORT_SURFACE_READ_ONLY | VA_EXPORT_SURFACE_COMPOSED_LAYERS,
                   desc) == VA_STATUS_SUCCESS);
     CHECK(desc->num_objects == expected_objects() && desc->num_layers == 1);
-    CHECK(desc->fourcc == expected_va_fourcc);
+    CHECK(desc->fourcc == expected_export_va_fourcc);
     CHECK(desc->layers[0].drm_format == expected_drm_fourcc && desc->layers[0].num_planes == 2);
     early[published++].id = id;
 }
@@ -373,7 +375,7 @@ VAStatus vaExportSurfaceHandle(VADisplay dpy, VASurfaceID id, uint32_t type,
     CHECK(type == VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2);
     VADRMPRIMESurfaceDescriptor view = *(VADRMPRIMESurfaceDescriptor *)descriptor;
     const VADRMPRIMESurfaceDescriptor *desc = &view;
-    CHECK(desc->fourcc == expected_va_fourcc && desc->num_layers == 2);
+    CHECK(desc->fourcc == expected_export_va_fourcc && desc->num_layers == 2);
     if (!frame && getenv("NV_TEST_VIDEO")) {
         CHECK(sscanf(getenv("NV_TEST_VIDEO"), "%ux%ux%u", &visible_width,
                      &visible_height, &frames) == 3);

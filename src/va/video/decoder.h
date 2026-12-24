@@ -90,6 +90,7 @@ int nv_decoder_start(nv_decoder* dec);
 void nv_decoder_close(nv_decoder* dec);
 
 void nv_decoder_detach(nv_decoder* dec, nv_decoder_guard* guard);
+void nv_decoder_guard_move(nv_decoder_guard* dst, nv_decoder_guard* src);
 void nv_decoder_guard_release(nv_decoder_guard* guard);
 void nv_decoder_release(nv_decoder* dec);
 /* Cancel queued work after a wait timeout or partial submission failure.

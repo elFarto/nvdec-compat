@@ -109,6 +109,14 @@ headers may also omit `DRM_FORMAT_P212`; the local fallback matches
 `nvidia-drm-format.h`. P212 uses the same 16-bit container and full-height
 UV layout as P210 with 12 valid MSBs.
 
+P012 surfaces are still advertised through surface attributes, but
+`vaExportSurfaceHandle` describes them with the P016 FourCC and composed layer
+format. P012 and P016 share the same 16-bit MSB-aligned two-plane layout, and
+Firefox's VA-API importer rejects P012 while accepting P016. Firefox 162 on the
+RTX 5070 kept Main, Main10 and Main12 clips on `hevc_nvdec`; five 640×360
+frames per clip matched software playback within GPU/CPU conversion
+differences (worst channel delta 14, PSNR at least 34 dB).
+
 Verified on RTX 5070 (GB205), driver 620.85.02, decoder class CFB0: native EGL
 comparisons matched FFmpeg software output for the 12-frame 640×360 fixture,
 48-frame Main I/P/B with multiple references and weighted prediction, 398×258

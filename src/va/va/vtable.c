@@ -209,7 +209,10 @@ static VAStatus nv_va_destroy_buffer(VADriverContextP ctx, VABufferID buffer_id)
 
 static VAStatus nv_va_begin_picture(VADriverContextP ctx, VAContextID context, VASurfaceID render_target) {
    NV_VA_GET_DRIVER(ctx, drv);
-   return nv_va_context_begin(drv, context, render_target);
+   NV_LOG(NV_LOG_DEBUG, "vaBeginPicture context 0x%x target 0x%x", context, render_target);
+   VAStatus status = nv_va_context_begin(drv, context, render_target);
+   NV_LOG(NV_LOG_DEBUG, "vaBeginPicture context 0x%x target 0x%x -> %d", context, render_target, status);
+   return status;
 }
 
 static VAStatus nv_va_render_picture(VADriverContextP ctx, VAContextID context, VABufferID* buffers, int num_buffers) {
@@ -222,7 +225,10 @@ static VAStatus nv_va_render_picture(VADriverContextP ctx, VAContextID context, 
 
 static VAStatus nv_va_end_picture(VADriverContextP ctx, VAContextID context) {
    NV_VA_GET_DRIVER(ctx, drv);
-   return nv_va_context_end(drv, context);
+   NV_LOG(NV_LOG_DEBUG, "vaEndPicture context 0x%x", context);
+   VAStatus status = nv_va_context_end(drv, context);
+   NV_LOG(NV_LOG_DEBUG, "vaEndPicture context 0x%x -> %d", context, status);
+   return status;
 }
 
 static VAStatus nv_va_sync_surface(VADriverContextP ctx, VASurfaceID render_target) {

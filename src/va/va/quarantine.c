@@ -16,8 +16,12 @@ typedef struct nv_quarantine_node {
    unsigned storage_count;
 } nv_quarantine_node;
 
-void nv_quarantine_add(nv_driver* drv, const nv_picture* pic, const nv_surface_update* target, const nv_surface_update* display_target,
+bool nv_quarantine_add(nv_driver* drv, const nv_picture* pic, const nv_surface_update* target, const nv_surface_update* display_target,
                        nv_decoder_guard* guard) {
+   if (!drv || !guard) {
+      NV_LOG(NV_LOG_ERROR, "no driver to own quarantined resources");
+      return false;
+   }
    nv_surface* surfaces[NV_MAX_REFERENCES + 2];
    unsigned surface_count = 0;
    if (pic) {
@@ -53,9 +57,12 @@ void nv_quarantine_add(nv_driver* drv, const nv_picture* pic, const nv_surface_u
       }
    }
 
-   nv_decoder_guard saved = guard ? *guard : (nv_decoder_guard){0};
-   if (guard) {
-      *guard = (nv_decoder_guard){0};
+   nv_quarantine_node* node = calloc(1, sizeof *node);
+   if (!node) {
+      /* Leave the detached guard in the decoder rather than freeing memory
+       * that DMA may still access. */
+      NV_LOG(NV_LOG_ERROR, "failed to track quarantined decoder resources; retaining until teardown");
+      return false;
    }
    for (unsigned i = 0; i < surface_count; ++i) {
       surface_ref(surfaces[i]);
@@ -63,29 +70,18 @@ void nv_quarantine_add(nv_driver* drv, const nv_picture* pic, const nv_surface_u
    for (unsigned i = 0; i < storage_count; ++i) {
       surface_storage_ref(storages[i]);
    }
-
-   nv_quarantine_node* node = calloc(1, sizeof *node);
-   if (!node) {
-      /* Keep the extra references and detached wrapper state unreachable
-       * rather than freeing memory that DMA may still access. */
-      NV_LOG(NV_LOG_ERROR, "failed to track quarantined decoder resources; retaining until exit");
-      return;
-   }
-   node->decoder = saved;
+   nv_decoder_guard_move(&node->decoder, guard);
    node->surface_count = surface_count;
    node->storage_count = storage_count;
    memcpy(node->surfaces, surfaces, surface_count * sizeof *surfaces);
    memcpy(node->storages, storages, storage_count * sizeof *storages);
 
-   if (!drv) {
-      NV_LOG(NV_LOG_ERROR, "no driver to own quarantined resources");
-      return;
-   }
    pthread_mutex_lock(&drv->lock);
    node->next = drv->quarantine;
    drv->quarantine = node;
    pthread_mutex_unlock(&drv->lock);
    NV_LOG(NV_LOG_ERROR, "quarantined failed decoder until teardown (%u surface(s), %u storage(s))", surface_count, storage_count);
+   return true;
 }
 
 void nv_quarantine_release_all(nv_driver* drv) {

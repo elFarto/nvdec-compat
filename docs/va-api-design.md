@@ -383,6 +383,13 @@ have private reconstruction storage and a separate linear presentation.
 cached PRIME fds. The final storage reference releases those fds, mappings,
 any virtual reservation and the RM memory references.
 
+`vaExportSurfaceHandle` describes P012 surfaces with the P016 FourCC and, for
+composed exports, a P016 layer format. Firefox's VA-API importer accepts only
+NV12, YV12, P010 and P016, while P012 and P016 share the same two-plane
+16-bit MSB-aligned layout. Surface attributes and image format queries still
+advertise P012. Firefox 162 on GB205 kept VP9 Profile 2 12-bit and HEVC Main12
+on the VA-API decoder with this descriptor instead of falling back to software.
+
 Set `NVD_SPLIT_PLANES=1` before opening the VA display if a Vulkan client
 shows corrupted colours with a single DMA-BUF. On same-GPU tiled NV12 paths
 with virtual range support, the driver maps two VRAM allocations into one
@@ -1148,6 +1155,12 @@ that control fails, mark the affected channel failed, fail queued
 dependencies and quarantine the decoder channels, workspace and referenced
 surface storages until RM client teardown establishes quiescence. Verify
 the RM failure path before enabling recovery or reuse.
+
+Each GPU mapping is also a node in its VA space mapping list, linked by
+address. Detaching a decoder or moving a guard into quarantine must relocate
+those nodes with `rm_memory_gpu_move`. Copying an `rm_gpu_mapping` by value
+and clearing the source leaves stale list links; a later surface teardown
+walks them and crashes.
 
 A blocked host-semaphore acquire needs a hardware failure path. On the GTX
 760 with 470.256.02, `STOP_CHANNEL` with `bImmediate` on a stalled MSPDEC

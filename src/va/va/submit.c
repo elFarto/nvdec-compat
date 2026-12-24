@@ -88,10 +88,9 @@ VAStatus nv_va_submit_picture(nv_va_context* ctx, const nv_picture* pic) {
    if (dec->quarantined) {
       /* RM could not prove the failed channels stopped. Keep every storage
        * this job could touch alive until RM client teardown. */
-      nv_decoder_guard guard = dec->guard;
-      dec->guard = (nv_decoder_guard){0};
-      dec->quarantined = false;
-      nv_quarantine_add(ctx->drv, pic, &update.target, &update.display_target, &guard);
+      if (nv_quarantine_add(ctx->drv, pic, &update.target, &update.display_target, &dec->guard)) {
+         dec->quarantined = false;
+      }
    }
    nv_finish_picture_locked(&update, !rc);
    if (rc) {

@@ -343,11 +343,19 @@ extension remain zero.
 
 VA surfaces use the existing native two-GOB tiled block-linear layout with
 modifier `0x0300000000606011` on the RTX 5070. NV12 exports as R8/RG88
-layers; P010 and P012 export as R16/RG1616 layers on NVIDIA, with the composed
-P010/P012 format unchanged. The presentation policy now selects the native
-tiled path for P010 and P012 as well as NV12 on the same GPU; other placements
-remain generic linear export-only storage. `vaQueryImageFormats` advertises
-NV12, P010 and P012 when the device supports those formats.
+layers; P010 and P012 export as R16/RG1616 layers on NVIDIA. P010 keeps its
+composed format, while a P012 surface is described as P016 in the export
+descriptor and composed layer so Firefox accepts it; surface attributes and
+`vaQueryImageFormats` still advertise P012. The presentation policy now selects
+the native tiled path for P010 and P012 as well as NV12 on the same GPU; other
+placements remain generic linear export-only storage.
+`vaQueryImageFormats` advertises NV12, P010 and P012 when the device supports
+those formats.
+
+Firefox 162 on the RTX 5070 loaded the driver and kept VP9 Profile 0 8-bit and
+Profile 2 10/12-bit media on `vp9_nvdec`. Frames sampled from 640×360 clips at
+five positions matched Firefox software playback within GPU/CPU conversion
+differences (worst channel delta 14, PSNR at least 34 dB).
 
 The [native EGL comparison](../tests/check-va-vp9.sh) decodes the five Profile 0
 compatibility fixtures plus generated 284×160, 398×258, 1920×1080, repeated

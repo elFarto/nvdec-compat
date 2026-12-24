@@ -1475,6 +1475,66 @@ static int test_decoder_reserve(void)
     return 0;
 }
 
+static int test_mapping_moves(void)
+{
+    fake_reset();
+    rm_capabilities caps = {0};
+    rm_profile profile = {0};
+    ampere_caps(&caps);
+    CHECK_RC(rm_profile_select(&caps, &profile));
+    rm_device dev = {0};
+    fake_device_init(&dev, &profile);
+    CHECK_RC(rm_va_space_create(&dev, &dev.va_space));
+
+    /* Moving a decoder's mappings must keep the VA-space list linked. */
+    nv_decoder dec = { .dev = &dev };
+    CHECK_RC(nv_decoder_reserve(&dec, 0x2000));
+    CHECK_RC(nv_decoder_reserve_aux(&dec, 0x2000));
+    rm_memory *live_memory = NULL;
+    CHECK_RC(rm_memory_alloc(&dev, RM_MEMORY_KIND_LOCAL, 0x1000, 0x1000,
+                             0, &live_memory));
+    rm_gpu_mapping live = {0};
+    CHECK_RC(rm_memory_gpu_map(&dev, (rm_region){
+                                  .memory = live_memory, .offset = 0,
+                                  .size = 0x1000,
+                              }, 0, &live));
+    CHECK(dev.va_space->mappings == &live);
+
+    uint32_t unmaps = fake.unmap_dma_count;
+    nv_decoder_release(&dec);
+    CHECK(dev.va_space->mappings == &live);
+    CHECK(!live.prev && !live.next);
+    rm_memory_gpu_unmap(&dev, &live);
+    CHECK(!dev.va_space->mappings);
+    CHECK(fake.unmap_dma_count == unmaps + 3);
+    rm_memory_unref(live_memory);
+
+    /* Detaching and quarantining move both decoder mappings intact. */
+    nv_decoder held = { .dev = &dev };
+    CHECK_RC(nv_decoder_reserve(&held, 0x2000));
+    CHECK_RC(nv_decoder_reserve_aux(&held, 0x2000));
+    nv_decoder_guard first = {0};
+    nv_decoder_guard second = {0};
+    nv_decoder_detach(&held, &first);
+    CHECK(!held.gpu.va && !held.aux.va);
+    CHECK(dev.va_space->mappings == &first.aux);
+    CHECK(first.aux.next == &first.gpu && first.gpu.prev == &first.aux);
+
+    nv_decoder_guard_move(&second, &first);
+    CHECK(!first.dev && !first.aux.va && !first.gpu.va);
+    CHECK(second.dev == &dev);
+    CHECK(dev.va_space->mappings == &second.aux);
+    CHECK(second.aux.next == &second.gpu && second.gpu.prev == &second.aux);
+    unmaps = fake.unmap_dma_count;
+    nv_decoder_guard_release(&second);
+    CHECK(!dev.va_space->mappings);
+    CHECK(fake.unmap_dma_count == unmaps + 2);
+
+    rm_va_space_destroy(dev.va_space);
+    pthread_mutex_destroy(&dev.rm_lock);
+    return 0;
+}
+
 static int test_abandoned_cleanup(void)
 {
     fake_reset();
@@ -1815,6 +1875,7 @@ int main(void)
     rc |= test_surface();
     rc |= test_decode_plans();
     rc |= test_decoder_reserve();
+    rc |= test_mapping_moves();
     rc |= test_abandoned_cleanup();
     rc |= test_decoder_cancel();
     rc |= test_mspdec_batches();

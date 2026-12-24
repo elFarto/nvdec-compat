@@ -425,7 +425,12 @@ void rm_memory_gpu_unmap(rm_device* dev, rm_gpu_mapping* map) {
 
 /* Move a live mapping into its stable owner without unmapping it. */
 void rm_memory_gpu_move(rm_device* dev, rm_gpu_mapping* dst, rm_gpu_mapping* src) {
-   if (!dev || !dst || !src || !src->space || !src->va) {
+   if (!dev || !dst || !src || dst == src || !src->space || !src->va) {
+      return;
+   }
+   if (dev->abandoned) {
+      *dst = *src;
+      *src = (rm_gpu_mapping){0};
       return;
    }
    rm_va_space* space = src->space;

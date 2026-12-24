@@ -87,8 +87,12 @@ int nv_va_export_fill_descriptor(const nv_layout* layout, uint32_t va_fourcc, ui
       }
    }
 
+   /* Firefox's VA-API path accepts NV12, YV12, P010 and P016 only. P012 and
+    * P016 share the same two-plane 16-bit layout with MSB-aligned samples, so
+    * describe 12-bit surfaces as P016 while keeping P012 in surface queries. */
+   bool twelve_bit = layout->fourcc == DRM_FORMAT_P012;
    *out = (VADRMPRIME3SurfaceDescriptor){0};
-   out->fourcc = va_fourcc;
+   out->fourcc = twelve_bit ? VA_FOURCC_P016 : va_fourcc;
    out->width = layout->width;
    out->height = layout->height;
    out->num_objects = layout->object_count;
@@ -100,5 +104,9 @@ int nv_va_export_fill_descriptor(const nv_layout* layout, uint32_t va_fourcc, ui
       out->objects[i].size = objects[i].size;
       out->objects[i].drm_format_modifier = layout->modifier;
    }
-   return separate ? fill_separate_layers(layout, policy, out) : fill_composed_layer(layout, out);
+   int rc = separate ? fill_separate_layers(layout, policy, out) : fill_composed_layer(layout, out);
+   if (!rc && !separate && twelve_bit) {
+      out->layers[0].drm_format = DRM_FORMAT_P016;
+   }
+   return rc;
 }
