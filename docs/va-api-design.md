@@ -377,7 +377,8 @@ work may have overwritten pixels, both targets are marked failed.
 Each storage owns its immutable allocation specification, including
 the layout, memory properties and image kind. Native NVDEC shares the same
 storage for decode and presentation. MSPDEC fields and cross-GPU NVDEC output
-have private reconstruction storage and a separate linear presentation.
+have private reconstruction storage and a separate presentation (block-linear
+for same-GPU MSPPP, linear for cross-GPU output).
 [Submission](../src/va/va/submit.c) borrows each layout under the surface lock.
 [Export](../src/va/va/export.c) uses the presentation layout and duplicates its
 cached PRIME fds. The final storage reference releases those fds, mappings,
@@ -481,11 +482,13 @@ the selected storage, checking 256-byte offset units and address range.
 [Kepler MPEG-2](../src/compat/decode/mpeg2_kepler.c) uses split MSVLD/MSPDEC
 and private tiled field storage. Keep it for prediction.
 
-On the GTX 760, [MSPPP experiments](msppp.md#egl--dma-buf-interoperability)
-found no match between the eight tested layouts and EGL's tiled NV12
-modifiers. The tested `0x1000` output weaves fields at 640-byte linear pitch.
-`0x1010` keeps fields separate. Changing the allocation format alone did
-not change the bytes.
+On the GTX 760, the MSPPP `0x1400` output writes progressive woven NV12 in
+Kepler's 64×16 block-linear layout, matching EGL modifier
+`0x03000000004fe011`. The `0x1000` output weaves fields at a 640-byte linear
+pitch; `0x1010` keeps fields separate. The driver uses `0x1400` for same-GPU
+NVIDIA block-linear presentation and `0x1000` for linear destinations. See
+[MSPPP experiments](msppp.md#egl--dma-buf-interoperability). Changing the
+allocation format alone did not change the bytes.
 
 The [VA MPEG-2 implementation](../src/va/nvdec/mpeg2_mspdec.c) uses three
 channels. Each channel releases a separate semaphore slot with the same
@@ -512,7 +515,8 @@ An adjacent surface mapping could mask the out-of-bounds read.
 The surface owns two allocations. The client modifier constrains presentation
 only. The private decode allocation in VRAM has no DRM layout and stores
 two fields per plane in 16×16 byte tiles. References always use that storage.
-The first decode or export allocates pitch-linear presentation storage.
+The first decode or export allocates block-linear presentation storage for
+same-GPU NVIDIA display, or pitch-linear presentation storage otherwise.
 This prototype runs MSPPP on every picture, even before first export.
 An export after decode therefore needs no additional submission. Writable
 exports are unsupported because updates would bypass the reconstruction.
@@ -583,8 +587,9 @@ Each exported storage object retains its PRIME fd until destruction.
 for each caller. Re-registering the same pages on every export would
 create different DMA-BUF identities. The client must synchronise before
 reading and finish reading before reusing the surface. Arbitrary imported
-pitches and tiled MSPPP destinations remain unverified.
-See [open questions](msppp.md#open-items) and [small surfaces](nvdec-small-surfaces.md).
+arbitrary pitches remain unverified; tiled MSPPP destinations are verified
+for same-GPU NVIDIA display. See [open questions](msppp.md#open-items) and
+[small surfaces](nvdec-small-surfaces.md).
 
 ### Decoder-owned auxiliary storage
 
@@ -693,7 +698,7 @@ specifications, plus the output operation for each client target.
 |---|---|---|
 | NVDEC | Two-GOB block-linear local NV12 | Reuse that allocation directly |
 | NVDEC with C1B5/CAB5 | Linear NV12 in local VRAM, RM system memory or shared pages | Private block-linear NV12 with matching plane geometry, followed by a detiling copy |
-| MSPDEC with MSPPP | Linear NV12 | Private 16×16 split fields sized by coded height, followed by a weave into the destination |
+| MSPDEC with MSPPP | Two-GOB block-linear NV12 on same-GPU NVIDIA, otherwise linear NV12 | Private 16×16 split fields sized by coded height, followed by a weave into the destination |
 
 The backend checks prediction layouts via `reference_compatible` before
 any allocation or channel startup. Video submission then acquires storage
@@ -800,7 +805,7 @@ The protocol differences are:
   `scratch_4dc`, `vp9_extension`, `vp9_firmware_parser`, `intra_top`)
   parameterise one implementation per codec.
 - **MSPDEC family**: GK104 uses MSVLD and MSPDEC on two channels for
-  decode and a third MSPPP channel for linear presentation. For [VC-1 range
+  decode and a third MSPPP channel for presentation. For [VC-1 range
   mapping](vc1-nvdec.md#va-api-on-gtx-760), MSPPP applies the display
   transform while weaving the fields directly into presentation storage.
 
@@ -1284,13 +1289,15 @@ the decoder and the render node selects the EGL importer. `NV_TEST_LINEAR`
 affects only the verifier.
 
 ```sh
-NV_TEST_LINEAR=1 tests/check-va-mpeg2.sh build /dev/dri/renderD130
+tests/check-va-mpeg2.sh build /dev/dri/renderD130
 NV_TEST_LINEAR=1 NVD_GPU=0 tests/check-va-mpeg2.sh build /dev/dri/renderD130
 NV_TEST_LINEAR=1 NVD_GPU=1 tests/check-va-mpeg2.sh build /dev/dri/renderD129
 NV_TEST_LINEAR=1 NVD_GPU=1 tests/check-va-mpeg2.sh build /dev/dri/renderD128
 NV_TEST_LINEAR=1 NVD_GPU=0 tests/check-va-mpeg2.sh build /dev/dri/renderD128
 ```
 
+The same-GPU GTX 760 path exports native block-linear NV12 with modifier
+`0x03000000004fe011`. Cross-GPU and Intel destinations use linear DMA-BUFs.
 Both configurations matched all 36 frames of each fixture on each GPU.
 
 On R470.256.02 all six decode and display combinations also matched the
@@ -1309,7 +1316,7 @@ padded pool and early export.
 
 | GPU | Driver | NVDEC | NV12 modifier |
 |---|---|---|---|
-| GeForce GTX 760 → GTX 760 | 470.256.02 | `95B1` + `95B2` + `90B3` | Linear VRAM |
+| GeForce GTX 760 → GTX 760 | 470.256.02 | `95B1` + `95B2` + `90B3` | `0x03000000004fe011` local VRAM |
 | GeForce GTX 760 → GTX 1060 | 470.256.02 | `95B1` + `95B2` + `90B3` | Linear RM system memory |
 | GeForce GTX 1060 → GTX 760 | 470.256.02 | `C2B0` + `C1B5` | Linear RM system memory |
 | GeForce GTX 760 → Intel HD 4600 | 470.256.02 | `95B1` + `95B2` + `90B3` | Linear system memory |

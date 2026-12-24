@@ -6,8 +6,10 @@ is driven, the exact method sequence, the blockers, and the output formats. A
 full sweep of the `0x700` low 16 bits plus follow-up separate-field and
 unique-tile runs shows they form a packed layout descriptor with **eight full
 valid layouts**, split by bit 4 into combined-field and separate-field modes.
-None of them matches an EGL-importable block-linear NV12 modifier; only
-`LINEAR` works. See *Output format*.
+With `S = 100` and bit 4 cleared (`0x1400`), MSPPP writes progressive woven NV12
+in Kepler's native 64×16 block-linear layout (`0x03000000004fe011`), which EGL
+imports directly. The `S = 000` combined layout (`0x1000`) remains pitch-linear
+for linear destinations. See *Output format*.
 
 All addresses, strides and offsets below were validated against live hardware, not
 just against nouveau. Where nouveau and the blob driver agree, that is noted.
@@ -64,10 +66,12 @@ SET_WATCHDOG_TIMER  (method 0x204) = 0x0effffff           /* or 0; blob trace us
 ```
 
 `codec` (the low field of `0x700`): H.264 `0x1413`, VC-1 `0x1412`,
-MPEG-1/2 `0x1410 | mpeg2`. `stride_out = stride_in = dec_w = (W+15)/16`,
-`dec_h = (H+15)/16`. **Note:** the `0x14xx` ids encode bit 4 = 1 and `S = 100`
-(separate-field 64×16 block layout); the low codec nibble itself is inert on
-MSPPP. See *Output format*.
+MPEG-1/2 `0x1410 | mpeg2` in nouveau's separate-field form.
+`stride_out = stride_in = dec_w = (W+15)/16`, `dec_h = (H+15)/16`.
+**Note:** the `0x14xx` ids encode bit 4 = 1 and `S = 100` (separate-field
+64×16 block layout); clearing bit 4 gives `0x1400` and writes one progressive
+woven surface in the same block-linear layout. The low codec nibble itself is
+inert on MSPPP. See *Output format*.
 
 The `0x240` semaphore is released by the engine when the picture completes, so it
 is a clean completion signal (nouveau uses the same method as its debug fence).
@@ -127,13 +131,18 @@ the MSPDEC output plane bases already documented in `rm-portability.md`**. So
 MSPPP consumes the MSPDEC reference surface directly, with no reformat in between;
 the offsets are plain 256-byte-unit additions onto the surface VA.
 
-The four output addresses are the Y and CbCr destination bases plus their
-second-field halves:
+For separate-field output (`bit 4 = 1`), the four output addresses are the Y
+and CbCr destination bases plus their second-field halves:
 
 ```
 out0 = Y_base                 out1 = Y_base  + y_field
 out2 = C_base                 out3 = C_base  + c_field
 ```
+
+For combined progressive output (`bit 4 = 0`) `out0` and `out2` are the frame
+bases. Nouveau writes the same base into `out1` and `out3` for progressive
+targets; the driver does the same for block-linear output while retaining the
+half-plane addresses for pitch-linear output.
 
 ## Output format: the `0x700` low field is a packed layout descriptor
 
@@ -158,8 +167,10 @@ and CbCr output in every layout family.
   - `bit 4 = 1` with `bits 5..7 = 0` (old `[7:4] = 1` nibble): valid class;
     output holds **two separate 640-wide field planes** at offsets `0` and
     `y_field` (the odd field goes to `out1`, as originally assumed).
-  - `bit 4 = 0`: `bits 5..7` are ignored; output is a **single combined,
-    640-pitch surface containing both fields**.
+  - `bit 4 = 0`: `bits 5..7` are ignored; output is a **single combined
+    progressive surface containing both fields**, with the internal order
+    selected by `S` (`S = 100` gives block-linear; `S = 000` gives
+    pitch-linear).
   - `bit 4 = 1` with any of `bits 5..7` set: invalid-codec path — small partial
     write or nothing (see below).
 - **bit 13 (`0x2000`)**: luma is written correctly but chroma is left untouched
@@ -173,18 +184,20 @@ and CbCr output in every layout family.
 
 ### The eight full layouts
 
-All eight write `ceil(H/32)*16 - 8` rows per field (184 rows at H=360, 120 at
-H=240) and leave the rest of the allocation untouched; the edge rule was
-confirmed for every family. Within each field there is **no tile-row,
-tile-column or field-row permutation**: input tile `(tr, tc)` maps to output
-position `(tr, tc)`. The two fields have the same internal layout.
+The separate-field layouts write up to `ceil(H/32)*16 - 8` rows per field
+(184 rows at H=360, 120 at H=240) and leave the rest of the allocation
+untouched; the edge rule was confirmed for every family. The combined
+`0x1400` layout writes progressive rows through the 16-row block containing
+`H` (368 rows at H=360), leaving later block rows untouched. Within each
+field/plane there is **no tile-row, tile-column or field-row permutation**:
+input tile `(tr, tc)` maps to output position `(tr, tc)`.
 
 | `S` (`b10 b9 b8`) | `bit 4 = 0` (combined surface, bits 5-7 ignored) | `bit 4 = 1` (separate field planes) |
 |---|---|---|
 | `000`, `001` | pitch-linear, 640-byte pitch, fields woven by line: line `2*r` = field 0 row `r`, line `2*r+1` = field 1 row `r` (`0x1000`) | pitch-linear, 640-byte pitch, fields at `0` and `y_field` (`0x1010`) |
 | `010` | tiled 32×8, combined within each tile row: left 16 px field 0, right 16 px field 1 (`0x1200`) | tiled 16×16, separate fields (`0x1210`) |
 | `011` | 128×8 blocks of 4×4 **32×2** subtiles, combined 16+16 px within each subtile row (`0x1300`) | 64×16 blocks of 4×4 **16×4** subtiles, separate fields (`0x1310`) |
-| `100` | 128×8 plain row-major blocks, combined per row: first 4 tiles field 0, last 4 field 1 (`0x1400`) | 64×16 plain row-major blocks, separate fields (`0x1410`, alias of `0x1413`) |
+| `100` | progressive NV12 in 64×16 row-major block-linear blocks: line `2*r` = field 0 row `r`, line `2*r+1` = field 1 row `r` (`0x1400`) | separate-field 64×16 row-major block-linear planes at offsets `0` and `y_field` (`0x1410`, alias of `0x1413`) |
 | `101`, `110`, `111` | invalid override: first 16 bytes only | first 16 bytes only |
 
 Notes:
@@ -193,9 +206,11 @@ Notes:
   `bit 10 = 1` with either bit 8 or bit 9 set is an invalid override writing only
   the first 16 bytes (`0x40..0x4f`), independent of bit 4, bits 5-7 and bits
   11/13/14. That is why earlier spot checks saw bit 10 behave inconsistently.
-- With the same `S`, the `bit 4 = 0` layout is twice as wide in tiles/blocks and
-  half as tall as the `bit 4 = 1` layout (32×8 vs 16×16, 128×8 vs 64×16,
-  32×2 vs 16×4).
+- For `S = 100`, both bit-4 modes use the same 64×16 block geometry. Bit 4 = 0
+  weaves the two fields line by line into one surface; bit 4 = 1 writes two
+  separate field planes. Some earlier notes described the combined layout as
+  “128×8” by grouping consecutive field rows as a wider row; the actual block
+  geometry is 64 bytes wide by 16 rows.
 - The destination `_FORMAT` allocation attribute (`PITCH`, `SWIZZLED`,
   `BLOCK_LINEAR`) does not change the bytes.
 
@@ -228,11 +243,21 @@ planes at offsets `0` and `y_field` (`122880` at 640×360), each 184 rows.
 
 Every tile/block layout matches an explicit address formula byte-for-byte for
 both fields, verified with separate per-field values and unique-valued tiles.
-The 64×16 block families (`0x1310`, `0x1410`) are **not** KBL:
-`0x1310` stores the 4×4 grid of 16×4 subtiles row-major in the block (50% of
-16-byte cells differ from KBL), and `0x1410` is plain row-major inside each
-64×16 block (75% differ). Earlier claims that the 64×16 block was KBL were
-wrong.
+For `S = 100`, `bit 4 = 0` (`0x1400`) is progressive woven NV12 in Kepler's
+64-byte-wide, 16-row block-linear layout. For pixel `(x, y)` in a plane with
+byte pitch `P`, its byte offset is
+
+```
+(y / 16) * 16 * P + (x / 64) * 1024 + (y % 16) * 64 + (x % 64)
+```
+
+with display row `y = 2*r` from field 0 row `r` and `y = 2*r+1` from field 1
+row `r`. This is the layout described by NVIDIA's Kepler/Fermi block-linear
+modifier with `kind = 0xfe`, `generation = 0`, `sector layout = 1` and
+`height = 1` (two GOBs per block): `0x03000000004fe011`. `bit 4 = 1` (`0x1410`)
+uses the same 64×16 block layout separately for each field plane. The earlier
+statement that `0x1410` did not match KBL compared it against a later-generation
+intra-GOB layout instead of Kepler's 64×16 block layout.
 
 **Chroma layout.** Chroma follows the same field placement and tile/block
 formula as luma. The Cb/Cr byte order *inside* a 256-byte chroma tile is still
@@ -249,16 +274,21 @@ should be re-checked for repeatability before being treated as semantics.
 
 ### EGL / DMA-BUF interoperability
 
-None of the eight full layouts matches any of the non-linear NV12 modifiers
-advertised by EGL on this GPU (see `tests/egl_modifiers.c`): MSPPP emits no KBL
-ordering at all, the `bit 4 = 0` layouts combine both fields into one surface
-(a DRM modifier describes a single frame plane), and the `bit 4 = 1` layouts
-place the two fields at separate offsets (`0` and `y_field`). The closest
-candidates are `0x1310` against `HEIGHT=1` KBL (50% byte mismatch) and `0x1410`
-(75% mismatch). The only directly importable format is **`LINEAR`**, which
-matches the combined pitch-640 family (or one field at a time for `bit 4 = 1`).
-Consuming a block-linear surface in EGL would need a detile/reorder step until
-an MSPPP option that emits KBL order is found.
+On the GTX 760, the `S = 100`, `bit 4 = 0` layout (`0x1400`) matches the native
+NVIDIA block-linear NV12 modifier `0x03000000004fe011`
+(`DRM_FORMAT_MOD_NVIDIA_BLOCK_LINEAR_2D(0, 1, 0, 0xfe, 1)`). The DRM device
+reports generic page kind `0xfe`, page-kind generation 0 and sector layout 1;
+NVKMS imports the allocation with `pitchInBlocks = width / 64` and
+`log2GobsPerBlock.y = 1`. EGL samples the exported surface directly.
+
+This was verified on the GTX 760 with the VA-API EGL checks: all MPEG-2
+fixtures (normal, padded and mixed surface sizes), MPEG-4 fixtures, the full
+H.264 suite including PAFF/MBAFF and both field orders, and VC-1 including
+range-mapped streams matched their software references using modifier
+`0x03000000004fe011`. The pitch-linear `S = 000` combined layout (`0x1000`)
+remains directly importable as `LINEAR`; the driver uses it for other-GPU and
+foreign destinations. The `bit 4 = 1` layouts place the two fields at separate
+offsets (`0` and `y_field`) and cannot describe one progressive NV12 plane.
 
 ### Selector location
 
@@ -281,8 +311,9 @@ does not use the MSPPP engine; it de-tiles in a compute kernel.
 
 That leaves two viable routes for this driver:
 
-- **MSPPP de-tile** (proven above): GPU-only, no CUDA context required, with
-  bit 10 of `0x700` cleared; or
+- **MSPPP reformat** (proven above): GPU-only, no CUDA context required. It
+  writes progressive block-linear NV12 with `0x1400` for same-GPU NVIDIA
+  presentation, or pitch-linear NV12 with `0x1000` for linear destinations; or
 - replicate the blob driver's **CUDA de-tile kernel**, which needs a CUDA context
   and a kernel matching the exact tile layout.
 
@@ -329,9 +360,10 @@ Useful flags: `--codec {h264,vc1,mpeg2}`, `--caps N`, `--execute N`,
 `--nv12out PATH` (one NV12-ordered file: Y resource — even then odd field —
 followed by the CbCr resource),
 `--low700 N` (override the `0x700` low field; note `0` falls back to the default
-codec, so use an explicit value such as `0x1410` for the separate-field 64×16
-block layout or `0x1000`/`0x1010` for the combined pitch-640/separate pitch
-layouts), `--out-format N` (0=pitch, 1=swizzled, 2=block-linear), `--sysmem-out`,
+codec, so use an explicit value such as `0x1400` for progressive block-linear
+NV12, `0x1410` for separate-field 64×16 blocks, or `0x1000`/`0x1010` for the
+combined/separate pitch-linear layouts), `--out-format N` (0=pitch,
+1=swizzled, 2=block-linear), `--sysmem-out`,
 `--stride-out N`, `--decw N`, `--uniq` (unique per-tile values everywhere:
 odd-field Y offset by 128, both chroma fields on the same scheme as their luma
 counterparts).
@@ -356,18 +388,20 @@ valued — the cleanest way to resolve output layouts.
   fixed format id from encoded dimensions.
 - **Edge rule completeness.** `ceil(H/32)*16 - 8` rows per field was observed for
   H = 360 and 240 (partial final macroblock rows); `H % 32 == 0` and other
-  remainders are untested.
-- **Chroma Cb/Cr order.** Chroma field placement and tile/block geometry are
-  confirmed, but the Cb/Cr byte arrangement inside a 256-byte chroma tile is
-  unresolved (probe chroma input is constant per field/tile). Needs unique per-
-  tile chroma and distinct Cb vs Cr values.
+  remainders are untested. Combined `0x1400` writes through the 16-row block
+  containing H (368 rows at H=360).
+- **Chroma layout.** Full-frame EGL comparisons verify NV12 CbCr placement and
+  ordering for the `0x1400` block-linear output. The synthetic probe still
+  fills chroma with constants, so its interior tile pattern was not separately
+  decoded; that detail is not needed for NV12 presentation.
 - **Other methods.** `0x704` (`dec_w`/`dec_h`/`stride_in`), `0x734`
   (`comm_seq`, `ppp_caps`), the execute flag bits, application id and watchdog
   are essentially unexplored outside what is required for a basic picture.
   Scaling, interlace/deinterlace or colour-space controls are more likely there
   than in the `0x700` low bits.
-- **Real decoder integration.** The proof uses a synthetic input; chaining
-  MSPDEC → MSPPP on a live decode is the remaining work. The R470 blob trace
-  shows only MSPPP *init* messages, never a per-picture execute, and the blob
-  driver's own linear copy uses a CUDA kernel rather than MSPPP — so nouveau is
-  the only template for the per-picture sequence.
+- **Real decoder integration.** Chaining MSPDEC → MSPPP on live VA-API decodes
+  is verified on the GTX 760 for MPEG-2, MPEG-4 Part 2, H.264 and VC-1 using
+  `0x1400` with the same-GPU block-linear modifier. Other GPUs still use the
+  pitch-linear `0x1000` path. The R470 blob trace shows only MSPPP *init*
+  messages, never a per-picture execute, and its linear copy uses a CUDA kernel
+  rather than MSPPP.

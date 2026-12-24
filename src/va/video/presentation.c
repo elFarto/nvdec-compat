@@ -7,6 +7,7 @@
 #include <drm_fourcc.h>
 
 #include "drm/dmabuf.h"
+#include "rm/video_classes.h"
 
 void nv_presentation_init(nv_presentation_policy* policy, const rm_device* dev, nv_presentation_mode mode, const nv_drm_device_info* consumer,
                           bool split_planes) {
@@ -16,9 +17,10 @@ void nv_presentation_init(nv_presentation_policy* policy, const rm_device* dev, 
        .path = NV_PRESENT_GENERIC,
        .tiled_modifier = DRM_FORMAT_MOD_LINEAR,
    };
-   if (profile->kind == RM_PROFILE_KEPLER || mode != NV_PRESENTATION_SAME_GPU) {
+   if (mode != NV_PRESENTATION_SAME_GPU || (profile->kind == RM_PROFILE_KEPLER && profile->presentation_class != GF100_MSPPP)) {
       policy->path = NV_PRESENT_LINEAR_420;
-   } else if (consumer && consumer->gpu_id == dev->card.gpu_id && profile->decoder && !profile->reconstruction_class) {
+   } else if (consumer && consumer->gpu_id == dev->card.gpu_id && profile->decoder &&
+              (!profile->reconstruction_class || profile->presentation_class == GF100_MSPPP)) {
       policy->path = NV_PRESENT_TILED_420;
       policy->split_planes = split_planes && profile->virtual_ranges;
       policy->tiled_modifier = DRM_FORMAT_MOD_NVIDIA_BLOCK_LINEAR_2D(0, consumer->sector_layout, consumer->page_kind_generation, consumer->generic_page_kind, 1);

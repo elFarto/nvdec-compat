@@ -65,11 +65,12 @@ It equals `ceil(192*N / 256)`, giving 0xf0 for 320×240 and 0x17e8 for
 1920×1080 in CUVID captures. Method `0x71c` binds this persistent allocation.
 The two reference slots hold past and future reconstructions for B pictures.
 
-MSPPP applies range mapping as it weaves fields into the linear DMA-BUF.
-The clean reconstruction stays available for prediction. No additional
-display allocation is needed. For mapped pictures CUVID selects application
-2, binds the MSPDEC descriptor at `0x400` and communication area at `0x73c`,
-and sets `0x500` as follows.
+MSPPP applies range mapping as it weaves fields into the presentation
+DMA-BUF (block-linear on the same GPU, linear elsewhere). The clean
+reconstruction stays available for prediction. No additional display
+allocation is needed. For mapped pictures CUVID selects application 2, binds
+the MSPDEC descriptor at `0x400` and communication area at `0x73c`, and sets
+`0x500` as follows.
 
 | Bits | Meaning |
 | --- | --- |
@@ -78,24 +79,27 @@ and sets `0x500` as follows.
 | 6–4 | UV strength |
 | 10–8 | Y strength |
 
-For example Y=3 and UV=6 give `0x366`. The linear output mode uses
-`0x1002` in the low half of `0x700`. Ordinary field weaving uses
-application 3 and `0x1000`.
+For example Y=3 and UV=6 give `0x366`. The block-linear output mode uses
+`0x1402` in the low half of `0x700` for same-GPU NVIDIA presentation; linear
+output uses `0x1002`. Ordinary field weaving uses application 3 and
+`0x1400` for block-linear or `0x1000` for linear output.
 
 On the R470.256.02 test machine, run the following with FFmpeg 8.1.4
 and its matching development headers. GPU 1 is the GTX 760. The importer
 is selected by render node.
 
 ```sh
-NVD_GPU=1 NV_TEST_LINEAR=1 NV_TEST_VC1_UV_ONLY=1 \
+NVD_GPU=1 NV_TEST_VC1_UV_ONLY=1 \
     bash tests/check-va-vc1.sh build /dev/dri/renderD130
 ```
 
-The extra switch includes eight UV-only strengths on SA00050. Each
-importer matched 1,538 NV12 frames in display order, including 806 mapped
-frames, and 108 display fields. The importers were the GTX 760, Intel
-HD 4600 and GTX 1060. The mapped references use the software reconstruction
-and the ST 421 transform described below.
+The same-GPU GTX 760 exports native block-linear NV12 with modifier
+`0x03000000004fe011`; other importers use `NV_TEST_LINEAR=1` for linear
+DMA-BUFs. The extra switch includes eight UV-only strengths on SA00050.
+Each importer matched 1,538 NV12 frames in display order, including 806
+mapped frames, and 108 display fields. The importers were the GTX 760,
+Intel HD 4600 and GTX 1060. The mapped references use the software
+reconstruction and the ST 421 transform described below.
 
 ## VA-API on RTX 5070
 

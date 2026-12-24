@@ -10,6 +10,7 @@
 #include "drm/fourcc.h"
 #include "driver.h"
 #include "fourcc.h"
+#include "rm/video_classes.h"
 #include "video/plan.h"
 #include "surface.h"
 
@@ -448,7 +449,7 @@ static void test_nv12_presentation(rm_device *dev)
         enum rm_memory_kind memory;
         bool direct;
     } cases[] = {
-        { RM_PROFILE_KEPLER, NV_PRESENTATION_SAME_GPU, RM_MEMORY_KIND_LOCAL, false },
+        { RM_PROFILE_KEPLER, NV_PRESENTATION_SAME_GPU, RM_MEMORY_KIND_LOCAL, true },
         { RM_PROFILE_KEPLER, NV_PRESENTATION_OTHER_NVIDIA, RM_MEMORY_KIND_SYSTEM, false },
         { RM_PROFILE_KEPLER, NV_PRESENTATION_FOREIGN, RM_MEMORY_KIND_SHARED, false },
         { RM_PROFILE_PASCAL, NV_PRESENTATION_SAME_GPU, RM_MEMORY_KIND_LOCAL, true },
@@ -457,6 +458,8 @@ static void test_nv12_presentation(rm_device *dev)
     };
     for (unsigned i = 0; i < sizeof cases / sizeof *cases; ++i) {
         dev->profile.kind = cases[i].profile;
+        dev->profile.reconstruction_class = cases[i].profile == RM_PROFILE_KEPLER ? GK104_MSPDEC : 0;
+        dev->profile.presentation_class = cases[i].profile == RM_PROFILE_KEPLER ? GF100_MSPPP : 0;
         nv_presentation_mode mode = cases[i].mode;
         info.gpu_id = mode == NV_PRESENTATION_SAME_GPU ? 1 : 2;
         nv_presentation_init(&policy, dev, mode,
@@ -484,9 +487,18 @@ static void test_nv12_presentation(rm_device *dev)
         }
     }
 
+    info.gpu_id = 1;
+    dev->profile.kind = RM_PROFILE_KEPLER;
+    dev->profile.reconstruction_class = GK104_MSPDEC;
+    dev->profile.presentation_class = 0;
+    nv_presentation_init(&policy, dev, NV_PRESENTATION_SAME_GPU, &info, false);
+    CHECK(policy.path == NV_PRESENT_LINEAR_420);
+    dev->profile.kind = RM_PROFILE_PASCAL;
+    dev->profile.reconstruction_class = 0;
     dev->profile.copy_class = 0;
     nv_presentation_init(&policy, dev, NV_PRESENTATION_FOREIGN, NULL, false);
     CHECK(policy.path == NV_PRESENT_LINEAR_420);
+    info.gpu_id = 2;
     nv_presentation_init(&policy, dev, NV_PRESENTATION_SAME_GPU, &info, false);
     CHECK(policy.path == NV_PRESENT_GENERIC);
     info.gpu_id = 1;

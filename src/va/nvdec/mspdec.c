@@ -17,7 +17,9 @@ enum {
    MSPDEC_IRQ_RECORD = 1u << 4,
    MSPDEC_WATCHDOG = 1u << 12,
    MSPDEC_UNKNOWN_24 = 1u << 24,
-   MSPPP_LINEAR = 1u << 12,
+   MSPPP_ENABLE = 1u << 12,
+   /* Combined output in 64-byte-wide, 16-row block-linear blocks. */
+   MSPPP_BLOCK_LINEAR = 1u << 10,
    MSPPP_CAPS = 1u << 4,
 };
 
@@ -40,9 +42,18 @@ int mspdec_plan_nv12(const nv_decoder* dec, const nv_picture* pic, const nv_surf
       return -ENOTSUP;
    }
    const nv_layout* layout = &dst->layout;
-   if (dec->dev->profile.presentation_class != GF100_MSPPP || !nv_decode_nv12_layout(pic, dst) || dst->image_kind != NV_IMAGE_LINEAR ||
-       (dst->memory_flags & RM_MEMORY_BLOCK_LINEAR) || layout->modifier != DRM_FORMAT_MOD_LINEAR || layout->planes[0].pitch / 16 > 255 ||
+   bool tiled = dst->image_kind == NV_IMAGE_BLOCK_LINEAR;
+   if (dec->dev->profile.presentation_class != GF100_MSPPP || !nv_decode_nv12_layout(pic, dst) || layout->planes[0].pitch / 16 > 255 ||
        (layout->planes[1].offset & 255)) {
+      return -ENOTSUP;
+   }
+   if (tiled) {
+      const uint64_t fixed = DRM_FORMAT_MOD_NVIDIA_BLOCK_LINEAR_2D(0, 0, 0, 0, 1);
+      const uint64_t variable = DRM_FORMAT_MOD_NVIDIA_BLOCK_LINEAR_2D(0, 7, 3, 255, 1) ^ fixed;
+      if (dst->kind != RM_MEMORY_KIND_LOCAL || !(dst->memory_flags & RM_MEMORY_BLOCK_LINEAR) || (layout->modifier & ~variable) != fixed) {
+         return -ENOTSUP;
+      }
+   } else if (dst->image_kind != NV_IMAGE_LINEAR || (dst->memory_flags & RM_MEMORY_BLOCK_LINEAR) || layout->modifier != DRM_FORMAT_MOD_LINEAR) {
       return -ENOTSUP;
    }
 
@@ -213,6 +224,7 @@ static void setup_present(const nv_decoder* dec, const nv_bindings* bindings, co
    const rm_channel_ops* ops = dec->channel->ops;
    const nv_layout* layout = bindings->target.layout;
    const nv_layout* dst = bindings->presentation.layout;
+   bool tiled = dst->modifier != DRM_FORMAT_MOD_LINEAR;
    uint64_t dest = bindings->target.va, output = bindings->presentation.va;
    /* MSPPP weaves the fields directly into the exported planes. Its
     * width must cover the padded pitch, even when MSPDEC decodes fewer
@@ -227,16 +239,16 @@ static void setup_present(const nv_decoder* dec, const nv_bindings* bindings, co
    uint32_t pitches = (stride << 24) | (stride << 16);
    mspdec_write(ppp, NVC9B0_SET_APPLICATION_ID, config->presentation_app);
    mspdec_write(ppp, NVC9B0_SET_WATCHDOG_TIMER, ops->reconstruction_watchdog);
-   mspdec_write(ppp, MSPPP_OUTPUT_LAYOUT, pitches | MSPPP_LINEAR | config->presentation_flags);
+   mspdec_write(ppp, MSPPP_OUTPUT_LAYOUT, pitches | MSPPP_ENABLE | (tiled ? MSPPP_BLOCK_LINEAR : 0) | config->presentation_flags);
    mspdec_write(ppp, MSPPP_INPUT_LAYOUT, pitches | (height_mb << 8) | stride);
    mspdec_write(ppp, MSPPP_IN_Y_TOP, in);
    mspdec_write(ppp, MSPPP_IN_Y_BOTTOM, in + y_field);
    mspdec_write(ppp, MSPPP_IN_UV_TOP, in + 2 * y_field);
    mspdec_write(ppp, MSPPP_IN_UV_BOTTOM, in + 2 * y_field + uv_field);
    mspdec_write(ppp, MSPPP_OUT_Y_TOP, y);
-   mspdec_write(ppp, MSPPP_OUT_Y_BOTTOM, y + y_field);
+   mspdec_write(ppp, MSPPP_OUT_Y_BOTTOM, tiled ? y : y + y_field);
    mspdec_write(ppp, MSPPP_OUT_UV_TOP, uv);
-   mspdec_write(ppp, MSPPP_OUT_UV_BOTTOM, uv + uv_field);
+   mspdec_write(ppp, MSPPP_OUT_UV_BOTTOM, tiled ? uv : uv + uv_field);
    mspdec_write(ppp, MSPPP_INDEX, dec->sequence + 1);
    mspdec_write(ppp, MSPPP_FLAGS, MSPPP_CAPS);
 }

@@ -120,7 +120,7 @@ cannot be deduced from the export flags.
 | Producer and consumer | Reconstruction in VRAM | Presentation | Operation |
 |---|---|---|---|
 | Modern NVDEC, same NVIDIA GPU with matching DRM metadata | Two-GOB block-linear NV12 | Same allocation, NVIDIA modifier, NVKMS | Direct |
-| Kepler, same GPU | VP5 split fields | Linear VRAM, NVKMS | MSPPP |
+| Kepler, same GPU | VP5 split fields | 64×16 block-linear NV12, NVKMS | MSPPP |
 | Kepler or supported Pascal, other NVIDIA GPU | VP5 fields or two-GOB NV12 | Linear RM system memory, NVKMS | MSPPP or C1B5 |
 | Kepler or supported Pascal, tested Intel consumer | As above | Linear shared pages, userspace GEM | MSPPP or C1B5 |
 
@@ -148,7 +148,8 @@ separate exports are views of the same bytes.
 4. Validate the source/destination pair separately. C1B5's single transfer
    needs equal pitches and UV placement, a two-GOB source, a linear
    destination and enough bytes in both. MSPPP needs its representable
-   stride and field geometry. Reject unsupported pairs before GPU work.
+   stride, field geometry and either a linear or native block-linear
+   destination. Reject unsupported pairs before GPU work.
    Film grain synthesis forces distinct images even with equal layouts.
 5. Allocate provisional storage and validate the actual mapped addresses.
    Commit only after success. On a pre-submit failure retain the previous

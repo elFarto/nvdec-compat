@@ -158,9 +158,10 @@ system memory readback.
 
 The [GTX 760 VA-API backend](h264-nvdec.md#va-api-on-gtx-760) passed all
 975 frames and field flags per EGL renderer on 470.256.02. MSPPP wrote
-linear NV12 DMA-BUFs for the GTX 760, Intel HD Graphics 4600 and GTX 1060.
-Coverage includes four-slice pictures, 16 references, PAFF and MBAFF
-with both field orders.
+native block-linear NV12 on the same GTX 760 (modifier
+`0x03000000004fe011`) and linear NV12 for Intel HD Graphics 4600 and the
+GTX 1060. Coverage includes four-slice pictures, 16 references, PAFF and
+MBAFF with both field orders.
 
 GP106 on 580.196.11 and GB205 on 615.78.08 passed all 12 progressive Constrained Baseline pictures (one IDR and eleven P) against VDPAU with zero differing RGB pixels. Native NV12 EGL sampling reused both VRAM surfaces used for decode and prediction. Both VDPAU reference files matched the FFmpeg software reference byte for byte. [H.264 decode and EGL notes](h264-nvdec.md)
 

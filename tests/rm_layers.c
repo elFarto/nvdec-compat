@@ -1367,7 +1367,15 @@ static int test_decode_plans(void)
     nv_presentation_init(&policy, &dev, NV_PRESENTATION_SAME_GPU, &info, false);
     CHECK_RC(surface_create(&dev, &desc, &pic.target));
     pthread_mutex_lock(&pic.target->lock);
-    CHECK(dec.ops->plan(&dec, &pic, &tiled, NULL, &plan) == -ENOTSUP);
+    CHECK_RC(dec.ops->plan(&dec, &pic, &tiled, NULL, &plan));
+    CHECK(plan.output == NV_OUTPUT_MSPPP);
+    CHECK(plan.reconstruction.image_kind == NV_IMAGE_MSPDEC_FIELDS && !plan.reconstruction.exportable);
+    nv_surface_alloc bad_tiled = tiled;
+    bad_tiled.layout.modifier ^= 1;
+    CHECK(dec.ops->plan(&dec, &pic, &bad_tiled, NULL, &plan) == -ENOTSUP);
+    bad_tiled = tiled;
+    bad_tiled.layout.planes[1].offset += 256;
+    CHECK(dec.ops->plan(&dec, &pic, &bad_tiled, NULL, &plan) == -ENOTSUP);
     CHECK_RC(prepare_export(&policy, pic.target));
     published = pic.target->presentation;
     CHECK_RC(prepare_and_commit(&policy, &dec, &pic, &bindings));
@@ -1781,6 +1789,22 @@ static int test_channel(void)
     return 0;
 }
 
+static uint32_t batch_value(const nv_cmd_writer *writer, uint32_t method)
+{
+    size_t i = 0;
+    while (i < writer->count) {
+        uint32_t header = writer->words[i];
+        CHECK((header >> 29) == NVC46F_DMA_INCR_OPCODE_VALUE);
+        uint32_t count = (header >> 16) & 0x1fffu;
+        uint32_t packet_method = (header & 0x1fffu) << 2;
+        CHECK(i + 1 + count <= writer->count);
+        if (packet_method == method && count >= 1)
+            return writer->words[i + 1];
+        i += 1 + count;
+    }
+    return 0;
+}
+
 static int test_mspdec_batches(void)
 {
     /* Reconstruction and presentation wait on the previous stage's completion
@@ -1872,6 +1896,21 @@ static int test_mspdec_batches(void)
         }
         CHECK(i == batches[b]->writer.count);
     }
+    CHECK(batch_value(&job.present.writer, MSPPP_OUTPUT_LAYOUT) == 0x2c2c1000);
+    CHECK(batch_value(&job.present.writer, MSPPP_INPUT_LAYOUT) == 0x2c2c172c);
+    CHECK(batch_value(&job.present.writer, MSPPP_OUT_Y_TOP) == 0x300000);
+    CHECK(batch_value(&job.present.writer, MSPPP_OUT_Y_BOTTOM) == 0x300360);
+    CHECK(batch_value(&job.present.writer, MSPPP_OUT_UV_TOP) == 0x300700);
+    CHECK(batch_value(&job.present.writer, MSPPP_OUT_UV_BOTTOM) == 0x300808);
+
+    presentation.modifier = DRM_FORMAT_MOD_NVIDIA_BLOCK_LINEAR_2D(0, 1, 0, 0xfe, 1);
+    mspdec_job tiled_job = {0};
+    CHECK_RC(mspdec_begin(&dec, &bindings, &config, &tiled_job));
+    CHECK(batch_value(&tiled_job.present.writer, MSPPP_OUTPUT_LAYOUT) == 0x2c2c1400);
+    CHECK(batch_value(&tiled_job.present.writer, MSPPP_OUT_Y_TOP) == 0x300000);
+    CHECK(batch_value(&tiled_job.present.writer, MSPPP_OUT_Y_BOTTOM) == 0x300000);
+    CHECK(batch_value(&tiled_job.present.writer, MSPPP_OUT_UV_TOP) == 0x300700);
+    CHECK(batch_value(&tiled_job.present.writer, MSPPP_OUT_UV_BOTTOM) == 0x300700);
     rm_semaphore_destroy(done);
     rm_va_space_destroy(dev.va_space);
     pthread_mutex_destroy(&dev.rm_lock);

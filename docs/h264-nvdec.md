@@ -364,17 +364,17 @@ frame/field flags for every output, including both field orders.
 | GTX 1060, single DMA-BUF | `0x03000000004fe011` | 260/260 | 499/499 | 216/216 |
 | GTX 1060, split planes | `0x03000000004fe011` | 260/260 | 499/499 | 216/216 |
 | Intel HD Graphics 4600 | Linear | 260/260 | 499/499 | 216/216 |
-| GTX 760 | Linear | 260/260 | 499/499 | 216/216 |
+| GTX 760 | `0x03000000004fe011` | 260/260 | 499/499 | 216/216 |
 
 ## VA-API on GTX 760
 
 The [MSPDEC backend](../src/va/nvdec/h264_mspdec.c) uses the same VA
 adapter and [reference tracking](../src/va/nvdec/h264.c) as NVDEC.
 MSVLD parses the Annex B slices. MSPDEC reconstructs into private,
-field-separated VRAM. [MSPPP](msppp.md) weaves the fields into the
-linear NV12 DMA-BUF on the GPU. References retain their original
-reconstruction and co-located motion data. Only the verification probe
-reads back the exported pixels.
+field-separated VRAM. [MSPPP](msppp.md) weaves the fields into the native
+block-linear NV12 DMA-BUF on the same GPU, or linear NV12 for other
+renderers. References retain their original reconstruction and co-located
+motion data. Only the verification probe reads back the exported pixels.
 
 The four-slice Main fixture exposed a problem hidden by the single-slice
 compatibility test. R470 CUVID writes `0x800` to MSVLD method `0x408`
@@ -399,17 +399,18 @@ On the same machine as the [GTX 1060 tests](#va-api-on-gtx-1060),
 matched every visible NV12 byte and frame/field flag against software
 decoding in display order across all 23 fixtures per renderer.
 
-| EGL renderer | Linear storage | Progressive | PAFF and field streams | MBAFF |
+| EGL renderer | Presentation storage | Progressive | PAFF and field streams | MBAFF |
 | --- | --- | ---: | ---: | ---: |
-| GTX 760 | Local VRAM | 260/260 | 499/499 | 216/216 |
-| Intel HD Graphics 4600 | Shared system memory | 260/260 | 499/499 | 216/216 |
-| GTX 1060 | RM system memory | 260/260 | 499/499 | 216/216 |
+| GTX 760 | Local VRAM, modifier `0x03000000004fe011` | 260/260 | 499/499 | 216/216 |
+| Intel HD Graphics 4600 | Linear shared system memory | 260/260 | 499/499 | 216/216 |
+| GTX 1060 | Linear RM system memory | 260/260 | 499/499 | 216/216 |
 
-With matching libavutil headers available, run the following for these
-device assignments. The probe requires DRM modifier zero on all three.
+With matching libavutil headers available, run the same-GPU GTX 760 check
+and the cross-GPU linear checks as follows:
 
 ```sh
-for node in /dev/dri/renderD{130,128,129}; do
+NVD_GPU=1 tests/check-va-h264.sh build /dev/dri/renderD130 || exit 1
+for node in /dev/dri/renderD{128,129}; do
     NVD_GPU=1 NV_TEST_LINEAR=1 tests/check-va-h264.sh build "$node" || exit 1
 done
 ```
