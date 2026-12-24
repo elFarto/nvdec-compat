@@ -26,6 +26,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -220,6 +221,13 @@ struct options {
                             chroma tiles get the same per-tile scheme */
     const char *nv12out; /* write one NV12-ordered file: Y (both fields)
                             followed by CbCr (both fields) */
+    unsigned minor;
+    bool minor_set;
+    unsigned app;
+    struct { uint32_t method, value; } init_extra[16];
+    unsigned init_extra_count;
+    struct { uint32_t method, value; } extra[16];
+    unsigned extra_count;
 };
 
 static int run(struct probe *p, const struct options *opt)
@@ -235,8 +243,7 @@ static int run(struct probe *p, const struct options *opt)
     rm_mapping in_map = {0}, y_map = {0}, c_map = {0};
     int rc;
     if (opt->sysmem_in) {
-        rc = rm_sysmem_alloc(p->rm.gpu_fd, p->rm.client, p->rm.device, hIn,
-                             g.in_bytes, SYS_NONCONTIGUOUS_CACHED(), &in_map);
+        rc = rm_sysmem_alloc(&p->rm, hIn, g.in_bytes, SYS_NONCONTIGUOUS_CACHED(), &in_map);
         if (rc)
             return fail("sysmem input alloc", rc);
         rc = rm_map_memory_dma(&p->rm, p->rm.device, H_VA, hIn, 0, g.in_bytes,
@@ -255,8 +262,7 @@ static int run(struct probe *p, const struct options *opt)
         rc = rm_alloc(&p->rm, p->rm.device, &hIn, NV01_MEMORY_LOCAL_USER, &params, 0);
         if (rc)
             return fail("vram input alloc", rc);
-        rc = rm_map_cpu(p->rm.ctl, p->rm.card.minor_number, p->rm.client,
-                        p->rm.subdevice, hIn, g.in_bytes, &in_map);
+        rc = rm_map_cpu(&p->rm, p->rm.subdevice, hIn, g.in_bytes, &in_map);
         if (rc)
             return fail("vram input cpu map", rc);
         rc = rm_map_memory_dma(&p->rm, p->rm.device, H_VA, hIn, 0, g.in_bytes,
@@ -277,7 +283,7 @@ static int run(struct probe *p, const struct options *opt)
         uint64_t *va = i ? &c_va : &y_va;
         rm_mapping *map = i ? &c_map : &y_map;
         if (opt->sysmem_out) {
-            rc = rm_sysmem_alloc(p->rm.gpu_fd, p->rm.client, p->rm.device, *handle, size, SYS_NONCONTIGUOUS_CACHED(), map);
+            rc = rm_sysmem_alloc(&p->rm, *handle, size, SYS_NONCONTIGUOUS_CACHED(), map);
             if (rc)
                 return fail(i ? "sysmem cbcr alloc" : "sysmem y alloc", rc);
         } else {
@@ -293,7 +299,7 @@ static int run(struct probe *p, const struct options *opt)
             rc = rm_alloc(&p->rm, p->rm.device, handle, NV01_MEMORY_LOCAL_USER, &params, 0);
             if (rc)
                 return fail(i ? "cbcr alloc" : "y alloc", rc);
-            rc = rm_map_cpu(p->rm.ctl, p->rm.card.minor_number, p->rm.client, p->rm.subdevice, *handle, size, map);
+            rc = rm_map_cpu(&p->rm, p->rm.subdevice, *handle, size, map);
             if (rc)
                 return fail("output cpu map", rc);
         }
@@ -338,6 +344,10 @@ static int run(struct probe *p, const struct options *opt)
         pb[n++] = (uint32_t)(sem_va >> 32);
         pb[n++] = (uint32_t)sem_va;
         pb[n++] = seq;
+    }
+    for (unsigned i = 0; i < opt->extra_count; ++i) {
+        pb[n++] = PB_INC(SUBCH, opt->extra[i].method, 1);
+        pb[n++] = opt->extra[i].value;
     }
     pb[n++] = PB_INC(SUBCH, NVC9B0_EXECUTE, 1);
     pb[n++] = opt->execute;
@@ -427,7 +437,7 @@ int main(int argc, char **argv)
 {
     struct options opt = {
         .execute = 1, .semaphore = true, .watchdog = true, .codec = 0x1413, .caps = 0x10,
-        .width = 640, .height = 360, .out_format = 2,
+        .width = 640, .height = 360, .out_format = 2, .app = 3,
     };
     for (int i = 1; i < argc; ++i) {
         const char *a = argv[i];
@@ -464,7 +474,30 @@ int main(int argc, char **argv)
             opt.nv12out = argv[++i];
         else if (!strcmp(a, "--dump") && i + 1 < argc)
             opt.dump = argv[++i];
-        else if (!strcmp(a, "--width") && i + 1 < argc)
+        else if (!strcmp(a, "--minor") && i + 1 < argc) {
+            opt.minor = strtoul(argv[++i], NULL, 0);
+            opt.minor_set = true;
+        } else if (!strcmp(a, "--app") && i + 1 < argc) {
+            opt.app = strtoul(argv[++i], NULL, 0);
+        } else if (!strcmp(a, "--init-method") && i + 2 < argc) {
+            if (opt.init_extra_count >= sizeof opt.init_extra / sizeof *opt.init_extra) {
+                fprintf(stderr, "too many --init-method entries\n");
+                return 2;
+            }
+            opt.init_extra[opt.init_extra_count++] = (typeof(*opt.init_extra)){
+                .method = strtoul(argv[++i], NULL, 0),
+                .value = strtoul(argv[++i], NULL, 0),
+            };
+        } else if (!strcmp(a, "--method") && i + 2 < argc) {
+            if (opt.extra_count >= sizeof opt.extra / sizeof *opt.extra) {
+                fprintf(stderr, "too many --method entries\n");
+                return 2;
+            }
+            opt.extra[opt.extra_count++] = (typeof(*opt.extra)){
+                .method = strtoul(argv[++i], NULL, 0),
+                .value = strtoul(argv[++i], NULL, 0),
+            };
+        } else if (!strcmp(a, "--width") && i + 1 < argc)
             opt.width = strtoul(argv[++i], NULL, 0);
         else if (!strcmp(a, "--height") && i + 1 < argc)
             opt.height = strtoul(argv[++i], NULL, 0);
@@ -477,32 +510,38 @@ int main(int argc, char **argv)
     struct probe p = {0};
     int rc;
 
-    //open the nvidia devices
-    p.rm.ctl = open("/dev/nvidiactl", O_RDWR | O_CLOEXEC);
-    if (p.rm.ctl < 0)
-        return fail("open nvidiactl", errno);
-
     //find the gpus
-    nv_ioctl_rm_api_version_t version = { .cmd = NV_RM_API_VERSION_CMD_QUERY };
-    nv_ioctl_card_info_t cards[NV_MAX_DEVICES] = {0};
-    rc = rm_discover(p.rm.ctl, &version, cards);
+    rm_detect detect = {0};
+    rc = rm_probe(&detect);
     if (rc)
         return fail("discover", rc);
-    version.versionString[sizeof version.versionString - 1] = '\0';
-    if (!cards[0].valid)
+    detect.version.versionString[sizeof detect.version.versionString - 1] = '\0';
+    if (!detect.cards[0].valid)
         return fail("no valid GPU card", ENODEV);
 
     //check the version
     unsigned branch = 0;
-    sscanf(version.versionString, "%u", &branch);
-    printf("driver=%s gpu_id=0x%x dev=%s\n", version.versionString, cards[0].gpu_id, (char*) cards[0].dev_name);
-    p.rm.branch = branch;
-    if (p.rm.branch != 470) {
+    sscanf(detect.version.versionString, "%u", &branch);
+    if (branch != 470) {
         fprintf(stderr, "this probe targets the R470 A06F/MSPPP path only\n");
         return 2;
     }
+    unsigned card_index = UINT_MAX;
+    for (unsigned i = 0; i < NV_MAX_DEVICES; ++i) {
+        if (!detect.cards[i].valid)
+            continue;
+        if (opt.minor_set ? detect.cards[i].minor_number == opt.minor : card_index == UINT_MAX)
+            card_index = i;
+    }
+    if (card_index == UINT_MAX) {
+        fprintf(stderr, "no matching GPU card\n");
+        return ENODEV;
+    }
+    printf("driver=%s gpu_id=0x%x minor=%u dev=%s\n", detect.version.versionString,
+           detect.cards[card_index].gpu_id, detect.cards[card_index].minor_number,
+           (char*) detect.cards[card_index].dev_name);
     //open the specific gpu
-    rc = rm_open(&p.rm, &cards[0], p.rm.branch);
+    rc = rm_open(&p.rm, &detect, card_index);
     if (rc)
         return fail("rm_open", rc);
 
@@ -530,7 +569,7 @@ int main(int argc, char **argv)
         return fail("alloc VA space", rc);
 
     //allocate and map error notifier
-    rc = rm_sysmem_alloc(p.rm.gpu_fd, p.rm.client, p.rm.device, H_ERRMEM, ERROR_NOTIFIER_BYTES, DRF_DEF(OS02, _FLAGS, _PHYSICALITY, _NONCONTIGUOUS) | DRF_DEF(OS02, _FLAGS, _COHERENCY, _WRITE_BACK), &p.errnote);
+    rc = rm_sysmem_alloc(&p.rm, H_ERRMEM, ERROR_NOTIFIER_BYTES, DRF_DEF(OS02, _FLAGS, _PHYSICALITY, _NONCONTIGUOUS) | DRF_DEF(OS02, _FLAGS, _COHERENCY, _WRITE_BACK), &p.errnote);
     if (rc)
         return fail("alloc error notifier", rc);
     memset(p.errnote.ptr, 0, ERROR_NOTIFIER_BYTES);
@@ -553,7 +592,7 @@ int main(int argc, char **argv)
         return fail("alloc error ctx-dma", rc);
 
     //allocate and map push buffer
-    rc = rm_sysmem_alloc(p.rm.gpu_fd, p.rm.client, p.rm.device, H_PBMEM, PUSHBUFFER_BYTES,
+    rc = rm_sysmem_alloc(&p.rm, H_PBMEM, PUSHBUFFER_BYTES,
                          DRF_DEF(OS02, _FLAGS, _PHYSICALITY, _NONCONTIGUOUS) | DRF_DEF(OS02, _FLAGS, _COHERENCY, _WRITE_COMBINE), &p.pb);
     if (rc)
         return fail("alloc push buffer", rc);
@@ -565,7 +604,7 @@ int main(int argc, char **argv)
     //create channel
     union rm_channel_params channel = {0};
     uint64_t ring_va = p.pb_va + PB_RING_OFF;
-    void *params = rm_channel_init(&channel, p.rm.branch, H_ERRCTX, hVA, ring_va,  RING_ENTRIES, 0, ENGINE_PPP);
+    void *params = rm_channel_init(&channel, p.rm.major_version, H_ERRCTX, hVA, ring_va,  RING_ENTRIES, 0, ENGINE_PPP);
     if (!params)
         return fail("channel init", ENOTSUP);
     NvHandle hChan = H_CHAN;
@@ -575,24 +614,24 @@ int main(int argc, char **argv)
 
     //bind the PPP engine
     NVA06F_CTRL_BIND_PARAMS bind = { .engineType = ENGINE_PPP };
-    rc = rm_control(p.rm.ctl, p.rm.client, H_CHAN, NVA06F_CTRL_CMD_BIND, &bind, sizeof bind);
+    rc = rm_control(&p.rm, H_CHAN, NVA06F_CTRL_CMD_BIND, &bind, sizeof bind);
     if (rc)
         return fail("channel bind", rc);
 
     //configure the scheduler
     NVA06F_CTRL_GPFIFO_SCHEDULE_PARAMS schedule = { .bEnable = NV_TRUE };
     size_t schedule_size = offsetof(NVA06F_CTRL_GPFIFO_SCHEDULE_PARAMS, bSkipEnable);
-    rc = rm_control(p.rm.ctl, p.rm.client, H_CHAN, NVA06F_CTRL_CMD_GPFIFO_SCHEDULE, &schedule, schedule_size);
+    rc = rm_control(&p.rm, H_CHAN, NVA06F_CTRL_CMD_GPFIFO_SCHEDULE, &schedule, schedule_size);
     if (rc)
         return fail("channel schedule", rc);
 
     //make the channel memory accessible to the cpu
-    rc = rm_map_cpu(p.rm.ctl, p.rm.card.minor_number, p.rm.client, p.rm.subdevice, H_CHAN, USERD_BYTES, &p.userd);
+    rc = rm_map_cpu(&p.rm, p.rm.subdevice, H_CHAN, USERD_BYTES, &p.userd);
     if (rc)
         return fail("map channel USERD", rc);
 
     //allocate and map the fence
-    rc = rm_sysmem_alloc(p.rm.gpu_fd, p.rm.client, p.rm.device, H_FENCEMEM, FENCE_BYTES, DRF_DEF(OS02, _FLAGS, _PHYSICALITY, _NONCONTIGUOUS) |
+    rc = rm_sysmem_alloc(&p.rm, H_FENCEMEM, FENCE_BYTES, DRF_DEF(OS02, _FLAGS, _PHYSICALITY, _NONCONTIGUOUS) |
                                                                                                         DRF_DEF(OS02, _FLAGS, _COHERENCY, _CACHED), &p.fence);
     if (rc)
         return fail("alloc fence", rc);
@@ -633,18 +672,26 @@ int main(int argc, char **argv)
 
     //double check we actually got the PPP engine
     NV906F_CTRL_GET_CLASS_ENGINEID_PARAMS engine_id = { .hObject = hMSPPP };
-    rc = rm_control(p.rm.ctl, p.rm.client, H_CHAN, NV906F_CTRL_GET_CLASS_ENGINEID, &engine_id, sizeof engine_id);
+    rc = rm_control(&p.rm, H_CHAN, NV906F_CTRL_GET_CLASS_ENGINEID, &engine_id, sizeof engine_id);
     if (rc)
         return fail("get MSPPP class engine id", rc);
     printf("MSPPP classEngineID = 0x%x\n", engine_id.classEngineID);
 
     //bind the engine to the channel
-    uint32_t bind_pb[] = {
-        PB_INC(SUBCH, NVCA6F_SET_OBJECT, 1), engine_id.classEngineID,
-        PB_INC(SUBCH, NVC9B0_SET_APPLICATION_ID, 1), 3,
-        PB_INC(SUBCH, NVC9B0_SET_WATCHDOG_TIMER, 1), 0x0effffff,
-    };
-    size_t bind_n = opt.watchdog ? 6 : 4;
+    uint32_t bind_pb[64];
+    size_t bind_n = 0;
+    bind_pb[bind_n++] = PB_INC(SUBCH, NVCA6F_SET_OBJECT, 1);
+    bind_pb[bind_n++] = engine_id.classEngineID;
+    bind_pb[bind_n++] = PB_INC(SUBCH, NVC9B0_SET_APPLICATION_ID, 1);
+    bind_pb[bind_n++] = opt.app;
+    if (opt.watchdog) {
+        bind_pb[bind_n++] = PB_INC(SUBCH, NVC9B0_SET_WATCHDOG_TIMER, 1);
+        bind_pb[bind_n++] = 0x0effffff;
+    }
+    for (unsigned i = 0; i < opt.init_extra_count; ++i) {
+        bind_pb[bind_n++] = PB_INC(SUBCH, opt.init_extra[i].method, 1);
+        bind_pb[bind_n++] = opt.init_extra[i].value;
+    }
     rc = probe_submit(&p, bind_pb, bind_n);
     if (rc)
         return fail("submit bind", rc);
@@ -654,6 +701,5 @@ int main(int argc, char **argv)
     rc = run(&p, &opt);
 
     rm_close(&p.rm);
-    close(p.rm.ctl);
     return rc;
 }
