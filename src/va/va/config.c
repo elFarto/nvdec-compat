@@ -4,6 +4,7 @@
 #include <stdlib.h>
 
 #include "decode/h264.h"
+#include "decode/hevc.h"
 #include "decode/mpeg2.h"
 #include "decode/mpeg4.h"
 #include "decode/vc1.h"
@@ -36,11 +37,6 @@ static const nv_va_profile_desc profile_descs[] = {
     PROFILE_DESC(VAProfileVP9Profile2, NV_DECODE_CODEC_VP9, 10, NV_DECODE_CHROMA_420, VA_RT_FORMAT_YUV420_10 | VA_RT_FORMAT_YUV420_12),
     PROFILE_DESC(VAProfileVP9Profile3, NV_DECODE_CODEC_VP9, 10, NV_DECODE_CHROMA_444, VA_RT_FORMAT_YUV444_10 | VA_RT_FORMAT_YUV444_12),
     PROFILE_DESC(VAProfileHEVCMain12, NV_DECODE_CODEC_HEVC, 12, NV_DECODE_CHROMA_420, VA_RT_FORMAT_YUV420_12),
-    PROFILE_DESC(VAProfileHEVCMain422_10, NV_DECODE_CODEC_HEVC, 10, NV_DECODE_CHROMA_422, VA_RT_FORMAT_YUV422_10),
-    PROFILE_DESC(VAProfileHEVCMain422_12, NV_DECODE_CODEC_HEVC, 12, NV_DECODE_CHROMA_422, VA_RT_FORMAT_YUV422_12),
-    PROFILE_DESC(VAProfileHEVCMain444, NV_DECODE_CODEC_HEVC, 8, NV_DECODE_CHROMA_444, VA_RT_FORMAT_YUV444),
-    PROFILE_DESC(VAProfileHEVCMain444_10, NV_DECODE_CODEC_HEVC, 10, NV_DECODE_CHROMA_444, VA_RT_FORMAT_YUV444_10),
-    PROFILE_DESC(VAProfileHEVCMain444_12, NV_DECODE_CODEC_HEVC, 12, NV_DECODE_CHROMA_444, VA_RT_FORMAT_YUV444_12),
     PROFILE_DESC(VAProfileAV1Profile0, NV_DECODE_CODEC_AV1, 8, NV_DECODE_CHROMA_420, VA_RT_FORMAT_YUV420 | VA_RT_FORMAT_YUV420_10),
     PROFILE_DESC(VAProfileAV1Profile1, NV_DECODE_CODEC_AV1, 8, NV_DECODE_CHROMA_444, VA_RT_FORMAT_YUV444 | VA_RT_FORMAT_YUV444_10),
     PROFILE_DESC(VAProfileH264High10, NV_DECODE_CODEC_H264, 10, NV_DECODE_CHROMA_420, VA_RT_FORMAT_YUV420_10),
@@ -131,7 +127,7 @@ int nv_va_profiles_resolve(nv_va_profiles* out, const rm_profile* profile, const
    *out = (nv_va_profiles){.hardware = *decode_caps};
    static const nv_va_codec_ops* const adapters[NV_DECODE_CODEC_COUNT] = {
        [NV_DECODE_CODEC_MPEG2] = &nv_va_mpeg2_ops, [NV_DECODE_CODEC_MPEG4] = &nv_va_mpeg4_ops, [NV_DECODE_CODEC_VC1] = &nv_va_vc1_ops,
-       [NV_DECODE_CODEC_H264] = &nv_va_h264_ops,   [NV_DECODE_CODEC_VP8] = &nv_va_vp8_ops,
+       [NV_DECODE_CODEC_H264] = &nv_va_h264_ops,   [NV_DECODE_CODEC_HEVC] = &nv_va_hevc_ops, [NV_DECODE_CODEC_VP8] = &nv_va_vp8_ops,
        [NV_DECODE_CODEC_VP9] = &nv_va_vp9_ops,
    };
    for (unsigned i = 0; i < NV_DECODE_CODEC_COUNT; ++i) {

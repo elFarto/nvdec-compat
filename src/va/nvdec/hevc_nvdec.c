@@ -1,0 +1,315 @@
+#include "hevc_nvdec.h"
+
+#include <errno.h>
+#include <stddef.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include <classes/video/clc9b0.h>
+
+#include "drm/layout.h"
+#include "layout.h"
+#include "nvdec.h"
+#include "video/hevc.h"
+
+enum {
+   UNIT = 256,
+   HEVC_SLOTS = NV_MAX_REFERENCES + 1,
+   SETUP_OFFSET = 0,
+   /* Driver 620 writes these fields beyond the public nvdec_hevc_pic_s. */
+   SETUP_STRIDE_OFFSET = 0x11c,
+   SETUP_EXTRA_OFFSET = 0x120,
+   SCALING_OFFSET = 0x200,
+   TILE_OFFSET = 0x600,
+   STATUS_OFFSET = 0xd00,
+   STREAM_OFFSET = 0x1000,
+   /* Unnamed 0x4dc buffer from CFB0 traces. Pascal C2B0 omits it. */
+   NVDEC_SET_AUX_OFFSET = 0x4dc,
+};
+
+_Static_assert(sizeof(nvdec_hevc_pic_s) <= SCALING_OFFSET, "HEVC setup overlaps scaling storage");
+_Static_assert(NV_HEVC_SCALING_BYTES <= TILE_OFFSET - SCALING_OFFSET, "HEVC scaling storage overlaps tile table");
+_Static_assert(sizeof(nvdec_status_s) <= STREAM_OFFSET - STATUS_OFFSET, "HEVC status overlaps bitstream");
+
+typedef struct hevc_state {
+   uint32_t sequence[HEVC_SLOTS];
+   bool valid[HEVC_SLOTS];
+} hevc_state;
+
+static uint64_t align_up(uint64_t value, uint64_t alignment) {
+   return (value + alignment - 1) & ~(alignment - 1);
+}
+
+static int hevc_nvdec_open(nv_decoder* dec) {
+   hevc_state* state = calloc(1, sizeof *state);
+   if (!state) {
+      return -ENOMEM;
+   }
+   dec->private_data = state;
+   int rc = nvdec_open(dec, NVC9B0_SET_APPLICATION_ID_ID_HEVC);
+   if (rc) {
+      dec->private_data = NULL;
+      free(state);
+   }
+   return rc;
+}
+
+static void hevc_nvdec_close(nv_decoder* dec) {
+   free(dec->private_data);
+   dec->private_data = NULL;
+   nv_decoder_release(dec);
+}
+
+static int hevc_nvdec_plan(const nv_decoder* dec, const nv_picture* picture, const nv_surface_alloc* dst, const nv_surface_alloc* display_dst,
+                           nv_decode_plan* out) {
+   const nv_picture_hevc* pic = (const nv_picture_hevc*)picture;
+   return nvdec_plan_420(dec, picture, dst, display_dst, nv_fourcc_for_420_depth(pic->bit_depth), out);
+}
+
+static void fill_ref_list(uint8_t out[16], const uint8_t* list, unsigned active, const unsigned* slots, unsigned ref_count) {
+   for (unsigned i = 0; i < 16; ++i) {
+      if (!active) {
+         out[i] = 0;
+         continue;
+      }
+      unsigned ref = list[i % active];
+      out[i] = ref < ref_count ? (uint8_t)slots[ref] : 0;
+   }
+}
+
+static int hevc_bind_slots(const hevc_state* state, const nv_picture_hevc* pic, const nv_bindings* bindings, nvdec_hevc_pic_s* p, uint64_t* bases,
+                           hevc_state* next) {
+   if (pic->ref_count > NV_HEVC_MAX_VA_REFS || pic->ref_count > NV_MAX_REFERENCES) {
+      return -EINVAL;
+   }
+   memset(p->initreflistidxl0, 0, sizeof p->initreflistidxl0);
+   memset(p->initreflistidxl1, 0, sizeof p->initreflistidxl1);
+   memset(p->RefDiffPicOrderCnts, 0, sizeof p->RefDiffPicOrderCnts);
+   p->longtermflag = 0;
+   uint64_t fallback = pic->ref_count ? bindings->refs[0].va : bindings->target.va;
+   for (unsigned i = 0; i < HEVC_SLOTS; ++i) {
+      bases[i] = i == HEVC_SLOTS - 1 ? bindings->target.va : fallback;
+   }
+   unsigned slots[NV_MAX_REFERENCES];
+   for (unsigned i = 0; i < pic->ref_count; ++i) {
+      if (!pic->base.refs[i] || !bindings->refs[i].size || !bindings->refs[i].va) {
+         return -EINVAL;
+      }
+      uint32_t sequence = pic->base.refs[i]->writer_sequence;
+      unsigned slot = 0;
+      while (slot < HEVC_SLOTS && (!state->valid[slot] || state->sequence[slot] != sequence)) {
+         ++slot;
+      }
+      if (slot == HEVC_SLOTS || next->valid[slot]) {
+         return -EINVAL;
+      }
+      int64_t diff = (int64_t)pic->curr_poc - pic->ref_poc[i];
+      if (diff < INT16_MIN || diff > INT16_MAX) {
+         return -EINVAL;
+      }
+      next->valid[slot] = true;
+      next->sequence[slot] = sequence;
+      bases[slot] = bindings->refs[i].va;
+      slots[i] = slot;
+      p->RefDiffPicOrderCnts[slot] = (int16_t)diff;
+   }
+   unsigned current = 0;
+   while (current < HEVC_SLOTS && next->valid[current]) {
+      ++current;
+   }
+   if (current == HEVC_SLOTS) {
+      return -EINVAL;
+   }
+   p->num_ref_frames = pic->ref_count;
+   p->curr_pic_idx = (uint8_t)current;
+   bases[current] = bindings->target.va;
+   fill_ref_list(p->initreflistidxl0, pic->ref_list0, pic->active_l0, slots, pic->ref_count);
+   fill_ref_list(p->initreflistidxl1, pic->ref_list1, pic->active_l1, slots, pic->ref_count);
+   return 0;
+}
+
+static void hevc_commit(nv_decoder* dec, const nv_picture_hevc* pic, const nvdec_hevc_pic_s* p, hevc_state* next) {
+   hevc_state* state = dec->private_data;
+   unsigned slot = p->curr_pic_idx;
+   if (pic->is_reference) {
+      next->valid[slot] = true;
+      next->sequence[slot] = dec->sequence;
+   } else {
+      next->valid[slot] = false;
+      next->sequence[slot] = 0;
+   }
+   *state = *next;
+}
+
+static int hevc_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv_bindings* bindings) {
+   hevc_state* state = dec->private_data;
+   const nv_picture_hevc* pic = (const nv_picture_hevc*)picture;
+   const nv_bitstream* stream = &picture->stream;
+   const nv_layout* layout = bindings->target.layout;
+   const rm_profile* profile = &dec->dev->profile;
+   if (!state || !layout || !stream->data || !stream->size || stream->size > UINT32_MAX || layout->plane_count != 2 || layout->object_count != 1) {
+      return -EINVAL;
+   }
+   unsigned width = pic->setup.pic_width_in_luma_samples, height = pic->setup.pic_height_in_luma_samples;
+   uint32_t fourcc = nv_fourcc_for_420_depth(pic->bit_depth);
+   if (!width || !height || !fourcc || layout->fourcc != fourcc || !pic->tile_width_ctbs || !pic->tile_height_ctbs) {
+      return -EINVAL;
+   }
+   unsigned bytes_per_sample = pic->bit_depth > 8 ? 2 : 1;
+   const nv_plane *y = &layout->planes[0], *uv = &layout->planes[1];
+   if (y->offset || uv->pitch != y->pitch || !y->pitch || (y->pitch % bytes_per_sample) || (y->pitch & 63) || (uv->offset & (UNIT - 1)) ||
+       uv->offset > layout->image_size || layout->image_size > layout->allocation_size) {
+      return -EINVAL;
+   }
+   uint64_t stride_bytes = y->pitch;
+   uint64_t stride_samples = stride_bytes / bytes_per_sample;
+   if (stride_samples > UINT32_MAX) {
+      return -EINVAL;
+   }
+
+   uint64_t ctb_cols = (width + 63ull) / 64, ctb_rows = (height + 63ull) / 64;
+   uint64_t col_units = ctb_cols * ctb_rows;
+   uint64_t rows32 = (height + 31ull) / 32;
+   uint64_t sao_units = 76ull * rows32;
+   uint64_t bsd_units = 684ull * rows32;
+   uint64_t flt_units = 703ull * rows32;
+   uint64_t sao_above_units = rows32 * (705ull + stride_bytes / 8);
+   uint64_t intra_units = sao_above_units + rows32 * (stride_bytes / 16);
+   uint64_t aux4dc_units = intra_units + UNIT;
+   if (!col_units || !rows32 || !stride_bytes || col_units > UINT32_MAX || sao_units > UINT32_MAX || bsd_units > UINT32_MAX ||
+       flt_units > UINT32_MAX || sao_above_units > UINT32_MAX || intra_units > UINT32_MAX || aux4dc_units > UINT32_MAX) {
+      return -EOVERFLOW;
+   }
+   uint64_t filter_bytes = align_up(aux4dc_units * UNIT + 0x10000 + 0x100000, 0x10000);
+   uint64_t coloc_bytes = align_up(HEVC_SLOTS * col_units * UNIT, 0x10000);
+   if (filter_bytes > UINT64_MAX - coloc_bytes) {
+      return -EOVERFLOW;
+   }
+   uint64_t aux_bytes = filter_bytes + coloc_bytes;
+   uint64_t input_bytes = STREAM_OFFSET + stream->size + 64;
+   if (input_bytes < stream->size) {
+      return -EOVERFLOW;
+   }
+   int rc;
+   if (nv_decoder_aux_growth_blocked(dec, picture, aux_bytes)) {
+      return -EINVAL;
+   }
+   rc = nv_decoder_reserve_aux(dec, aux_bytes);
+   if (rc) {
+      return rc;
+   }
+   rc = nv_decoder_reserve(dec, input_bytes);
+   if (rc) {
+      return rc;
+   }
+   uint64_t base = dec->gpu.va, aux_va = dec->aux.va;
+   uint64_t filter_va = aux_va;
+   uint64_t coloc_va = aux_va + filter_bytes;
+   if (((base | aux_va) & (UNIT - 1)) || ((base + input_bytes - 1) | (aux_va + aux_bytes - 1)) >> 40) {
+      return -EOVERFLOW;
+   }
+
+   nvdec_hevc_pic_s p = pic->setup;
+   uint64_t bases[HEVC_SLOTS];
+   hevc_state next = {0};
+   rc = hevc_bind_slots(state, pic, bindings, &p, bases, &next);
+   if (rc) {
+      return rc;
+   }
+
+   p.stream_len = (uint32_t)stream->size;
+   p.tileformat = 1;
+   p.sw_start_code_e = 1;
+   p.disp_output_mode = 0;
+   p.framestride[0] = p.framestride[1] = (uint32_t)stride_samples;
+   p.colMvBuffersize = (uint32_t)col_units;
+   p.HevcSaoBufferOffset = (uint32_t)sao_units;
+   p.HevcBsdCtrlOffset = (uint32_t)bsd_units;
+   p.v1.hevc_main10_444_ext.HevcFltAboveOffset = (uint32_t)flt_units;
+   p.v1.hevc_main10_444_ext.HevcSaoAboveOffset = (uint32_t)sao_above_units;
+   p.reserved6 = pic->bit_depth == 8 ? profile->video.native_nv12 : (profile->video.extended_setup ? 2 : 0);
+   /* Values from CUVID traces; 0, 3 and 6 for 8, 10 and 12-bit. */
+   p.reserved7 = (uint16_t)(3 * (pic->bit_depth - 8) / 2);
+   p.pattern_id = 0;
+   p.v3.slice_ec_mv_type = 1;
+   p.v3.slice_ec_slice_type = p.IDR_picture_flag ? 1 : 0;
+   p.v3.HevcSliceEdgeOffset = (uint32_t)sao_above_units;
+   p.gptimer_timeout_value = 0x04d3f640;
+
+   uint8_t* mem = dec->cpu.ptr;
+   memset(mem, 0, STREAM_OFFSET);
+   memcpy(mem + SETUP_OFFSET, &p, sizeof p);
+   uint32_t stride_units = p.framestride[0] / 128 + 1;
+   memcpy(mem + SETUP_STRIDE_OFFSET, &stride_units, sizeof stride_units);
+   uint16_t extra = 0xffff;
+   memcpy(mem + SETUP_EXTRA_OFFSET, &extra, sizeof extra);
+   if (pic->have_scaling) {
+      memcpy(mem + SCALING_OFFSET, pic->scaling, NV_HEVC_SCALING_BYTES);
+   }
+   uint16_t* tiles = (uint16_t*)(mem + TILE_OFFSET);
+   tiles[0] = pic->tile_width_ctbs;
+   tiles[1] = pic->tile_height_ctbs;
+   nvdec_status_s* status = (void*)(mem + STATUS_OFFSET);
+   memcpy(mem + STREAM_OFFSET, stream->data, stream->size);
+   memset(mem + STREAM_OFFSET + stream->size, 0, 64);
+   __asm__ volatile("sfence" ::: "memory");
+
+   const uint32_t control = DRF_DEF(C9B0, _SET_CONTROL_PARAMS, _CODEC_TYPE, _HEVC) | DRF_NUM(C9B0, _SET_CONTROL_PARAMS, _GPTIMER_ON, 1) |
+                            DRF_NUM(C9B0, _SET_CONTROL_PARAMS, _ERR_CONCEAL_ON, 1) | DRF_NUM(C9B0, _SET_CONTROL_PARAMS, _MBTIMER_ON, 1) |
+                            DRF_NUM(C9B0, _SET_CONTROL_PARAMS, _EVENT_TRACE_LOGGING_ON, 1) |
+                            DRF_NUM(C9B0, _SET_CONTROL_PARAMS, _TESTRUN_ENV, 1);
+   uint32_t words[160];
+   nv_cmd_writer writer;
+   channel_writer_init(&writer, words, sizeof words / sizeof *words);
+   rc = nvdec_method(&writer, NVC9B0_SET_APPLICATION_ID, NVC9B0_SET_APPLICATION_ID_ID_HEVC);
+   if (!rc) rc = nvdec_method(&writer, NVC9B0_SET_CONTROL_PARAMS, control);
+   if (!rc) rc = nvdec_method(&writer, NVC9B0_SET_DRV_PIC_SETUP_OFFSET, (uint32_t)(base / UNIT));
+   if (!rc) rc = nvdec_method(&writer, NVC9B0_SET_IN_BUF_BASE_OFFSET, (uint32_t)((base + STREAM_OFFSET) / UNIT));
+   for (unsigned i = 0; i < HEVC_SLOTS && !rc; ++i) {
+      if ((bases[i] >> 40) || (bases[i] & (UNIT - 1)) || ((bases[i] + uv->offset) >> 40)) {
+         return -EOVERFLOW;
+      }
+      rc = nvdec_method(&writer, NVC9B0_SET_PICTURE_LUMA_OFFSET0 + 4 * i, (uint32_t)(bases[i] / UNIT));
+      if (!rc) {
+         rc = nvdec_method(&writer, NVC9B0_SET_PICTURE_CHROMA_OFFSET0 + 4 * i, (uint32_t)((bases[i] + uv->offset) / UNIT));
+      }
+   }
+   if (!rc) rc = nvdec_method(&writer, NVC9B0_SET_COLOC_DATA_OFFSET, (uint32_t)(coloc_va / UNIT));
+   if (!rc) rc = nvdec_method(&writer, NVC9B0_SET_NVDEC_STATUS_OFFSET, (uint32_t)((base + STATUS_OFFSET) / UNIT));
+   if (!rc) rc = nvdec_method(&writer, NVC9B0_SET_PICTURE_INDEX, dec->sequence);
+   if (!rc) rc = nvdec_method(&writer, NVC9B0_HEVC_SET_SCALING_LIST_OFFSET, (uint32_t)((base + SCALING_OFFSET) / UNIT));
+   if (!rc) rc = nvdec_method(&writer, NVC9B0_HEVC_SET_TILE_SIZES_OFFSET, (uint32_t)((base + TILE_OFFSET) / UNIT));
+   if (!rc) rc = nvdec_method(&writer, NVC9B0_HEVC_SET_FILTER_BUFFER_OFFSET, (uint32_t)(filter_va / UNIT));
+   if (!rc && profile->video.intra_top) {
+      rc = nvdec_method(&writer, NVC9B0_SET_INTRA_TOP_BUF_OFFSET, (uint32_t)((filter_va + intra_units * UNIT) / UNIT));
+   }
+   if (!rc && profile->video.scratch_4dc) {
+      rc = nvdec_method(&writer, NVDEC_SET_AUX_OFFSET, (uint32_t)((filter_va + aux4dc_units * UNIT) / UNIT));
+   }
+   if (!rc) {
+      rc = nvdec_method(&writer, NVC9B0_EXECUTE, DRF_DEF(C9B0, _EXECUTE, _NOTIFY, _DISABLE));
+   }
+   if (!rc) {
+      rc = nvdec_submit(dec, &writer, bindings);
+   }
+   if (rc) {
+      return rc;
+   }
+   unsigned expected = ((width + 15) / 16) * ((height + 15) / 16);
+   if (status->mbs_in_error || status->error_status || status->slice_header_error_code || status->mbs_correctly_decoded != expected) {
+      return -EIO;
+   }
+   hevc_commit(dec, pic, &p, &next);
+   return 0;
+}
+
+const nv_decoder_ops nv_hevc_nvdec_ops = {
+    .name = "hevc_nvdec",
+    .codec = NV_DECODE_CODEC_HEVC,
+    .probe = nvdec_probe_nv12,
+    .open = hevc_nvdec_open,
+    .plan = hevc_nvdec_plan,
+    .reference_compatible = nv_decode_matching_reference,
+    .decode = hevc_nvdec_decode,
+    .close = hevc_nvdec_close,
+};

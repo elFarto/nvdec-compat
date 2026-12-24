@@ -146,10 +146,13 @@ int main(void)
     CHECK(!profiles.count);
     dev.profile.copy_class = PASCAL_DMA_COPY_B;
     CHECK(nv_va_profiles_resolve(&profiles, &dev.profile, &caps, true) == 0);
-    CHECK(profiles.count == 13);
+    CHECK(profiles.count == 14);
     dev.profile.copy_class = BLACKWELL_DMA_COPY_B;
     CHECK(nv_va_profiles_resolve(&profiles, &dev.profile, &caps, true) == 0);
-    CHECK(profiles.count == 13);
+    CHECK(profiles.count == 14);
+    CHECK(has_profile(&profiles, VAProfileHEVCMain));
+    CHECK(!has_profile(&profiles, VAProfileHEVCMain10));
+    CHECK(!has_profile(&profiles, VAProfileHEVCMain12));
     CHECK(has_profile(&profiles, VAProfileH263Baseline));
     CHECK(has_profile(&profiles, VAProfileMPEG4Simple));
     CHECK(has_profile(&profiles, VAProfileMPEG4AdvancedSimple));
@@ -173,7 +176,7 @@ int main(void)
     CHECK(!caps.codecs[NV_DECODE_CODEC_AV1].supported);
 
     CHECK(nv_va_profiles_resolve(&profiles, &dev.profile, &caps, false) == 0);
-    CHECK(profiles.count == 13);
+    CHECK(profiles.count == 14);
     CHECK(has_profile(&profiles, VAProfileH263Baseline));
     CHECK(has_profile(&profiles, VAProfileMPEG4Simple));
     CHECK(has_profile(&profiles, VAProfileMPEG4AdvancedSimple));
@@ -209,7 +212,12 @@ int main(void)
     dev.profile = (rm_profile){ .decoder = NVC9B0_VIDEO_DECODER };
     set_formats(&dev.profile, modern_formats, 4);
     CHECK(nv_va_profiles_resolve(&profiles, &dev.profile, &caps, false) == 0);
-    CHECK(profiles.count == 14);
+    CHECK(profiles.count == 17);
+    CHECK(has_profile(&profiles, VAProfileHEVCMain));
+    CHECK(has_profile(&profiles, VAProfileHEVCMain10));
+    CHECK(has_profile(&profiles, VAProfileHEVCMain12));
+    CHECK(!has_profile(&profiles, VAProfileHEVCMain422_10));
+    CHECK(!has_profile(&profiles, VAProfileHEVCMain444));
     CHECK(has_profile(&profiles, VAProfileH263Baseline));
     CHECK(has_profile(&profiles, VAProfileMPEG4Simple));
     CHECK(has_profile(&profiles, VAProfileMPEG4AdvancedSimple));
@@ -297,7 +305,11 @@ int main(void)
     CHECK(caps.codecs[NV_DECODE_CODEC_H264].max_bit_depth == 10);
 
     CHECK(nv_va_profiles_resolve(&profiles, &dev.profile, &caps, false) == 0);
-    CHECK(profiles.count == 15);
+    CHECK(profiles.count == 18);
+    CHECK(has_profile(&profiles, VAProfileHEVCMain));
+    CHECK(has_profile(&profiles, VAProfileHEVCMain10));
+    CHECK(has_profile(&profiles, VAProfileHEVCMain12));
+    CHECK(!has_profile(&profiles, VAProfileHEVCMain444));
     CHECK(has_profile(&profiles, VAProfileH263Baseline));
     CHECK(has_profile(&profiles, VAProfileMPEG4Simple));
     CHECK(has_profile(&profiles, VAProfileMPEG4AdvancedSimple));

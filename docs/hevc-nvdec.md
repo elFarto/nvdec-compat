@@ -56,3 +56,55 @@ On Blackwell with `reserved6=0` and the same geometry, native YUV EGL sampling s
 Reading the `reserved6=9` dump with the VP9 KBL viewer applies the inverse of the address permutation observed when EGL reads a four-row KBL surface. Composing the measured NV12 EGL luma and chroma permutations with the four-row KBL address map gave the progressive MPEG-2 address for every visible byte. The UV permutation is its own inverse, so the two wrong interpretations read identical chroma bytes on the paired HEVC captures. The Y permutation is not its own inverse, and the two interpretations differ at 48,432 visible luma bytes for that frame. [Measured EGL plane addressing](vp9-nvdec.md#separate-nv12-egl-plane-imports)
 
 The implemented subset uses Annex B, single-slice IDR/P pictures, one active short-term past reference and no reordering. Main 10, B pictures, tiles, WPP, multiple slices and other dimensions need separate work.
+
+## VA-API driver
+
+The VA-API frontend (`src/va/va/decode/hevc.c`) accepts the base and extension
+`VAPictureParameterBufferHEVC` and `VASliceParameterBufferHEVC` layouts, IQ
+matrices, and one or more slice-data buffers per picture. It builds the Annex B
+byte stream, derives `sw_hdr_skip_length` and inline-RPS state from the VA
+picture parameters, and pins the active short-term references. The NVDEC backend
+(`src/va/nvdec/hevc_nvdec.c`) computes the picture setup and scratch geometry from
+the surface pitch and coded dimensions, binds up to 17 picture slots and the
+co-located motion buffer, and validates the firmware status before committing
+reference state.
+
+The scratch offsets match the CUVID 620.85.02 layout:
+
+- `colMvBuffersize = ceil(width/64) * ceil(height/64)` in 256-byte units.
+- With `R = ceil(height/32)` and the byte pitch `P`,
+  `HevcSaoBufferOffset = 76R`, `HevcBsdCtrlOffset = 684R`,
+  `HevcFltAboveOffset = 703R`, `HevcSaoAboveOffset = R * (705 + P/8)`,
+  the intra-top offset is `HevcSaoAboveOffset + R * (P/16)`, and the unnamed
+  `0x4dc` buffer follows 64 KiB later.
+- `framestride` is the luma pitch in samples, not bytes. For 8-bit 4:2:0 it
+  equals `P`; for P010/P012 the pitch is twice the sample count.
+- CUVID writes two setup words beyond the public `nvdec_hevc_pic_s`: at `0x11c`
+  it stores `framestride / 128 + 1`, and at `0x120` it stores `0xffff`. The
+  compatibility decoder leaves these zero and passes the 640×360 fixture, but
+  the VA-API backend failed 1024×360 and 1920×1080 inter pictures with firmware
+  error status 11 until it wrote the same words.
+- `reserved6` is `2` for P010/P012 on Blackwell, and the reserved 16-bit word
+  at `0xba` is `3` for 10-bit and `6` for 12-bit in CUVID traces. Setting these
+  values was required for correct 10-bit inter prediction; 8-bit uses `0`.
+- Scaling matrices are placed in a 1008-byte hardware block: 8 bytes of
+  16×16/32×32 DC values, 8 reserved bytes, then the 4×4, 8×8, 16×16 and 32×32
+  matrices in VA buffer order. The slice edge offset (`v3.HevcSliceEdgeOffset`)
+  equals `HevcSaoAboveOffset`, matching CUVID.
+
+`VAProfileHEVCMain`, `VAProfileHEVCMain10` and `VAProfileHEVCMain12` are
+advertised when the hardware reports 4:2:0 support, the required NV12/P010/P012
+surface formats exist, and the measured capability depth permits them. HEVC
+4:2:2 and 4:4:4 profiles stay unadvertised because this implementation only
+handles 4:2:0.
+
+Verified on RTX 5070 (GB205), driver 620.85.02, decoder class CFB0: native EGL
+comparisons matched FFmpeg software output for the 12-frame 640×360 fixture,
+48-frame Main I/P/B with multiple references and weighted prediction, 398×258
+cropped Main, 1024×576 Main, 640×360 with default scaling lists, 24-frame Main10
+(P010) and 12-frame Main12 (P012), and 4-slice NVENC Main. These tests cover
+B-picture reordering, multiple short-term references, POC/difference mapping,
+scaling-list data, high bit depth, wider geometry, and the range-extension
+buffer layout used by Main12. Interlaced/field pictures, long-term references,
+tiles, and 4:2:2/4:4:4 remain unimplemented or unadvertised; WPP is accepted
+but not exercised by a dedicated fixture.

@@ -162,12 +162,12 @@ int main(void)
     VAConfigID config;
     VAEntrypoint unsupported;
     int entries = -1;
-    CHECK(table.vaQueryConfigEntrypoints(&ctx, VAProfileHEVCMain, &unsupported,
+    CHECK(table.vaQueryConfigEntrypoints(&ctx, VAProfileAV1Profile0, &unsupported,
                                          &entries) == VA_STATUS_ERROR_UNSUPPORTED_PROFILE);
     CHECK(entries == 0);
-    CHECK(table.vaGetConfigAttributes(&ctx, VAProfileHEVCMain, VAEntrypointVLD,
+    CHECK(table.vaGetConfigAttributes(&ctx, VAProfileAV1Profile0, VAEntrypointVLD,
                                       NULL, 0) == VA_STATUS_ERROR_UNSUPPORTED_PROFILE);
-    CHECK(table.vaCreateConfig(&ctx, VAProfileHEVCMain, VAEntrypointVLD,
+    CHECK(table.vaCreateConfig(&ctx, VAProfileAV1Profile0, VAEntrypointVLD,
                                NULL, 0, &config) == VA_STATUS_ERROR_UNSUPPORTED_PROFILE);
     VAConfigAttrib attr = { VAConfigAttribRTFormat, VA_RT_FORMAT_YUV444 };
     CHECK(table.vaCreateConfig(&ctx, VAProfileMPEG2Main, VAEntrypointVLD,
