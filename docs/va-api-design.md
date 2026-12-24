@@ -305,9 +305,11 @@ for linear storage. NVIDIA EGL uses R8 and RG88 for block-linear storage
 and for the tested R470 linear presentation paths. EGL on
 GB205 rejected GR88 with EGL_BAD_MATCH and returned the expected UV bytes
 with RG88. Round UV dimensions up after division by two on both axes. P010
-and P012 use R16 and GR1616 with different valid bit counts. NV16 and
-P210 retain full chroma height. Keep format geometry independent of the
-device-specific pitch, padded rows, offsets and modifiers in `nv_layout`.
+and P012 use R16 and GR1616 with different valid bit counts. NV16/P208,
+P210 and P212 retain full chroma height for 4:2:2. P212 uses the local guarded
+DRM FourCC fallback matching NVIDIA's kernel driver. Keep format geometry
+independent of the device-specific pitch, padded rows, offsets and modifiers
+in `nv_layout`.
 
 Use these records for capability queries, allocation, import validation,
 image readback and both export layer arrangements. Filter the table by the

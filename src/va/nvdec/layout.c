@@ -2,27 +2,29 @@
 
 #include <drm_fourcc.h>
 
-static bool decode_two_plane_layout(const nv_picture* pic, const nv_surface_alloc* dst, bool high_depth_formats) {
+static bool decode_two_plane_layout(const nv_picture* pic, const nv_surface_alloc* dst, bool yuv_formats) {
    const nv_layout* layout = &dst->layout;
    const nv_plane *y = &layout->planes[0], *uv = &layout->planes[1];
-   bool fourcc_ok = high_depth_formats ? nv_format_is_420_8_10_12(layout->fourcc) : layout->fourcc == DRM_FORMAT_NV12;
+   const nv_format* format = nv_format_find(layout->fourcc);
+   bool fourcc_ok = yuv_formats ? format && nv_format_is_yuv_semiplanar(layout->fourcc) : layout->fourcc == DRM_FORMAT_NV12;
+   uint64_t chroma_divisor = format && format->planes[1].y_divisor ? format->planes[1].y_divisor : 2;
    if (!dst->exportable || !fourcc_ok || layout->plane_count != 2 || layout->object_count != 1 || y->object_index || uv->object_index ||
        !pic->coded.width || !pic->coded.height || layout->allocation_size > UINT32_MAX || !nv_layout_covers(layout, pic->coded.width, pic->coded.height) ||
        y->pitch < layout->width || (y->pitch & 63) || uv->pitch != y->pitch || y->padded_rows < layout->height ||
-       uv->padded_rows < (layout->height + 1ull) / 2 || y->offset || uv->offset != (uint64_t)y->pitch * y->padded_rows || uv->offset > layout->image_size ||
-       layout->image_size > layout->allocation_size) {
+       uv->padded_rows < (layout->height + chroma_divisor - 1) / chroma_divisor || y->offset || uv->offset != (uint64_t)y->pitch * y->padded_rows ||
+       uv->offset > layout->image_size || layout->image_size > layout->allocation_size) {
       return false;
    }
    return (uint64_t)uv->pitch * uv->padded_rows <= layout->image_size - uv->offset;
 }
 
-/* The NV12 backends currently use one pitch for a contiguous NV12 pair.
+/* The two-plane backends use one pitch for a contiguous 4:2:0 or 4:2:2 pair.
  * Validate the candidate before deriving private offsets or allocating memory. */
 bool nv_decode_nv12_layout(const nv_picture* pic, const nv_surface_alloc* dst) {
    return decode_two_plane_layout(pic, dst, false);
 }
 
-bool nv_decode_420_layout(const nv_picture* pic, const nv_surface_alloc* dst) {
+bool nv_decode_yuv_layout(const nv_picture* pic, const nv_surface_alloc* dst) {
    return decode_two_plane_layout(pic, dst, true);
 }
 

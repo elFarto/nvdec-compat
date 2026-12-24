@@ -26,7 +26,7 @@ void nv_presentation_init(nv_presentation_policy* policy, const rm_device* dev, 
 }
 
 static enum nv_presentation_layout presentation_path(const nv_presentation_policy* policy, const nv_surface* surface) {
-   if (!nv_format_is_420_8_10_12(surface->fourcc)) {
+   if (!nv_format_is_yuv_semiplanar(surface->fourcc)) {
       return NV_PRESENT_GENERIC;
    }
    /* Only the same-GPU native path has a verified high-bit-depth layout.

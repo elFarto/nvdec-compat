@@ -38,6 +38,7 @@
 
 #include <drm_fourcc.h>
 
+#include "drm/fourcc.h"
 #include "drm/layout.h"
 #include "kepler.h"
 #include "nvdec/nvdec.h"
@@ -405,6 +406,10 @@ static int test_layout(void)
     const nv_format *p010 = nv_format_find(DRM_FORMAT_P010);
     CHECK(p010 && p010->plane_count == 2 && p010->bit_depth == 10 &&
           p010->container_bits == 16);
+    const nv_format *p212 = nv_format_find(DRM_FORMAT_P212);
+    CHECK(p212 && p212->plane_count == 2 && p212->bit_depth == 12 &&
+          p212->container_bits == 16 && p212->planes[1].x_divisor == 2 &&
+          p212->planes[1].y_divisor == 1);
     CHECK(nv_format_find(0xdeadbeef) == NULL);
     size_t format_count = 0;
     CHECK(nv_format_table(&format_count) != NULL && format_count >= 10);
@@ -436,6 +441,17 @@ static int test_layout(void)
     CHECK(layout.planes[1].offset == 0x3c000);
     CHECK(layout.image_size == 0x5a000);
     CHECK(nv_layout_valid(&layout));
+    const nv_layout_params tiled = {
+        .pitch_alignment = 64,
+        .row_alignment = 32,
+        .plane_alignment = 256,
+        .allocation_alignment = 65536,
+    };
+    CHECK_RC(nv_layout_build(&tiled, 640, 384, DRM_FORMAT_P212, &layout));
+    CHECK(layout.planes[0].pitch == 1280 && layout.planes[0].padded_rows == 384);
+    CHECK(layout.planes[1].pitch == 1280 && layout.planes[1].padded_rows == 384);
+    CHECK(layout.planes[1].offset == 0x78000 && layout.image_size == 0xf0000);
+    CHECK(layout.allocation_size == 0xf0000);
     nv_layout invalid = layout;
     invalid.image_size = invalid.allocation_size + 1;
     CHECK(!nv_layout_valid(&invalid));
@@ -458,7 +474,9 @@ static int test_profile_and_backend(void)
     CHECK(profile.usermode == HOPPER_USERMODE_A);
     CHECK(profile.virtual_ranges);
     CHECK(profile.video_version == 11);
-    CHECK(profile.surface_fourcc_count == 10);
+    CHECK(profile.video.chroma_422);
+    CHECK(profile.surface_fourcc_count == 11);
+    CHECK(rm_profile_supports_fourcc(&profile, DRM_FORMAT_P212));
     CHECK(profile.max_surface_width == 8192);
 
     ampere_caps(&caps);
@@ -466,6 +484,7 @@ static int test_profile_and_backend(void)
     CHECK(profile.kind == RM_PROFILE_AMPERE);
     CHECK(profile.decoder == NVC9B0_VIDEO_DECODER);
     CHECK(profile.copy_class == 0);
+    CHECK(!profile.video.chroma_422);
     CHECK(profile.surface_fourcc_count == 10);
     CHECK_RC(rm_profile_select(&caps, &profile));
     CHECK(profile.kind == RM_PROFILE_AMPERE);

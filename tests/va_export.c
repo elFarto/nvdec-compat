@@ -7,7 +7,9 @@
 #include <va/va.h>
 #include <va/va_drmcommon.h>
 
+#include "drm/fourcc.h"
 #include "export_desc.h"
+#include "fourcc.h"
 
 static int failures;
 static const nv_presentation_policy policy = {0};
@@ -100,6 +102,42 @@ static void test_separate(void)
                                        VA_EXPORT_SURFACE_SEPARATE_LAYERS,
                                        &(nv_export_object){ 9, 0x60000 }, &policy, &out) == 0);
     CHECK(out.layers[1].drm_format == DRM_FORMAT_RG1616);
+
+    nv_layout p212 = nv12_layout();
+    p212.fourcc = DRM_FORMAT_P212;
+    p212.height = 360;
+    p212.planes[0] = (nv_plane){ .object_index = 0, .pitch = 1280,
+                                 .padded_rows = 384, .offset = 0 };
+    p212.planes[1] = (nv_plane){ .object_index = 0, .pitch = 1280,
+                                 .padded_rows = 384, .offset = 0x78000 };
+    p212.image_size = 0xf0000;
+    p212.allocation_size = 0xf0000;
+    CHECK(nv_va_export_fill_descriptor(&p212, VA_FOURCC_P212,
+                                       VA_EXPORT_SURFACE_COMPOSED_LAYERS,
+                                       &(nv_export_object){ 3, 0xf0000 }, &policy, &out) == 0);
+    CHECK(out.fourcc == VA_FOURCC_P212 && out.layers[0].drm_format == DRM_FORMAT_P212);
+    CHECK(out.layers[0].pitch[1] == 1280 && out.layers[0].offset[1] == 0x78000);
+    CHECK(nv_va_export_fill_descriptor(&p212, VA_FOURCC_P212,
+                                       VA_EXPORT_SURFACE_SEPARATE_LAYERS,
+                                       &(nv_export_object){ 3, 0xf0000 }, &policy, &out) == 0);
+    CHECK(out.layers[0].drm_format == DRM_FORMAT_R16);
+    CHECK(out.layers[1].drm_format == DRM_FORMAT_GR1616);
+    p212.modifier = layout.modifier;
+    CHECK(nv_va_export_fill_descriptor(&p212, VA_FOURCC_P212,
+                                       VA_EXPORT_SURFACE_SEPARATE_LAYERS,
+                                       &(nv_export_object){ 3, 0xf0000 }, &policy, &out) == 0);
+    CHECK(out.layers[1].drm_format == DRM_FORMAT_RG1616);
+
+    nv_layout nv16 = nv12_layout();
+    nv16.fourcc = DRM_FORMAT_NV16;
+    nv16.planes[1].padded_rows = 360;
+    nv16.planes[1].offset = 0x43800;
+    CHECK(nv_va_export_fill_descriptor(&nv16, VA_FOURCC_P208,
+                                       VA_EXPORT_SURFACE_SEPARATE_LAYERS,
+                                       &(nv_export_object){ 5, 0x60000 }, &policy, &out) == 0);
+    CHECK(out.fourcc == VA_FOURCC_P208);
+    CHECK(out.layers[0].drm_format == DRM_FORMAT_R8);
+    CHECK(out.layers[1].drm_format == DRM_FORMAT_GR88);
 
     nv_layout yuv = {0};
     yuv.width = 64;

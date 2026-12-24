@@ -21,6 +21,7 @@
 #include <ctrl/ctrl2080/ctrl2080gpu.h>
 #include <ctrl/ctrl2080/ctrl2080mc.h>
 
+#include "drm/fourcc.h"
 #include "transport.h"
 #include "video_classes.h"
 
@@ -36,8 +37,13 @@ static const uint32_t formats_pascal[] = {
 };
 
 static const uint32_t formats_modern[] = {
-    DRM_FORMAT_NV12, DRM_FORMAT_NV21, DRM_FORMAT_NV16, DRM_FORMAT_NV61,   DRM_FORMAT_P010,
+    DRM_FORMAT_NV12, DRM_FORMAT_NV21, DRM_FORMAT_NV16, DRM_FORMAT_NV61, DRM_FORMAT_P010,
     DRM_FORMAT_P012, DRM_FORMAT_P016, DRM_FORMAT_P210, DRM_FORMAT_YUV420, DRM_FORMAT_YUV444,
+};
+
+static const uint32_t formats_blackwell[] = {
+    DRM_FORMAT_NV12, DRM_FORMAT_NV21, DRM_FORMAT_NV16, DRM_FORMAT_NV61, DRM_FORMAT_P010, DRM_FORMAT_P012,
+    DRM_FORMAT_P016, DRM_FORMAT_P210, DRM_FORMAT_P212, DRM_FORMAT_YUV420, DRM_FORMAT_YUV444,
 };
 
 #define NV_ARRAY_SIZE(a) (sizeof(a) / sizeof *(a))
@@ -183,9 +189,10 @@ static const profile_path profile_paths[] = {
                         .wide_addresses = true,
                         .extended_setup = true,
                         .vp9_firmware_parser = true,
+                        .chroma_422 = true,
                     },
-                .surface_fourccs = formats_modern,
-                .surface_fourcc_count = NV_ARRAY_SIZE(formats_modern),
+                .surface_fourccs = formats_blackwell,
+                .surface_fourcc_count = NV_ARRAY_SIZE(formats_blackwell),
                 .max_surface_width = 8192,
                 .max_surface_height = 8192,
             },

@@ -7,7 +7,9 @@
 
 #include "buffer.h"
 #include "context.h"
+#include "drm/fourcc.h"
 #include "export.h"
+#include "fourcc.h"
 #include "log.h"
 
 static inline nv_driver* driver_from_context(VADriverContextP ctx) {
@@ -277,6 +279,9 @@ static VAStatus nv_va_query_image_formats(VADriverContextP ctx, VAImageFormat* f
        {DRM_FORMAT_NV12, {.fourcc = VA_FOURCC_NV12, .byte_order = VA_LSB_FIRST, .bits_per_pixel = 12}},
        {DRM_FORMAT_P010, {.fourcc = VA_FOURCC_P010, .byte_order = VA_LSB_FIRST, .bits_per_pixel = 24, .depth = 10}},
        {DRM_FORMAT_P012, {.fourcc = VA_FOURCC_P012, .byte_order = VA_LSB_FIRST, .bits_per_pixel = 24, .depth = 12}},
+       {DRM_FORMAT_NV16, {.fourcc = VA_FOURCC_P208, .byte_order = VA_LSB_FIRST, .bits_per_pixel = 16, .depth = 8}},
+       {DRM_FORMAT_P210, {.fourcc = VA_FOURCC_P210, .byte_order = VA_LSB_FIRST, .bits_per_pixel = 24, .depth = 10}},
+       {DRM_FORMAT_P212, {.fourcc = VA_FOURCC_P212, .byte_order = VA_LSB_FIRST, .bits_per_pixel = 24, .depth = 12}},
    };
    int count = 0;
    for (size_t i = 0; i < sizeof image_formats / sizeof *image_formats; ++i) {
@@ -651,7 +656,7 @@ void nv_va_init_vtable(VADriverContextP ctx, nv_driver* drv) {
    ctx->max_entrypoints = 1;
    ctx->max_attributes = 1;
    ctx->max_display_attributes = 1;
-   ctx->max_image_formats = 3; /* NV12, P010, P012 */
+   ctx->max_image_formats = 6; /* NV12, P010, P012, P208, P210, P212 */
    ctx->max_subpic_formats = 1;
    ctx->str_vendor = "VA-API NVDEC driver";
    *ctx->vtable = nv_vtable;

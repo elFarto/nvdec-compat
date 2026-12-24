@@ -85,8 +85,8 @@ The [VA adapter](../src/va/va/decode/h264.c) and
 Constrained Baseline, Main and High, including interlaced Main and High
 streams on NVDEC GPUs. On Blackwell, the separate
 [NEW_H264 application-8 backend](../src/va/nvdec/h264_new_nvdec.c) also handles
-8-bit progressive and PAFF pictures and adds High 10 progressive 4:2:0 with
-P010 surfaces. MBAFF streams still use application 3. The compatibility
+High 10 progressive 4:2:0 with P010 surfaces and High 4:2:2 progressive 4:2:2
+with P208/P210 surfaces on Blackwell. MBAFF streams still use application 3. The compatibility
 executable retains its smaller single-reference implementation.
 
 FFmpeg supplies complete escaped slice NALs, picture parameters, raster-order
@@ -199,13 +199,24 @@ workspace size overlapped the third colocated slot and produced
 `error_status=13` on later PAFF pictures.
 
 High 10 uses 10-bit P010 surfaces and is advertised only when the decode
-capabilities report H.264 version 11 with a 10-bit maximum. The adapter accepts
-1 or 2 in `bit_depth_minus8` and rejects other depths, non-4:2:0 chroma and
-High 10 field or MBAFF syntax. P010 presentation currently uses the native
-block-linear export path; linear P010 conversion is not implemented.
-High 4:2:2 is not advertised because the capability table remains 4:2:0.
-The display script skips its High 10 fixtures when `vainfo` does not report
-`VAProfileH264High10`; set `NV_TEST_HIGH_DEPTH=1` to force them.
+capabilities report H.264 version 11 with a 10-bit maximum. On Blackwell the
+same backend also handles progressive High 4:2:2 with 8-bit P208/NV16 and
+10-bit P210 surfaces; `VAProfileH264High422` is advertised when the chroma
+capability and both surface formats exist. The adapter accepts 1 or 2 in
+`bit_depth_minus8`, and rejects other depths, unsupported chroma and High 10
+or High 4:2:2 field/MBAFF syntax. P208/P210 likewise use the native
+block-linear export path; linear 4:2:2 conversion is not implemented.
+
+The High 4:2:2 setup follows the CUVID 620.85.02 trace: the low format byte at
+`0x1ce` uses a depth code one higher than 4:2:0 (`0x0c` for 8-bit and `0x24`
+for 10-bit), and `0x1db` stores `chroma_format_idc << 60` (`0x10` for 4:2:0,
+`0x20` for 4:2:2). The syntax word at `0x1de` stores `pic_init_qp_minus26`
+without the High 10 `6 * (bit_depth - 8)` subtraction for 4:2:2. The 4:2:2
+chroma plane retains the full coded height. The display script skips its High 10 and High 4:2:2 fixtures when `vainfo`
+does not report `VAProfileH264High10` or `VAProfileH264High422`; set
+`NV_TEST_HIGH_DEPTH=1` or `NV_TEST_HIGH_422=1` to force them. FFmpeg 8.1 does
+not expose VA-API for H.264 4:2:2, so the High 4:2:2 fixtures use the direct
+VA-API client in `tests/va_h264_422_egl.c`.
 
 ### Display verification
 
@@ -242,6 +253,7 @@ temporary.
 | High | 1920×1080 | 16 | Explicit scaling matrices and cropped output |
 | High 10 | 640×360 | 48 | Four slices, B pictures, P010 and application 8 |
 | High 10 | 398×258 | 32 | 8 references, temporal direct, scaling matrices and cropped P010 |
+| High 4:2:2 | 640×360 | 4 | Progressive I/P, direct VA-API client, P208/NV16 8-bit and P210 10-bit |
 
 ### PAFF and MBAFF
 
@@ -316,10 +328,12 @@ the VA output with that reference in display order. All 227 frames passed
 both the metadata check and native EGL sampling in each export mode.
 
 High 10 progressive 4:2:0 with P010 is verified through application 8.
-High 4:2:2, High 10 interlaced or MBAFF streams, non-4:2:0 chroma,
-fragmented slices, slice groups and linear P010 conversion remain outside
-this implementation. Long-term reference marking still needs a dedicated
-fixture.
+Progressive High 4:2:2 8-bit (P208/NV16) and 10-bit (P210) were verified on
+RTX 5070 / 620.85.02 with a direct VA-API I/P fixture and EGL sampling of
+separate exported planes (4 frames each, exact match to FFmpeg software output).
+High 10 or High 4:2:2 interlaced/MBAFF streams, High 4:4:4, fragmented slices,
+slice groups and linear P010/P208/P210 conversion remain outside this
+implementation. Long-term reference marking still needs a dedicated fixture.
 
 ## VA-API on GTX 1060
 

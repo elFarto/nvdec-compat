@@ -5,7 +5,9 @@
 #include <string.h>
 
 #include "decode/hevc.h"
+#include "drm/fourcc.h"
 #include "driver.h"
+#include "fourcc.h"
 #include "nvdec/hevc_nvdec.h"
 #include "video/hevc.h"
 
@@ -91,22 +93,34 @@ static void check_attributes(nv_driver* drv) {
    VASurfaceAttrib attrs[8];
    unsigned count = 8;
    CHECK(nv_va_hevc_ops.surface_attributes(&drv->profiles.hardware.codecs[NV_DECODE_CODEC_HEVC], attrs, &count) == VA_STATUS_SUCCESS);
-   CHECK(count == 5);
-   bool nv12 = false, p010 = false, p012 = false;
+   CHECK(count == 8);
+   bool nv12 = false, p010 = false, p012 = false, p208 = false, p210 = false, p212 = false;
    for (unsigned i = 0; i < count; ++i) {
       if (attrs[i].type == VASurfaceAttribPixelFormat) {
          uint32_t fourcc = (uint32_t)attrs[i].value.value.i;
          nv12 |= fourcc == VA_FOURCC_NV12;
          p010 |= fourcc == VA_FOURCC_P010;
          p012 |= fourcc == VA_FOURCC_P012;
+         p208 |= fourcc == VA_FOURCC_P208;
+         p210 |= fourcc == VA_FOURCC_P210;
+         p212 |= fourcc == VA_FOURCC_P212;
       }
    }
-   CHECK(nv12 && p010 && p012);
+   CHECK(nv12 && p010 && p012 && p208 && p210 && p212);
    nv_decode_codec_caps low = drv->profiles.hardware.codecs[NV_DECODE_CODEC_HEVC];
    low.max_bit_depth = 8;
    count = 8;
    CHECK(nv_va_hevc_ops.surface_attributes(&low, attrs, &count) == VA_STATUS_SUCCESS);
+   CHECK(count == 4);
+   low.chroma = NV_DECODE_CHROMA_420;
+   count = 8;
+   CHECK(nv_va_hevc_ops.surface_attributes(&low, attrs, &count) == VA_STATUS_SUCCESS);
    CHECK(count == 3);
+   nv_decode_codec_caps full = drv->profiles.hardware.codecs[NV_DECODE_CODEC_HEVC];
+   full.chroma = NV_DECODE_CHROMA_420;
+   count = 8;
+   CHECK(nv_va_hevc_ops.surface_attributes(&full, attrs, &count) == VA_STATUS_SUCCESS);
+   CHECK(count == 5);
 }
 
 static void check_idr(nv_driver* drv, VASurfaceID target_id) {
@@ -173,7 +187,8 @@ static void check_idr(nv_driver* drv, VASurfaceID target_id) {
    destroy_picture(&ctx);
 }
 
-static void check_picture_and_refs(nv_driver* drv, VASurfaceID* ids, VASurfaceID p010, VASurfaceID p012) {
+static void check_picture_and_refs(nv_driver* drv, VASurfaceID* ids, VASurfaceID p010, VASurfaceID p012, VASurfaceID nv16, VASurfaceID p210,
+                                  VASurfaceID p212) {
    nv_va_context ctx = make_context(drv, VAProfileHEVCMain, 8, ids[3]);
    CHECK(ctx.codec->begin(&ctx) == VA_STATUS_SUCCESS);
    VAPictureParameterBufferHEVC params = base_params(ids[3], 640, 360);
@@ -301,6 +316,55 @@ static void check_picture_and_refs(nv_driver* drv, VASurfaceID* ids, VASurfaceID
       destroy_picture(&ctx);
    }
 
+   /* 4:2:2 surfaces accept 8, 10 and 12-bit pictures and reject mismatches. */
+   const VASurfaceID targets[] = {nv16, p210, p212};
+   for (unsigned depth = 8; depth <= 12; depth += 2) {
+      VAProfile profile = depth == 8 ? VAProfileHEVCMain422_10 : depth == 10 ? VAProfileHEVCMain422_10 : VAProfileHEVCMain422_12;
+      VASurfaceID target = targets[(depth - 8) / 2];
+      ctx = make_context(drv, profile, depth, target);
+      CHECK(ctx.codec->begin(&ctx) == VA_STATUS_SUCCESS);
+      VAPictureParameterBufferHEVCExtension ext = {0};
+      ext.base = base_params(target, 640, 360);
+      ext.base.pic_fields.bits.chroma_format_idc = 2;
+      ext.base.bit_depth_luma_minus8 = (uint8_t)(depth - 8);
+      ext.base.bit_depth_chroma_minus8 = (uint8_t)(depth - 8);
+      if (depth > 8) {
+         ext.rext.range_extension_pic_fields.bits.high_precision_offsets_enabled_flag = 1;
+         ext.rext.log2_sao_offset_scale_chroma = 1;
+         CHECK(send_buffer(&ctx, VAPictureParameterBufferType, &ext, sizeof ext, 1) == VA_STATUS_SUCCESS);
+      } else {
+         CHECK(send_buffer(&ctx, VAPictureParameterBufferType, &ext.base, sizeof ext.base, 1) == VA_STATUS_SUCCESS);
+      }
+      nv_picture_hevc* p422 = (nv_picture_hevc*)ctx.picture;
+      CHECK(p422->chroma_format_idc == 2 && p422->bit_depth == depth);
+      CHECK(p422->setup.chroma_format_idc == 2);
+      CHECK(p422->setup.bit_depth_luma == depth && p422->setup.bit_depth_chroma == depth);
+      CHECK(p422->setup.init_qp == 26 + 6 * (int)(depth - 8));
+      if (depth > 8) {
+         CHECK(p422->setup.v1.hevc_main10_444_ext.highPrecisionOffsetsEnableFlag == 1);
+         CHECK(p422->setup.v1.hevc_main10_444_ext.log2SaoOffsetScaleChroma == 1);
+      }
+      VASliceParameterBufferHEVCExtension sext422 = {0};
+      uint8_t idr422[] = {0x28, 0x01, 0x80};
+      sext422.base = slice_params(2, sizeof idr422);
+      CHECK(send_buffer(&ctx, VASliceParameterBufferType, &sext422, sizeof sext422, 1) == VA_STATUS_SUCCESS);
+      CHECK(send_buffer(&ctx, VASliceDataBufferType, idr422, sizeof idr422, 1) == VA_STATUS_SUCCESS);
+      CHECK(ctx.codec->finish(&ctx) == VA_STATUS_SUCCESS);
+      destroy_picture(&ctx);
+   }
+   ctx = make_context(drv, VAProfileHEVCMain422_10, 10, nv16);
+   VAPictureParameterBufferHEVCExtension mismatch = {0};
+   mismatch.base = base_params(nv16, 640, 360);
+   mismatch.base.pic_fields.bits.chroma_format_idc = 2;
+   mismatch.base.bit_depth_luma_minus8 = 2;
+   mismatch.base.bit_depth_chroma_minus8 = 2;
+   CHECK(send_buffer(&ctx, VAPictureParameterBufferType, &mismatch, sizeof mismatch, 1) == VA_STATUS_ERROR_INVALID_SURFACE);
+   destroy_picture(&ctx);
+   ctx = make_context(drv, VAProfileHEVCMain422_10, 10, p210);
+   mismatch.base.pic_fields.bits.chroma_format_idc = 3;
+   CHECK(send_buffer(&ctx, VAPictureParameterBufferType, &mismatch, sizeof mismatch, 1) == VA_STATUS_ERROR_UNIMPLEMENTED);
+   destroy_picture(&ctx);
+
    /* Surface format must match the picture bit depth. */
    ctx = make_context(drv, VAProfileHEVCMain, 8, p010);
    params = base_params(p010, 640, 360);
@@ -309,10 +373,12 @@ static void check_picture_and_refs(nv_driver* drv, VASurfaceID* ids, VASurfaceID
 }
 
 int main(void) {
-   static const uint32_t formats[] = {DRM_FORMAT_NV12, DRM_FORMAT_P010, DRM_FORMAT_P012};
+   static const uint32_t formats[] = {
+       DRM_FORMAT_NV12, DRM_FORMAT_P010, DRM_FORMAT_P012, DRM_FORMAT_NV16, DRM_FORMAT_P210, DRM_FORMAT_P212,
+   };
    rm_device dev = {0};
    dev.profile.surface_fourccs = formats;
-   dev.profile.surface_fourcc_count = 3;
+   dev.profile.surface_fourcc_count = 6;
    dev.profile.max_surface_width = 8192;
    dev.profile.max_surface_height = 8192;
    nv_driver drv = {.rm = &dev};
@@ -323,21 +389,24 @@ int main(void) {
        .max_surface_width = 8192,
        .max_surface_height = 8192,
        .max_bit_depth = 12,
-       .chroma = NV_DECODE_CHROMA_420,
+       .chroma = NV_DECODE_CHROMA_420 | NV_DECODE_CHROMA_422,
    };
    drv.profiles.frontend[NV_DECODE_CODEC_HEVC] = &nv_va_hevc_ops;
    drv.profiles.backend[NV_DECODE_CODEC_HEVC] = &nv_hevc_nvdec_ops;
    CHECK(nv_hevc_nvdec_ops.codec == NV_DECODE_CODEC_HEVC);
    check_attributes(&drv);
 
-   VASurfaceID ids[4], p010, p012;
+   VASurfaceID ids[4], p010, p012, nv16, p210, p212;
    CHECK(!nv_va_surface_pool_init(&drv.surfaces));
    CHECK(!nv_va_surface_pool_create(&drv.surfaces, &drv, VA_RT_FORMAT_YUV420, 640, 448, NULL, 0, 4, ids));
    CHECK(!nv_va_surface_pool_create(&drv.surfaces, &drv, VA_RT_FORMAT_YUV420_10, 640, 448, NULL, 0, 1, &p010));
    CHECK(!nv_va_surface_pool_create(&drv.surfaces, &drv, VA_RT_FORMAT_YUV420_12, 640, 448, NULL, 0, 1, &p012));
+   CHECK(!nv_va_surface_pool_create(&drv.surfaces, &drv, VA_RT_FORMAT_YUV422, 640, 448, NULL, 0, 1, &nv16));
+   CHECK(!nv_va_surface_pool_create(&drv.surfaces, &drv, VA_RT_FORMAT_YUV422_10, 640, 448, NULL, 0, 1, &p210));
+   CHECK(!nv_va_surface_pool_create(&drv.surfaces, &drv, VA_RT_FORMAT_YUV422_12, 640, 448, NULL, 0, 1, &p212));
 
    check_idr(&drv, ids[3]);
-   check_picture_and_refs(&drv, ids, p010, p012);
+   check_picture_and_refs(&drv, ids, p010, p012, nv16, p210, p212);
 
    nv_va_surface_pool_fini(&drv.surfaces);
    return 0;

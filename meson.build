@@ -411,4 +411,13 @@ if gl.found()
     c_args: ['-D_GNU_SOURCE'],
     build_by_default: false,
   )
+  vaapi_drm = dependency('libva-drm', required: false)
+  if vaapi_drm.found()
+    executable('va-h264-422-egl', 'tests/va_h264_422_egl.c',
+      dependencies: [gl, dependency('egl'), dependency('libdrm'), dependency('libva'),
+                     vaapi_drm, dependency('gstreamer-codecparsers-1.0')],
+      c_args: ['-D_GNU_SOURCE'],
+      build_by_default: false,
+    )
+  endif
 endif

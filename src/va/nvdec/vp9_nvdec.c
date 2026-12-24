@@ -149,7 +149,7 @@ static void vp9_nvdec_close(nv_decoder* dec) {
 static int vp9_nvdec_plan(const nv_decoder* dec, const nv_picture* picture, const nv_surface_alloc* dst, const nv_surface_alloc* display_dst,
                           nv_decode_plan* out) {
    const nv_picture_vp9* pic = (const nv_picture_vp9*)picture;
-   return nvdec_plan_420(dec, picture, dst, display_dst, nv_fourcc_for_420_depth(pic->bit_depth), out);
+   return nvdec_plan_semiplanar(dec, picture, dst, display_dst, nv_fourcc_for_420_depth(pic->bit_depth), out);
 }
 
 static int prepare_tiles(vp9_tile_geometry* geometry, unsigned width, unsigned height, unsigned log2_cols, unsigned log2_rows, const uint8_t* payload,

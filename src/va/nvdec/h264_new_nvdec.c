@@ -16,7 +16,7 @@ enum {
    UNIT = 256,
    SCALING_OFFSET = 0x200,
    SCALING_BYTES = 224,
-   SETUP_BYTES = SCALING_OFFSET + SCALING_BYTES,
+   SETUP_BYTES = NV_H264_NEW_SETUP_BYTES,
    SCRATCH_SIZE = 0x10000,
    NVDEC_SET_BLK_BUF_OFFSET = 0x4dc,
 };
@@ -316,8 +316,16 @@ static uint64_t h264_new_coloc_stride(unsigned width_mbs, unsigned height_mbs, u
    return 128ull * w * h;
 }
 
-static void build_setup(uint8_t setup[SETUP_BYTES], const nv_picture_h264* pic, const nvdec_h264_pic_s* p, const nv_layout* layout,
-                        uint32_t stream_len)
+static uint32_t h264_new_fourcc(const nv_picture_h264* pic)
+{
+   if (pic->setup.chroma_format_idc == 2) {
+      return nv_fourcc_for_422_depth(pic->bit_depth);
+   }
+   return pic->setup.chroma_format_idc == 1 ? nv_fourcc_for_420_depth(pic->bit_depth) : 0;
+}
+
+void nv_h264_new_build_setup(uint8_t setup[NV_H264_NEW_SETUP_BYTES], const nv_picture_h264* pic, const nvdec_h264_pic_s* p, const nv_layout* layout,
+                             uint32_t stream_len)
 {
    memset(setup, 0, SETUP_BYTES);
    unsigned width_mbs = p->PicWidthInMbs, height_mbs = p->FrameHeightInMbs;
@@ -343,14 +351,15 @@ static void build_setup(uint8_t setup[SETUP_BYTES], const nv_picture_h264* pic, 
    unsigned slot = p->CurrPicIdx & 0x1f;
    put16(setup, 0x1cc, (uint16_t)(slot | (slot << 5) | 0x400));
 
-   unsigned depth_code = bit_depth == 8 ? 0 : 3;
+   unsigned depth_code = (bit_depth == 8 ? 0 : 3) + (p->chroma_format_idc == 2 ? 1 : 0);
    uint64_t q = 4 | ((uint64_t)(depth_code & 0x3f) << 3) | ((uint64_t)pitch16 << 16) | (0xffffull << 32) | ((uint64_t)pitch16 << 48);
    put64(setup, 0x1ce, q);
+   unsigned qp_adjust = p->chroma_format_idc == 1 ? 6u * (bit_depth - 8) : 0;
    uint64_t syntax = (p->log2_max_frame_num_minus4 & 0xf) | ((p->log2_max_pic_order_cnt_lsb_minus4 & 0xf) << 4) |
                      ((p->pic_order_cnt_type & 3) << 8) | ((p->delta_pic_order_always_zero_flag & 1) << 10) |
                      ((uint64_t)(pic->max_refs & 0x1f) << 11) | ((uint64_t)(p->num_ref_idx_l0_active_minus1 & 0x1f) << 16) |
                      ((uint64_t)(p->num_ref_idx_l1_active_minus1 & 0x1f) << 21) | ((uint64_t)(p->chroma_qp_index_offset & 0x1f) << 26) |
-                     ((uint64_t)(p->second_chroma_qp_index_offset & 0x1f) << 31) | ((uint64_t)((p->pic_init_qp_minus26 - 6 * (int)(bit_depth - 8)) & 0x7f) << 36) |
+                     ((uint64_t)(p->second_chroma_qp_index_offset & 0x1f) << 31) | ((uint64_t)((p->pic_init_qp_minus26 - (int)qp_adjust) & 0x7f) << 36) |
                      ((uint64_t)(p->pic_order_present_flag & 1) << 43) | ((uint64_t)(p->deblocking_filter_control_present_flag & 1) << 44) |
                      ((uint64_t)(p->redundant_pic_cnt_present_flag & 1) << 45) | ((uint64_t)(p->transform_8x8_mode_flag & 1) << 46) |
                      ((uint64_t)(p->constrained_intra_pred_flag & 1) << 47) | ((uint64_t)(p->entropy_coding_mode_flag & 1) << 48) |
@@ -381,7 +390,8 @@ static void build_setup(uint8_t setup[SETUP_BYTES], const nv_picture_h264* pic, 
    put32(setup, 0x1fc, width_code);
 
    uint64_t sizes = (uint64_t)pitch16 | ((uint64_t)(bit_depth & 0xf) << 32) | ((uint64_t)(bit_depth & 0xf) << 36) |
-                    ((uint64_t)(width_mbs & 0x3ff) << 40) | ((uint64_t)(height_mbs & 0x3ff) << 50) | (1ull << 60);
+                    ((uint64_t)(width_mbs & 0x3ff) << 40) | ((uint64_t)(height_mbs & 0x3ff) << 50) |
+                    ((uint64_t)(p->chroma_format_idc & 3) << 60);
    put64(setup, 0x1d4, sizes);
 
    memcpy(setup + SCALING_OFFSET, &p->WeightScale[0][0][0], SCALING_BYTES);
@@ -397,7 +407,7 @@ static int h264_new_nvdec_plan(const nv_decoder* dec, const nv_picture* picture,
                                const nv_surface_alloc* display_dst, nv_decode_plan* out)
 {
    const nv_picture_h264* pic = (const nv_picture_h264*)picture;
-   return nvdec_plan_420(dec, picture, dst, display_dst, nv_fourcc_for_420_depth(pic->bit_depth), out);
+   return nvdec_plan_semiplanar(dec, picture, dst, display_dst, h264_new_fourcc(pic), out);
 }
 
 static int h264_new_decode(nv_decoder* dec, const nv_picture* picture, const nv_bindings* bindings)
@@ -433,7 +443,7 @@ static int h264_new_decode(nv_decoder* dec, const nv_picture* picture, const nv_
    if (!layout || !stream->data || layout->plane_count != 2 || layout->object_count != 1 || !pic->bit_depth) {
       return -EINVAL;
    }
-   uint32_t fourcc = nv_fourcc_for_420_depth(pic->bit_depth);
+   uint32_t fourcc = h264_new_fourcc(pic);
    unsigned bytes_per_sample = pic->bit_depth > 8 ? 2 : 1;
    if (!fourcc || layout->fourcc != fourcc || ((layout->planes[0].pitch / bytes_per_sample) & 15)) {
       return -EINVAL;
@@ -492,7 +502,7 @@ static int h264_new_decode(nv_decoder* dec, const nv_picture* picture, const nv_
    uint8_t* mem = dec->cpu.ptr;
    uint8_t* setup = mem;
    uint32_t stream_len = stream->size >= 16 ? (uint32_t)(stream->size - 16) : (uint32_t)stream->size;
-   build_setup(setup, pic, &p, layout, stream_len);
+   nv_h264_new_build_setup(setup, pic, &p, layout, stream_len);
    nvdec_status_s* status = (void*)(mem + status_offset);
    memset(status, 0, sizeof *status);
    memcpy(mem + input_offset, stream->data, stream->size);

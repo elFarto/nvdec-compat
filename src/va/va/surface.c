@@ -10,7 +10,9 @@
 
 #include "context.h"
 #include "driver.h"
+#include "drm/fourcc.h"
 #include "drm/layout.h"
+#include "fourcc.h"
 
 typedef struct nv_va_fourcc_map {
    uint32_t va_fourcc;
@@ -20,12 +22,14 @@ typedef struct nv_va_fourcc_map {
 static const nv_va_fourcc_map va_fourcc_map[] = {
     {VA_FOURCC_NV12, DRM_FORMAT_NV12},
     {VA_FOURCC_NV21, DRM_FORMAT_NV21},
+    {VA_FOURCC_P208, DRM_FORMAT_NV16},
     {VA_FOURCC('N', 'V', '1', '6'), DRM_FORMAT_NV16},
     {VA_FOURCC('N', 'V', '6', '1'), DRM_FORMAT_NV61},
     {VA_FOURCC_P010, DRM_FORMAT_P010},
     {VA_FOURCC_P012, DRM_FORMAT_P012},
     {VA_FOURCC_P016, DRM_FORMAT_P016},
-    {VA_FOURCC('P', '2', '1', '0'), DRM_FORMAT_P210},
+    {VA_FOURCC_P210, DRM_FORMAT_P210},
+    {VA_FOURCC_P212, DRM_FORMAT_P212},
     {VA_FOURCC_I420, DRM_FORMAT_YUV420},
     {VA_FOURCC_444P, DRM_FORMAT_YUV444},
 };

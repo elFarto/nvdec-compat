@@ -6,6 +6,8 @@
 #include <drm_fourcc.h>
 #include <va/va.h>
 
+#include "drm/fourcc.h"
+
 typedef struct nv_export_planes {
    uint32_t drm_fourcc;
    uint32_t planes[4];
@@ -21,6 +23,7 @@ static const nv_export_planes export_planes[] = {
     {DRM_FORMAT_P012, {DRM_FORMAT_R16, DRM_FORMAT_GR1616}, 2},
     {DRM_FORMAT_P016, {DRM_FORMAT_R16, DRM_FORMAT_GR1616}, 2},
     {DRM_FORMAT_P210, {DRM_FORMAT_R16, DRM_FORMAT_GR1616}, 2},
+    {DRM_FORMAT_P212, {DRM_FORMAT_R16, DRM_FORMAT_GR1616}, 2},
     {DRM_FORMAT_YUV420, {DRM_FORMAT_R8, DRM_FORMAT_R8, DRM_FORMAT_R8}, 3},
     {DRM_FORMAT_YUV444, {DRM_FORMAT_R8, DRM_FORMAT_R8, DRM_FORMAT_R8}, 3},
 };
@@ -59,7 +62,7 @@ static int fill_separate_layers(const nv_layout* layout, const nv_presentation_p
       out->layers[i].offset[0] = (uint32_t)layout->planes[i].offset;
       out->layers[i].pitch[0] = layout->planes[i].pitch;
    }
-   if (nv_format_is_420_8_10_12(layout->fourcc)) {
+   if (layout->plane_count == 2) {
       out->layers[1].drm_format = nv_presentation_chroma(policy, layout);
    }
    return 0;

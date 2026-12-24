@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 build=$(realpath "${1:-build}")
 node=${2:-/dev/dri/renderD128}
-meson compile -C "$build" va va-mpeg2-egl
+meson compile -C "$build" va va-mpeg2-egl va-h264-422-egl
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
@@ -64,6 +64,24 @@ compare10() {
     grep -qx "Matched $frames P010 frames" <<<"$output"
 }
 
+compare422() {
+    local input=$1 width=$2 height=$3 frames=$4 format=$5
+    local reference_pix_fmt
+    case $format in
+        p208) reference_pix_fmt=nv16 ;;
+        p210) reference_pix_fmt=p210le ;;
+        *) echo "unknown format $format" >&2; exit 2 ;;
+    esac
+    echo "$input ($format)"
+    ffmpeg -nostdin -v error -xerror -hwaccel none -i "$input" -map 0:v:0 \
+        -pix_fmt "$reference_pix_fmt" -fps_mode passthrough -f rawvideo -y "$tmp/ref.$format"
+    output=$(LIBVA_DRIVER_NAME=nvidia LIBVA_DRIVERS_PATH="$build" \
+        "$build/va-h264-422-egl" "$input" "$tmp/ref.$format" "$format" \
+        "$width" "$height" "$node" 2>&1) || { echo "$output" >&2; exit 1; }
+    echo "$output"
+    grep -qx "Matched $frames ${format^^} frames" <<<"$output"
+}
+
 compare samples/compat/h264-ip.h264 640x360 12
 for profile in main high; do
     ffmpeg -nostdin -v error -f lavfi -i testsrc2=size=640x360:rate=24 \
@@ -115,6 +133,36 @@ if [[ $high_depth == 1 ]]; then
     compare10 "$tmp/high10-cropped.mp4" 398x258 32
 else
     echo "Skipping H.264 High 10 fixtures (hardware does not advertise VAProfileH264High10)" >&2
+fi
+
+# FFmpeg 8.1's H.264 VA-API decoder does not expose 4:2:2 profiles, so these
+# use the direct VA-API client. It covers progressive single-slice I/P only.
+high_422=${NV_TEST_HIGH_422:-}
+if [[ -z $high_422 ]] && command -v vainfo >/dev/null 2>&1; then
+    if LIBVA_DRIVER_NAME=nvidia LIBVA_DRIVERS_PATH="$build" \
+        vainfo --display drm --device "$node" 2>/dev/null | grep -q "VAProfileH264High422"; then
+        high_422=1
+    else
+        high_422=0
+    fi
+fi
+if [[ $high_422 == 1 ]]; then
+    for depth in 8 10; do
+        if [[ $depth == 8 ]]; then
+            pix_fmt=yuv422p
+            format=p208
+        else
+            pix_fmt=yuv422p10le
+            format=p210
+        fi
+        ffmpeg -nostdin -v error -xerror -f lavfi -i testsrc2=size=640x360:rate=24 \
+            -frames:v 4 -pix_fmt "$pix_fmt" -c:v libx264 -profile:v high422 -threads 1 \
+            -x264-params 'bframes=0:ref=1:slices=1:keyint=4:min-keyint=4:scenecut=0' \
+            "$tmp/high422-$depth.h264"
+        compare422 "$tmp/high422-$depth.h264" 640 360 4 "$format"
+    done
+else
+    echo "Skipping H.264 High 4:2:2 fixtures (hardware does not advertise VAProfileH264High422)" >&2
 fi
 
 # PAFF mixes frame and field pictures. Keep the original conformance

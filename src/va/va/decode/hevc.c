@@ -6,7 +6,9 @@
 
 #include "bitreader.h"
 #include "bitstream.h"
+#include "drm/layout.h"
 #include "driver.h"
+#include "fourcc.h"
 #include "video/hevc.h"
 
 typedef struct hevc_picture {
@@ -18,8 +20,26 @@ typedef struct hevc_picture {
 } hevc_picture;
 
 static VAStatus hevc_surface_attributes(const nv_decode_codec_caps* caps, VASurfaceAttrib* attrs, unsigned* count) {
-   uint32_t formats[3] = {VA_FOURCC_NV12, VA_FOURCC_P010, VA_FOURCC_P012};
-   unsigned format_count = 1 + (caps->max_bit_depth >= 10) + (caps->max_bit_depth >= 12);
+   uint32_t formats[6];
+   unsigned format_count = 0;
+   if (caps->chroma & NV_DECODE_CHROMA_420) {
+      formats[format_count++] = VA_FOURCC_NV12;
+      if (caps->max_bit_depth >= 10) {
+         formats[format_count++] = VA_FOURCC_P010;
+      }
+      if (caps->max_bit_depth >= 12) {
+         formats[format_count++] = VA_FOURCC_P012;
+      }
+   }
+   if (caps->chroma & NV_DECODE_CHROMA_422) {
+      formats[format_count++] = VA_FOURCC_P208;
+      if (caps->max_bit_depth >= 10) {
+         formats[format_count++] = VA_FOURCC_P210;
+      }
+      if (caps->max_bit_depth >= 12) {
+         formats[format_count++] = VA_FOURCC_P212;
+      }
+   }
    unsigned required = format_count + 2;
    if (attrs && *count < required) {
       *count = required;
@@ -43,7 +63,8 @@ static VAStatus hevc_surface_attributes(const nv_decode_codec_caps* caps, VASurf
 }
 
 static VAStatus begin(nv_va_context* ctx) {
-   return nv_format_is_420_8_10_12(ctx->picture->target->fourcc) ? VA_STATUS_SUCCESS : VA_STATUS_ERROR_INVALID_SURFACE;
+   uint32_t fourcc = ctx->picture->target->fourcc;
+   return nv_format_is_420_8_10_12(fourcc) || nv_format_is_422_8_10_12(fourcc) ? VA_STATUS_SUCCESS : VA_STATUS_ERROR_INVALID_SURFACE;
 }
 
 static VAStatus parameters(nv_va_context* ctx, const VAPictureParameterBufferHEVC* va, const VAPictureParameterBufferHEVCRext* rext) {
@@ -58,7 +79,8 @@ static VAStatus parameters(nv_va_context* ctx, const VAPictureParameterBufferHEV
    if (width > pic->base.target->width || height > pic->base.target->height) {
       return VA_STATUS_ERROR_INVALID_SURFACE;
    }
-   if (va->bit_depth_luma_minus8 != va->bit_depth_chroma_minus8 || flags.chroma_format_idc != 1 || flags.separate_colour_plane_flag) {
+   if (va->bit_depth_luma_minus8 != va->bit_depth_chroma_minus8 || (flags.chroma_format_idc != 1 && flags.chroma_format_idc != 2) ||
+       flags.separate_colour_plane_flag) {
       return VA_STATUS_ERROR_UNIMPLEMENTED;
    }
    if (va->bit_depth_luma_minus8 != 0 && va->bit_depth_luma_minus8 != 2 && va->bit_depth_luma_minus8 != 4) {
@@ -72,7 +94,7 @@ static VAStatus parameters(nv_va_context* ctx, const VAPictureParameterBufferHEV
    if (bit_depth > caps->max_bit_depth) {
       return VA_STATUS_ERROR_UNIMPLEMENTED;
    }
-   uint32_t fourcc = nv_fourcc_for_420_depth((uint8_t)bit_depth);
+   uint32_t fourcc = flags.chroma_format_idc == 2 ? nv_fourcc_for_422_depth((uint8_t)bit_depth) : nv_fourcc_for_420_depth((uint8_t)bit_depth);
    if (!fourcc || pic->base.target->fourcc != fourcc) {
       return VA_STATUS_ERROR_INVALID_SURFACE;
    }

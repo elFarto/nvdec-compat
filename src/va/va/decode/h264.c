@@ -5,7 +5,9 @@
 #include <string.h>
 
 #include "bitstream.h"
+#include "drm/layout.h"
 #include "driver.h"
+#include "fourcc.h"
 #include "video/h264.h"
 
 typedef struct h264_pair {
@@ -23,8 +25,20 @@ typedef struct h264_picture {
 } h264_picture;
 
 static VAStatus h264_surface_attributes(const nv_decode_codec_caps* caps, VASurfaceAttrib* attrs, unsigned* count) {
-   const uint32_t formats[] = {VA_FOURCC_NV12, VA_FOURCC_P010};
-   const unsigned format_count = caps->max_bit_depth >= 10 ? 2 : 1;
+   uint32_t formats[4];
+   unsigned format_count = 0;
+   if (caps->chroma & NV_DECODE_CHROMA_420) {
+      formats[format_count++] = VA_FOURCC_NV12;
+      if (caps->max_bit_depth >= 10) {
+         formats[format_count++] = VA_FOURCC_P010;
+      }
+   }
+   if (caps->chroma & NV_DECODE_CHROMA_422) {
+      formats[format_count++] = VA_FOURCC_P208;
+      if (caps->max_bit_depth >= 10) {
+         formats[format_count++] = VA_FOURCC_P210;
+      }
+   }
    const unsigned required = format_count + 2;
    if (attrs && *count < required) {
       *count = required;
@@ -49,7 +63,7 @@ static VAStatus h264_surface_attributes(const nv_decode_codec_caps* caps, VASurf
 
 static VAStatus begin(nv_va_context* ctx) {
    uint32_t fourcc = ctx->picture->target->fourcc;
-   return fourcc == DRM_FORMAT_NV12 || fourcc == DRM_FORMAT_P010 ? VA_STATUS_SUCCESS : VA_STATUS_ERROR_INVALID_SURFACE;
+   return nv_format_is_420_8_10_12(fourcc) || nv_format_is_422_8_10_12(fourcc) ? VA_STATUS_SUCCESS : VA_STATUS_ERROR_INVALID_SURFACE;
 }
 
 /* VA supplies parity but no first/second flag. Only a successfully
@@ -100,8 +114,8 @@ static VAStatus parameters(nv_va_context* ctx, const VAPictureParameterBufferH26
 #pragma GCC diagnostic ignored "-Wdeprecated-declarations"
    bool slice_groups = va->num_slice_groups_minus1 != 0;
 #pragma GCC diagnostic pop
-   if (seq.chroma_format_idc != 1 || va->bit_depth_luma_minus8 != va->bit_depth_chroma_minus8 || (va->bit_depth_luma_minus8 != 0 && va->bit_depth_luma_minus8 != 2) ||
-       slice_groups || flags.redundant_pic_cnt_present_flag) {
+   if ((seq.chroma_format_idc != 1 && seq.chroma_format_idc != 2) || va->bit_depth_luma_minus8 != va->bit_depth_chroma_minus8 ||
+       (va->bit_depth_luma_minus8 != 0 && va->bit_depth_luma_minus8 != 2) || slice_groups || flags.redundant_pic_cnt_present_flag) {
       return VA_STATUS_ERROR_UNIMPLEMENTED;
    }
    unsigned bit_depth = 8u + va->bit_depth_luma_minus8;
@@ -111,10 +125,10 @@ static VAStatus parameters(nv_va_context* ctx, const VAPictureParameterBufferH26
    if ((seq.frame_mbs_only_flag && (flags.field_pic_flag || seq.mb_adaptive_frame_field_flag)) || (!seq.frame_mbs_only_flag && (height & 1))) {
       return VA_STATUS_ERROR_INVALID_PARAMETER;
    }
-   if (bit_depth > 8 && (!seq.frame_mbs_only_flag || flags.field_pic_flag || seq.mb_adaptive_frame_field_flag)) {
+   if ((seq.chroma_format_idc != 1 || bit_depth > 8) && (!seq.frame_mbs_only_flag || flags.field_pic_flag || seq.mb_adaptive_frame_field_flag)) {
       return VA_STATUS_ERROR_UNIMPLEMENTED;
    }
-   uint32_t fourcc = bit_depth == 8 ? DRM_FORMAT_NV12 : DRM_FORMAT_P010;
+   uint32_t fourcc = seq.chroma_format_idc == 2 ? nv_fourcc_for_422_depth((uint8_t)bit_depth) : nv_fourcc_for_420_depth((uint8_t)bit_depth);
    if (pic->base.target->fourcc != fourcc) {
       return VA_STATUS_ERROR_INVALID_SURFACE;
    }

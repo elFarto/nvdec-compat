@@ -5,7 +5,9 @@
 
 #include "decode/h264.h"
 #include "driver.h"
+#include "fourcc.h"
 #include "nvdec/h264.h"
+#include "nvdec/h264_new_nvdec.h"
 #include "nvdec/h264_nvdec.h"
 #include "video/h264.h"
 #include "../src/common/msvld_h264.h"
@@ -113,18 +115,24 @@ static void check_attributes(nv_driver* drv)
     VASurfaceAttrib attrs[8];
     unsigned count = 8;
     CHECK(!nv_va_h264_ops.surface_attributes(&drv->profiles.hardware.codecs[NV_DECODE_CODEC_H264], attrs, &count));
-    CHECK(count == 4);
-    bool nv12 = false, p010 = false;
+    CHECK(count == 6);
+    bool nv12 = false, p010 = false, p208 = false, p210 = false;
     for (unsigned i = 0; i < count; ++i) {
         if (attrs[i].type == VASurfaceAttribPixelFormat) {
             uint32_t fourcc = (uint32_t)attrs[i].value.value.i;
             nv12 |= fourcc == VA_FOURCC_NV12;
             p010 |= fourcc == VA_FOURCC_P010;
+            p208 |= fourcc == VA_FOURCC_P208;
+            p210 |= fourcc == VA_FOURCC_P210;
         }
     }
-    CHECK(nv12 && p010);
+    CHECK(nv12 && p010 && p208 && p210);
     nv_decode_codec_caps low = drv->profiles.hardware.codecs[NV_DECODE_CODEC_H264];
     low.max_bit_depth = 8;
+    count = 8;
+    CHECK(!nv_va_h264_ops.surface_attributes(&low, attrs, &count));
+    CHECK(count == 4);
+    low.chroma = NV_DECODE_CHROMA_420;
     count = 8;
     CHECK(!nv_va_h264_ops.surface_attributes(&low, attrs, &count));
     CHECK(count == 3);
@@ -169,23 +177,118 @@ static void check_high10(nv_driver* drv, VASurfaceID target)
     free(ctx.state);
 }
 
+static void check_high422_setup(void)
+{
+    nv_layout_params params = {
+        .pitch_alignment = 64, .row_alignment = 32, .plane_alignment = 256, .allocation_alignment = 65536,
+    };
+    nv_picture_h264 pic = { .bit_depth = 10, .max_refs = 1 };
+    nvdec_h264_pic_s p = { .PicWidthInMbs = 40, .FrameHeightInMbs = 23, .chroma_format_idc = 2 };
+    p.pic_init_qp_minus26 = -3;
+    p.chroma_qp_index_offset = -2;
+    p.second_chroma_qp_index_offset = -2;
+    p.entropy_coding_mode_flag = 1;
+    p.deblocking_filter_control_present_flag = 1;
+    p.transform_8x8_mode_flag = 1;
+    nv_layout layout = {0};
+    CHECK(nv_layout_build(&params, 640, 384, DRM_FORMAT_P210, &layout) == 0);
+    uint8_t setup[NV_H264_NEW_SETUP_BYTES];
+    nv_h264_new_build_setup(setup, &pic, &p, &layout, 8976);
+    CHECK(setup[0x1c9] == 0x80 && setup[0x1ca] == 0);
+    CHECK(setup[0x1ce] == 0x24);
+    uint16_t pitch16 = 0;
+    memcpy(&pitch16, setup + 0x1d0, sizeof pitch16);
+    CHECK(pitch16 == 40);
+    CHECK(setup[0x1d8] == 0xaa);
+    CHECK(setup[0x1db] == 0x20);
+    uint64_t syntax = 0;
+    memcpy(&syntax, setup + 0x1de, sizeof syntax);
+    CHECK(((syntax >> 36) & 0x7f) == 0x7d);
+
+    /* 4:2:0 keeps the 6 * (bit_depth - 8) syntax adjustment. */
+    pic.bit_depth = 10;
+    p.chroma_format_idc = 1;
+    CHECK(nv_layout_build(&params, 640, 384, DRM_FORMAT_P010, &layout) == 0);
+    nv_h264_new_build_setup(setup, &pic, &p, &layout, 8976);
+    CHECK(setup[0x1ce] == 0x1c);
+    CHECK(setup[0x1db] == 0x10);
+    memcpy(&syntax, setup + 0x1de, sizeof syntax);
+    CHECK(((syntax >> 36) & 0x7f) == 0x71);
+}
+
+static void check_high422(nv_driver* drv, VASurfaceID nv16, VASurfaceID p210)
+{
+    for (unsigned depth = 8; depth <= 10; depth += 2) {
+        VASurfaceID target = depth == 8 ? nv16 : p210;
+        nv_va_context ctx = { .config.desc.profile = VAProfileH264High422,
+                              .config.desc.bit_depth = 10,
+                              .config.desc.chroma = NV_DECODE_CHROMA_422,
+                              .drv = drv, .codec = &nv_va_h264_ops, .width = 400, .height = 256 };
+        ctx.state = calloc(1, ctx.codec->state_size);
+        ctx.picture = calloc(1, ctx.codec->picture_size);
+        CHECK(ctx.state && ctx.picture);
+        nv_surface* surface = nv_va_surface_pool_get(&drv->surfaces, target);
+        CHECK(surface && surface->fourcc == (depth == 8 ? DRM_FORMAT_NV16 : DRM_FORMAT_P210));
+        nv_picture_h264* pic = (nv_picture_h264*)ctx.picture;
+        VAPictureParameterBufferH264 params = {
+            .picture_width_in_mbs_minus1 = 24, .picture_height_in_mbs_minus1 = 15,
+            .seq_fields.bits = { .chroma_format_idc = 2, .frame_mbs_only_flag = 1 },
+            .pic_fields.bits = { .reference_pic_flag = 1 },
+            .CurrPic = { .picture_id = target },
+            .num_ref_frames = 1,
+            .bit_depth_luma_minus8 = (uint8_t)(depth - 8),
+            .bit_depth_chroma_minus8 = (uint8_t)(depth - 8),
+        };
+        for (unsigned i = 0; i < NV_MAX_REFERENCES; ++i) {
+            params.ReferenceFrames[i].flags = VA_PICTURE_H264_INVALID;
+        }
+        ctx.picture->target = surface;
+        CHECK(!ctx.codec->begin(&ctx));
+        CHECK(!send_buffer(&ctx, VAPictureParameterBufferType, &params, sizeof params, 1));
+        CHECK(pic->bit_depth == depth && pic->setup.chroma_format_idc == 2);
+        CHECK(pic->intra_pic_flag && !pic->mbaff_stream);
+        CHECK(pic->setup.pic_init_qp_minus26 == 0 && pic->setup.FrameHeightInMbs == 16);
+        ctx.codec->release(&ctx, false);
+
+        /* High 4:2:2 is progressive-only in this backend. */
+        memset(ctx.picture, 0, ctx.codec->picture_size);
+        ctx.picture->target = nv_va_surface_pool_get(&drv->surfaces, target);
+        CHECK(ctx.picture->target);
+        params.seq_fields.bits.frame_mbs_only_flag = 0;
+        CHECK(send_buffer(&ctx, VAPictureParameterBufferType, &params, sizeof params, 1) == VA_STATUS_ERROR_UNIMPLEMENTED);
+        params.seq_fields.bits.frame_mbs_only_flag = 1;
+        params.bit_depth_luma_minus8 = 4;
+        params.bit_depth_chroma_minus8 = 4;
+        CHECK(send_buffer(&ctx, VAPictureParameterBufferType, &params, sizeof params, 1) == VA_STATUS_ERROR_UNIMPLEMENTED);
+        ctx.codec->release(&ctx, false);
+        surface_unref(ctx.picture->target);
+        surface_unref(surface);
+        free(ctx.picture);
+        free(ctx.state);
+    }
+}
+
 int main(void)
 {
     check_workspace();
-    static const uint32_t formats[] = { DRM_FORMAT_NV12, DRM_FORMAT_P010 };
+    static const uint32_t formats[] = {
+        DRM_FORMAT_NV12, DRM_FORMAT_P010, DRM_FORMAT_NV16, DRM_FORMAT_P210,
+    };
     rm_device dev = {0};
     dev.profile.surface_fourccs = formats;
-    dev.profile.surface_fourcc_count = 2;
+    dev.profile.surface_fourcc_count = 4;
     nv_driver drv = { .rm = &dev };
     drv.profiles.hardware.codecs[NV_DECODE_CODEC_H264] = (nv_decode_codec_caps){
         .supported = true, .max_width = 4096, .max_height = 4096,
         .max_surface_width = 4096, .max_surface_height = 4096,
         .max_bit_depth = 10,
+        .chroma = NV_DECODE_CHROMA_420 | NV_DECODE_CHROMA_422,
     };
     drv.profiles.frontend[NV_DECODE_CODEC_H264] = &nv_va_h264_ops;
     drv.profiles.backend[NV_DECODE_CODEC_H264] = &nv_h264_nvdec_ops;
+    CHECK(nv_h264_new_nvdec_ops.codec == NV_DECODE_CODEC_H264);
     check_attributes(&drv);
-    VASurfaceID ids[3], p010;
+    VASurfaceID ids[3], p010, nv16, p210;
     CHECK(!nv_va_surface_pool_init(&drv.surfaces));
     CHECK(!nv_va_surface_pool_create(&drv.surfaces, &drv,
                                      VA_RT_FORMAT_YUV420,
@@ -193,8 +296,16 @@ int main(void)
     CHECK(!nv_va_surface_pool_create(&drv.surfaces, &drv,
                                      VA_RT_FORMAT_YUV420_10,
                                      448, 288, NULL, 0, 1, &p010));
+    CHECK(!nv_va_surface_pool_create(&drv.surfaces, &drv,
+                                     VA_RT_FORMAT_YUV422,
+                                     448, 288, NULL, 0, 1, &nv16));
+    CHECK(!nv_va_surface_pool_create(&drv.surfaces, &drv,
+                                     VA_RT_FORMAT_YUV422_10,
+                                     448, 288, NULL, 0, 1, &p210));
     check_fields(&drv, ids[2]);
     check_high10(&drv, p010);
+    check_high422_setup();
+    check_high422(&drv, nv16, p210);
     nv_va_context ctx = { .config.desc.profile = VAProfileH264High, .config.desc.bit_depth = 8,
                           .drv = &drv, .codec = &nv_va_h264_ops, .width = 400, .height = 272 };
     ctx.picture = calloc(1, ctx.codec->picture_size);

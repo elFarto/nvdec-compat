@@ -84,9 +84,12 @@ The scratch offsets match the CUVID 620.85.02 layout:
   compatibility decoder leaves these zero and passes the 640×360 fixture, but
   the VA-API backend failed 1024×360 and 1920×1080 inter pictures with firmware
   error status 11 until it wrote the same words.
-- `reserved6` is `2` for P010/P012 on Blackwell, and the reserved 16-bit word
-  at `0xba` is `3` for 10-bit and `6` for 12-bit in CUVID traces. Setting these
-  values was required for correct 10-bit inter prediction; 8-bit uses `0`.
+- `reserved6` is `2` for P010/P012 and P210/P212 on Blackwell, and `9` for
+  8-bit NV12/NV16; the reserved 16-bit word at `0xba` (`reserved7`) is `0`, `3`
+  and `6` for 8/10/12-bit 4:2:0 and `1`, `4` and `7` for 8/10/12-bit 4:2:2 in
+  CUVID traces. Setting these values was required for correct high-bit-depth
+  inter prediction. The 4:2:2 scratch offsets match the 4:2:0 formulas for the
+  tested 640×360 10/12-bit streams; chroma planes retain the full coded height.
 - Scaling matrices are placed in a 1008-byte hardware block: 8 bytes of
   16×16/32×32 DC values, 8 reserved bytes, then the 4×4, 8×8, 16×16 and 32×32
   matrices in VA buffer order. The slice edge offset (`v3.HevcSliceEdgeOffset`)
@@ -94,17 +97,36 @@ The scratch offsets match the CUVID 620.85.02 layout:
 
 `VAProfileHEVCMain`, `VAProfileHEVCMain10` and `VAProfileHEVCMain12` are
 advertised when the hardware reports 4:2:0 support, the required NV12/P010/P012
-surface formats exist, and the measured capability depth permits them. HEVC
-4:2:2 and 4:4:4 profiles stay unadvertised because this implementation only
-handles 4:2:0.
+surface formats exist, and the measured capability depth permits them.
+`VAProfileHEVCMain422_10` and `VAProfileHEVCMain422_12` are additionally
+advertised on the Blackwell profile when P208/NV16, P210 and P212 surface
+formats are available. HEVC 4:4:4 profiles stay unadvertised.
+
+The VA surface names for 4:2:2 are semiplanar: P208/NV16 for 8 bit, P210 for
+10 bit and P212 for 12 bit. libva does not define the P210/P212 VA FourCC
+macros, so the driver carries guarded local definitions. Installed libdrm
+headers may also omit `DRM_FORMAT_P212`; the local fallback matches
+`nvidia-drm-format.h`. P212 uses the same 16-bit container and full-height
+UV layout as P210 with 12 valid MSBs.
 
 Verified on RTX 5070 (GB205), driver 620.85.02, decoder class CFB0: native EGL
 comparisons matched FFmpeg software output for the 12-frame 640×360 fixture,
 48-frame Main I/P/B with multiple references and weighted prediction, 398×258
 cropped Main, 1024×576 Main, 640×360 with default scaling lists, 24-frame Main10
-(P010) and 12-frame Main12 (P012), and 4-slice NVENC Main. These tests cover
-B-picture reordering, multiple short-term references, POC/difference mapping,
-scaling-list data, high bit depth, wider geometry, and the range-extension
-buffer layout used by Main12. Interlaced/field pictures, long-term references,
-tiles, and 4:2:2/4:4:4 remain unimplemented or unadvertised; WPP is accepted
-but not exercised by a dedicated fixture.
+(P010), 12-frame Main12 (P012), 16-frame 8-bit Main 4:2:2 (P208), 24-frame
+10-bit Main 4:2:2 (P210), 12-frame 12-bit Main 4:2:2 (P212), and 4-slice NVENC
+Main. The 4:2:2 fixtures include B pictures and multiple references. These
+tests cover B-picture reordering, multiple short-term references,
+POC/difference mapping, scaling-list data, high bit depth, 4:2:2 full-height
+chroma, wider geometry, and the range-extension buffer layout used by Main12.
+
+The FFmpeg 8.1 VA-API surface format table has no P208/P210/P212 entries. The
+hardware script therefore preloads a test-only probe that advertises the
+corresponding 422H/Y210/Y212 names to FFmpeg and translates the requested
+pixel-format attribute back to P208/P210/P212 at `vaCreateSurfaces`. The
+exported descriptor and sampled P208/P210/P212 planes remain the driver's
+native output. The script skips its 4:2:2 fixtures when `vainfo` does not
+report `VAProfileHEVCMain422_10`; set `NV_TEST_HIGH_422=1` to force them.
+Interlaced/field pictures, long-term references, tiles, and 4:4:4 remain
+unimplemented or unadvertised; WPP is accepted but not exercised by a
+dedicated fixture.

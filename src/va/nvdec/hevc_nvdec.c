@@ -63,7 +63,8 @@ static void hevc_nvdec_close(nv_decoder* dec) {
 static int hevc_nvdec_plan(const nv_decoder* dec, const nv_picture* picture, const nv_surface_alloc* dst, const nv_surface_alloc* display_dst,
                            nv_decode_plan* out) {
    const nv_picture_hevc* pic = (const nv_picture_hevc*)picture;
-   return nvdec_plan_420(dec, picture, dst, display_dst, nv_fourcc_for_420_depth(pic->bit_depth), out);
+   uint32_t fourcc = pic->chroma_format_idc == 2 ? nv_fourcc_for_422_depth(pic->bit_depth) : nv_fourcc_for_420_depth(pic->bit_depth);
+   return nvdec_plan_semiplanar(dec, picture, dst, display_dst, fourcc, out);
 }
 
 static void fill_ref_list(uint8_t out[16], const uint8_t* list, unsigned active, const unsigned* slots, unsigned ref_count) {
@@ -151,7 +152,7 @@ static int hevc_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const n
       return -EINVAL;
    }
    unsigned width = pic->setup.pic_width_in_luma_samples, height = pic->setup.pic_height_in_luma_samples;
-   uint32_t fourcc = nv_fourcc_for_420_depth(pic->bit_depth);
+   uint32_t fourcc = pic->chroma_format_idc == 2 ? nv_fourcc_for_422_depth(pic->bit_depth) : nv_fourcc_for_420_depth(pic->bit_depth);
    if (!width || !height || !fourcc || layout->fourcc != fourcc || !pic->tile_width_ctbs || !pic->tile_height_ctbs) {
       return -EINVAL;
    }
@@ -228,8 +229,8 @@ static int hevc_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const n
    p.v1.hevc_main10_444_ext.HevcFltAboveOffset = (uint32_t)flt_units;
    p.v1.hevc_main10_444_ext.HevcSaoAboveOffset = (uint32_t)sao_above_units;
    p.reserved6 = pic->bit_depth == 8 ? profile->video.native_nv12 : (profile->video.extended_setup ? 2 : 0);
-   /* Values from CUVID traces; 0, 3 and 6 for 8, 10 and 12-bit. */
-   p.reserved7 = (uint16_t)(3 * (pic->bit_depth - 8) / 2);
+   /* Values from CUVID traces: base depth code for 4:2:0, plus one for 4:2:2. */
+   p.reserved7 = (uint16_t)(3 * (pic->bit_depth - 8) / 2 + (pic->chroma_format_idc == 2 ? 1 : 0));
    p.pattern_id = 0;
    p.v3.slice_ec_mv_type = 1;
    p.v3.slice_ec_slice_type = p.IDR_picture_flag ? 1 : 0;

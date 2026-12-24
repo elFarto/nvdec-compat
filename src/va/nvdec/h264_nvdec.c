@@ -26,7 +26,7 @@ static int h264_nvdec_plan(const nv_decoder *dec, const nv_picture *picture,
                            nv_decode_plan *out)
 {
     const nv_picture_h264 *pic = (const nv_picture_h264 *)picture;
-    return nvdec_plan_420(dec, picture, dst, display_dst, nv_fourcc_for_420_depth(pic->bit_depth), out);
+    return nvdec_plan_semiplanar(dec, picture, dst, display_dst, nv_fourcc_for_420_depth(pic->bit_depth), out);
 }
 
 static int h264_decode(nv_decoder *dec, const nv_picture *picture,

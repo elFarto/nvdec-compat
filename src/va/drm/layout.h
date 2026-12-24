@@ -58,7 +58,10 @@ typedef struct nv_layout_params {
 const nv_format* nv_format_find(uint32_t fourcc);
 const nv_format* nv_format_table(size_t* count);
 uint32_t nv_fourcc_for_420_depth(uint8_t bit_depth);
+uint32_t nv_fourcc_for_422_depth(uint8_t bit_depth);
 bool nv_format_is_420_8_10_12(uint32_t fourcc);
+bool nv_format_is_422_8_10_12(uint32_t fourcc);
+bool nv_format_is_yuv_semiplanar(uint32_t fourcc);
 
 static inline bool nv_layout_covers(const nv_layout* layout, uint32_t width, uint32_t height) {
    return layout->width >= width && layout->height >= height;

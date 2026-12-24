@@ -7,7 +7,9 @@
 #include <va/va_drmcommon.h>
 
 #include "context.h"
+#include "drm/fourcc.h"
 #include "driver.h"
+#include "fourcc.h"
 #include "video/plan.h"
 #include "surface.h"
 
@@ -23,14 +25,15 @@ static int failures;
     } while (0)
 
 static const uint32_t test_formats[] = {
-    DRM_FORMAT_NV12, DRM_FORMAT_NV21, DRM_FORMAT_P010, DRM_FORMAT_YUV444,
+    DRM_FORMAT_NV12, DRM_FORMAT_NV21, DRM_FORMAT_NV16,
+    DRM_FORMAT_P010, DRM_FORMAT_P210, DRM_FORMAT_P212, DRM_FORMAT_YUV444,
 };
 
 static void init_device(rm_device *dev)
 {
     *dev = (rm_device){0};
     dev->profile.surface_fourccs = test_formats;
-    dev->profile.surface_fourcc_count = 4;
+    dev->profile.surface_fourcc_count = 7;
     dev->profile.max_surface_width = 4096;
     dev->profile.max_surface_height = 4096;
     pthread_mutex_init(&dev->rm_lock, NULL);
@@ -74,6 +77,37 @@ static void test_desc_parse(const rm_profile *profile)
     CHECK(nv_va_surface_desc_parse(profile, VA_RT_FORMAT_YUV444, 640, 360,
                                    attrs, 1, 0, &desc) == VA_STATUS_SUCCESS);
     CHECK(desc.fourcc == DRM_FORMAT_YUV444);
+
+    /* Semiplanar 4:2:2 maps P208/NV16, P210 and P212 to NV16/P210/P212. */
+    CHECK(nv_va_surface_desc_parse(profile, VA_RT_FORMAT_YUV422, 640, 360,
+                                   NULL, 0, 0, &desc) == VA_STATUS_SUCCESS);
+    CHECK(desc.fourcc == DRM_FORMAT_NV16);
+    CHECK(nv_va_surface_desc_parse(profile, VA_RT_FORMAT_YUV422_10, 640, 360,
+                                   NULL, 0, 0, &desc) == VA_STATUS_SUCCESS);
+    CHECK(desc.fourcc == DRM_FORMAT_P210);
+    CHECK(nv_va_surface_desc_parse(profile, VA_RT_FORMAT_YUV422_12, 640, 360,
+                                   NULL, 0, 0, &desc) == VA_STATUS_SUCCESS);
+    CHECK(desc.fourcc == DRM_FORMAT_P212);
+    attrs[0] = int_attr(VASurfaceAttribPixelFormat, VA_FOURCC_P208);
+    CHECK(nv_va_surface_desc_parse(profile, VA_RT_FORMAT_YUV422, 640, 360,
+                                   attrs, 1, 0, &desc) == VA_STATUS_SUCCESS);
+    CHECK(desc.fourcc == DRM_FORMAT_NV16);
+    attrs[0] = int_attr(VASurfaceAttribPixelFormat, VA_FOURCC('N', 'V', '1', '6'));
+    CHECK(nv_va_surface_desc_parse(profile, VA_RT_FORMAT_YUV422, 640, 360,
+                                   attrs, 1, 0, &desc) == VA_STATUS_SUCCESS);
+    CHECK(desc.fourcc == DRM_FORMAT_NV16);
+    attrs[0] = int_attr(VASurfaceAttribPixelFormat, VA_FOURCC_P210);
+    CHECK(nv_va_surface_desc_parse(profile, VA_RT_FORMAT_YUV422_10, 640, 360,
+                                   attrs, 1, 0, &desc) == VA_STATUS_SUCCESS);
+    CHECK(desc.fourcc == DRM_FORMAT_P210);
+    attrs[0] = int_attr(VASurfaceAttribPixelFormat, VA_FOURCC_P212);
+    CHECK(nv_va_surface_desc_parse(profile, VA_RT_FORMAT_YUV422_12, 640, 360,
+                                   attrs, 1, 0, &desc) == VA_STATUS_SUCCESS);
+    CHECK(desc.fourcc == DRM_FORMAT_P212);
+    attrs[0] = int_attr(VASurfaceAttribPixelFormat, VA_FOURCC_P210);
+    CHECK(nv_va_surface_desc_parse(profile, VA_RT_FORMAT_YUV422, 640, 360,
+                                   attrs, 1, 0, &desc) ==
+          VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT);
 
     uint64_t modifiers[] = {0x1234};
     VADRMFormatModifierList modifier_list = {
@@ -142,7 +176,7 @@ static void test_desc_parse(const rm_profile *profile)
     CHECK(nv_va_surface_desc_parse(profile, VA_RT_FORMAT_YUV420, 0, 360,
                                    NULL, 0, 0, &desc) ==
           VA_STATUS_ERROR_INVALID_PARAMETER);
-    CHECK(nv_va_surface_desc_parse(profile, VA_RT_FORMAT_YUV422, 640, 360,
+    CHECK(nv_va_surface_desc_parse(profile, VA_RT_FORMAT_RGB32, 640, 360,
                                    NULL, 0, 0, &desc) ==
           VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT);
     CHECK(nv_va_surface_desc_parse(profile, 0, 640, 360, NULL, 0, 0, &desc) ==
@@ -489,6 +523,23 @@ static void test_nv12_presentation(rm_device *dev)
     CHECK(spec.layout.modifier == DRM_FORMAT_MOD_LINEAR);
     surface.modifiers = modifiers;
     surface.modifier_count = 0;
+
+    /* 4:2:2 surfaces retain full chroma height in the tiled layout. */
+    surface.fourcc = DRM_FORMAT_P212;
+    CHECK(nv_presentation_default(&policy, &surface, &spec) == 0);
+    CHECK(spec.layout.fourcc == DRM_FORMAT_P212 && spec.image_kind == NV_IMAGE_BLOCK_LINEAR);
+    CHECK(spec.layout.modifier == policy.tiled_modifier);
+    CHECK(spec.layout.planes[0].pitch == 576 && spec.layout.planes[0].padded_rows == 192);
+    CHECK(spec.layout.planes[1].pitch == 576 && spec.layout.planes[1].padded_rows == 192);
+    CHECK(spec.layout.planes[1].offset == 576 * 192);
+    CHECK(nv_presentation_chroma(&policy, &spec.layout) == DRM_FORMAT_RG1616);
+    surface.fourcc = DRM_FORMAT_NV16;
+    CHECK(nv_presentation_default(&policy, &surface, &spec) == 0);
+    CHECK(spec.layout.fourcc == DRM_FORMAT_NV16 && spec.image_kind == NV_IMAGE_BLOCK_LINEAR);
+    CHECK(spec.layout.planes[0].pitch == 320 && spec.layout.planes[0].padded_rows == 192);
+    CHECK(spec.layout.planes[1].pitch == 320 && spec.layout.planes[1].padded_rows == 192);
+    CHECK(spec.layout.planes[1].offset == 320 * 192);
+    CHECK(nv_presentation_chroma(&policy, &spec.layout) == DRM_FORMAT_RG88);
     pthread_mutex_unlock(&surface.lock);
     pthread_mutex_destroy(&surface.lock);
 }

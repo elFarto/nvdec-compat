@@ -15,6 +15,9 @@ compare() {
         nv12) reference_pix_fmt=nv12; nv_test_format=nv12 ;;
         p010) reference_pix_fmt=p010le; nv_test_format=p010 ;;
         p012) reference_pix_fmt=p012le; nv_test_format=p012 ;;
+        p208) reference_pix_fmt=nv16; nv_test_format=p208 ;;
+        p210) reference_pix_fmt=p210le; nv_test_format=p210 ;;
+        p212) reference_pix_fmt=p212le; nv_test_format=p212 ;;
         *) echo "unknown format $format" >&2; exit 2 ;;
     esac
     ffmpeg -nostdin -v error -xerror -i "$input" -map 0:v:0 \
@@ -81,6 +84,33 @@ if [[ $high_depth == 1 ]]; then
     fi
 else
     echo "Skipping HEVC high-bit-depth fixtures (hardware does not advertise VAProfileHEVCMain10)" >&2
+fi
+
+high_422=${NV_TEST_HIGH_422:-}
+if [[ -z $high_422 ]] && command -v vainfo >/dev/null 2>&1; then
+    if LIBVA_DRIVER_NAME=nvidia LIBVA_DRIVERS_PATH="$build" \
+        vainfo --display drm --device "$node" 2>/dev/null | grep -q "VAProfileHEVCMain422_10"; then
+        high_422=1
+    else
+        high_422=0
+    fi
+fi
+if [[ $high_422 == 1 ]]; then
+    # The probe interposer maps P208/P210/P212 to the 4:2:2 fourcc names
+    # FFmpeg 8.1 knows so the same native EGL pixel checks can run.
+    encode main422_8 640x360 16 yuv422p main422-10 p208 \
+        'ref=2:bframes=2:b-adapt=0:keyint=16:min-keyint=16:scenecut=0'
+    encode main422_10 640x360 24 yuv422p10le main422-10 p210 \
+        'ref=3:bframes=3:b-adapt=0:keyint=24:min-keyint=24:scenecut=0'
+    if LIBVA_DRIVER_NAME=nvidia LIBVA_DRIVERS_PATH="$build" \
+        vainfo --display drm --device "$node" 2>/dev/null | grep -q "VAProfileHEVCMain422_12"; then
+        encode main422_12 640x360 12 yuv422p12le main422-12 p212 \
+            'ref=2:bframes=2:b-adapt=0:keyint=12:min-keyint=12:scenecut=0'
+    else
+        echo "Skipping HEVC Main 4:2:2 12 fixtures (hardware does not advertise VAProfileHEVCMain422_12)" >&2
+    fi
+else
+    echo "Skipping HEVC 4:2:2 fixtures (hardware does not advertise VAProfileHEVCMain422_10)" >&2
 fi
 
 # Multi-slice pictures are optional because the encoder is hardware-specific.

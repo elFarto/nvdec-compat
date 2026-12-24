@@ -21,13 +21,32 @@
 #include <va/va_drmcommon.h>
 #include <xf86drm.h>
 
+#ifndef DRM_FORMAT_P212
+#define DRM_FORMAT_P212 fourcc_code('P', '2', '1', '2')
+#endif
+#ifndef VA_FOURCC_P208
+#define VA_FOURCC_P208 VA_FOURCC('P', '2', '0', '8')
+#endif
+#ifndef VA_FOURCC_P210
+#define VA_FOURCC_P210 VA_FOURCC('P', '2', '1', '0')
+#endif
+#ifndef VA_FOURCC_P212
+#define VA_FOURCC_P212 VA_FOURCC('P', '2', '1', '2')
+#endif
+
 static unsigned visible_width = 640, visible_height = 360, frames = 36;
 static uint32_t expected_va_fourcc = VA_FOURCC_NV12;
 static uint32_t expected_drm_fourcc = DRM_FORMAT_NV12;
+static uint32_t fake_va_fourcc;
 static const char *format_name = "NV12";
 static unsigned bytes_per_sample = 1;
+static unsigned chroma_height_divisor = 2;
 static bool format_initialised;
 
+/* FFmpeg 8.1 maps only planar 422H and packed Y210/Y212. Translate those
+ * surface pixel formats in the test interposer so FFmpeg can request the
+ * driver's native semiplanar P208/P210/P212 surfaces without changing the
+ * exported bytes or the driver's format advertisement. */
 static void initialise_format(void)
 {
     if (format_initialised) {
@@ -40,6 +59,7 @@ static void initialise_format(void)
         expected_drm_fourcc = DRM_FORMAT_NV12;
         format_name = "NV12";
         bytes_per_sample = 1;
+        chroma_height_divisor = 2;
     } else if (!strcmp(format, "p010")) {
         expected_va_fourcc = VA_FOURCC_P010;
         expected_drm_fourcc = DRM_FORMAT_P010;
@@ -50,6 +70,27 @@ static void initialise_format(void)
         expected_drm_fourcc = DRM_FORMAT_P012;
         format_name = "P012";
         bytes_per_sample = 2;
+    } else if (!strcmp(format, "p208")) {
+        expected_va_fourcc = VA_FOURCC_P208;
+        expected_drm_fourcc = DRM_FORMAT_NV16;
+        fake_va_fourcc = VA_FOURCC_422H;
+        format_name = "P208";
+        bytes_per_sample = 1;
+        chroma_height_divisor = 1;
+    } else if (!strcmp(format, "p210")) {
+        expected_va_fourcc = VA_FOURCC_P210;
+        expected_drm_fourcc = DRM_FORMAT_P210;
+        fake_va_fourcc = VA_FOURCC_Y210;
+        format_name = "P210";
+        bytes_per_sample = 2;
+        chroma_height_divisor = 1;
+    } else if (!strcmp(format, "p212")) {
+        expected_va_fourcc = VA_FOURCC_P212;
+        expected_drm_fourcc = DRM_FORMAT_P212;
+        fake_va_fourcc = VA_FOURCC_Y212;
+        format_name = "P212";
+        bytes_per_sample = 2;
+        chroma_height_divisor = 1;
     } else {
         fprintf(stderr, "unknown NV_TEST_FORMAT %s\n", format);
         exit(EXIT_FAILURE);
@@ -137,6 +178,8 @@ static GLuint compile_shader(GLenum type, const char *source)
 static void sample_linear(EGLImage image, unsigned plane, unsigned width,
                           unsigned height, uint8_t *actual)
 {
+    const unsigned plane_width = visible_width >> plane;
+    const unsigned plane_height = plane ? visible_height / chroma_height_divisor : visible_height;
     static GLuint program;
     if (!program) {
         GLuint vs = compile_shader(GL_VERTEX_SHADER,
@@ -173,17 +216,17 @@ static void sample_linear(EGLImage image, unsigned plane, unsigned width,
     glBindFramebuffer(GL_FRAMEBUFFER, fb);
     glGenRenderbuffers(1, &rb);
     glBindRenderbuffer(GL_RENDERBUFFER, rb);
-    glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8, visible_width >> plane, visible_height >> plane);
+    glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8, plane_width, plane_height);
     glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, rb);
     CHECK(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
-    glViewport(0, 0, visible_width >> plane, visible_height >> plane);
+    glViewport(0, 0, plane_width, plane_height);
     glDrawArrays(GL_TRIANGLES, 0, 3);
-    uint8_t *rgba = malloc(visible_width * visible_height * 4);
+    uint8_t *rgba = malloc((size_t)plane_width * plane_height * 4);
     CHECK(rgba);
-    glReadPixels(0, 0, visible_width >> plane, visible_height >> plane, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    glReadPixels(0, 0, plane_width, plane_height, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
     CHECK(glGetError() == GL_NO_ERROR);
     unsigned channels = plane ? 2 : 1;
-    size_t pixels = (visible_width >> plane) * (visible_height >> plane);
+    size_t pixels = (size_t)plane_width * plane_height;
     for (size_t i = 0; i < pixels; ++i) {
         memcpy(actual + i * channels, rgba + i * 4, channels);
     }
@@ -205,6 +248,9 @@ static void check_plane(const VADRMPRIMESurfaceDescriptor *desc, unsigned plane)
     const uint64_t modifier = desc->objects[object].drm_format_modifier;
     CHECK(modifier == desc->objects[0].drm_format_modifier);
     CHECK(desc->layers[plane].num_planes == 1);
+    const unsigned plane_width = desc->width >> plane;
+    const unsigned plane_height = plane ? desc->height / chroma_height_divisor : desc->height;
+    const unsigned visible_plane_height = plane ? visible_height / chroma_height_divisor : visible_height;
     bool nvidia = strstr((const char *)glGetString(GL_VENDOR), "NVIDIA") != NULL;
     uint32_t uv = bytes_per_sample == 1 ? (nvidia ? DRM_FORMAT_RG88 : DRM_FORMAT_GR88)
                                         : (fourcc_mod_is_vendor(modifier, NVIDIA) ? DRM_FORMAT_RG1616 : DRM_FORMAT_GR1616);
@@ -216,8 +262,8 @@ static void check_plane(const VADRMPRIMESurfaceDescriptor *desc, unsigned plane)
         CHECK(desc->objects[object].size && !(desc->objects[object].size & 0xffff));
     }
     const EGLAttrib attrs[] = {
-        EGL_WIDTH, desc->width >> plane,
-        EGL_HEIGHT, desc->height >> plane,
+        EGL_WIDTH, plane_width,
+        EGL_HEIGHT, plane_height,
         EGL_LINUX_DRM_FOURCC_EXT, desc->layers[plane].drm_format,
         EGL_DMA_BUF_PLANE0_FD_EXT, desc->objects[object].fd,
         EGL_DMA_BUF_PLANE0_OFFSET_EXT, desc->layers[plane].offset[0],
@@ -232,12 +278,12 @@ static void check_plane(const VADRMPRIMESurfaceDescriptor *desc, unsigned plane)
         fprintf(stderr, "plane %u EGL error %#x\n", plane, eglGetError());
     }
     CHECK(image);
-    size_t bytes = (size_t)((visible_width * visible_height) >> plane) * bytes_per_sample;
+    size_t bytes = (size_t)visible_width * visible_height * bytes_per_sample / (plane ? chroma_height_divisor : 1);
     uint8_t *actual = malloc(bytes), *expected = malloc(bytes);
     CHECK(actual && expected);
     glPixelStorei(GL_PACK_ALIGNMENT, 1);
     if (modifier == DRM_FORMAT_MOD_LINEAR) {
-        sample_linear(image, plane, desc->width >> plane, desc->height >> plane, actual);
+        sample_linear(image, plane, plane_width, plane_height, actual);
     } else {
         GLuint texture;
         glGenTextures(1, &texture);
@@ -254,7 +300,7 @@ static void check_plane(const VADRMPRIMESurfaceDescriptor *desc, unsigned plane)
                                GL_TEXTURE_2D, texture, 0);
         CHECK(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
 
-        glReadPixels(0, 0, visible_width >> plane, visible_height >> plane,
+        glReadPixels(0, 0, visible_width >> plane, visible_plane_height,
                      plane ? GL_RG : GL_RED,
                      bytes_per_sample == 2 ? GL_UNSIGNED_SHORT : GL_UNSIGNED_BYTE,
                      actual);
@@ -404,13 +450,73 @@ VAStatus vaExportSurfaceHandle(VADisplay dpy, VASurfaceID id, uint32_t type,
 
 /* Exercise independent context limits, allocation geometry and coded size
  * without changing the bitstream or the driver's production entry points. */
+VAStatus vaQueryImageFormats(VADisplay dpy, VAImageFormat *format_list,
+                             int *num_formats)
+{
+    initialise_format();
+    typeof(&vaQueryImageFormats) real = dlsym(RTLD_NEXT, "vaQueryImageFormats");
+    CHECK(real);
+    VAStatus status = real(dpy, format_list, num_formats);
+    if (status == VA_STATUS_SUCCESS && format_list && fake_va_fourcc) {
+        for (int i = 0; i < *num_formats; ++i) {
+            if (format_list[i].fourcc == expected_va_fourcc) {
+                format_list[i].fourcc = fake_va_fourcc;
+            }
+        }
+    }
+    return status;
+}
+
+VAStatus vaQuerySurfaceAttributes(VADisplay dpy, VAConfigID config,
+                                  VASurfaceAttrib *attrib_list,
+                                  unsigned int *num_attribs)
+{
+    initialise_format();
+    typeof(&vaQuerySurfaceAttributes) real = dlsym(RTLD_NEXT, "vaQuerySurfaceAttributes");
+    CHECK(real);
+    VAStatus status = real(dpy, config, attrib_list, num_attribs);
+    if (status == VA_STATUS_SUCCESS && attrib_list && fake_va_fourcc) {
+        for (unsigned i = 0; i < *num_attribs; ++i) {
+            if (attrib_list[i].type == VASurfaceAttribPixelFormat &&
+                attrib_list[i].value.type == VAGenericValueTypeInteger &&
+                (uint32_t)attrib_list[i].value.value.i == expected_va_fourcc) {
+                attrib_list[i].value.value.i = (int)fake_va_fourcc;
+            }
+        }
+    }
+    return status;
+}
+
 VAStatus vaCreateSurfaces(VADisplay dpy, unsigned format, unsigned width,
                           unsigned height, VASurfaceID *ids, unsigned count,
                           VASurfaceAttrib *attrs, unsigned num_attrs)
 {
     typeof(&vaCreateSurfaces) real = dlsym(RTLD_NEXT, "vaCreateSurfaces");
     CHECK(real);
+    initialise_format();
     if (!getenv("NV_TEST_PADDED")) {
+        if (fake_va_fourcc && attrs && num_attrs) {
+            for (unsigned i = 0; i < num_attrs; ++i) {
+                if (attrs[i].type == VASurfaceAttribPixelFormat &&
+                    attrs[i].value.type == VAGenericValueTypeInteger &&
+                    (uint32_t)attrs[i].value.value.i == fake_va_fourcc) {
+                    VASurfaceAttrib *copy = malloc(num_attrs * sizeof *copy);
+                    CHECK(copy);
+                    memcpy(copy, attrs, num_attrs * sizeof *copy);
+                    for (unsigned j = 0; j < num_attrs; ++j) {
+                        if (copy[j].type == VASurfaceAttribPixelFormat &&
+                            copy[j].value.type == VAGenericValueTypeInteger &&
+                            (uint32_t)copy[j].value.value.i == fake_va_fourcc) {
+                            copy[j].value.value.i = (int)expected_va_fourcc;
+                        }
+                    }
+                    VAStatus status = real(dpy, format, width, height, ids, count,
+                                           copy, num_attrs);
+                    free(copy);
+                    return status;
+                }
+            }
+        }
         return real(dpy, format, width, height, ids, count, attrs, num_attrs);
     }
     /* FFmpeg can request additional targets lazily. Supply them from a

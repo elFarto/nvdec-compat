@@ -20,6 +20,7 @@ typedef struct nvdec_config {
    bool wide_addresses; /* VP8 and AV1 two-word address packets */
    bool extended_setup; /* AV1 and high-bit-depth VP9 layout fields */
    bool vp9_firmware_parser;
+   bool chroma_422; /* H.264 High 4:2:2 and HEVC Main 4:2:2 */
 } nvdec_config;
 
 enum rm_profile_kind {

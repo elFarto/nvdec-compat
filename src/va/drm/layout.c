@@ -1,6 +1,6 @@
 #include "layout.h"
 
-#include <drm_fourcc.h>
+#include "fourcc.h"
 #include <errno.h>
 #include <stdbool.h>
 
@@ -64,6 +64,13 @@ static const nv_format formats[] = {
         .planes = {NV_PLANE(1, 2, 1, 1), NV_PLANE(2, 2, 2, 1)},
     },
     {
+        .fourcc = DRM_FORMAT_P212,
+        .bit_depth = 12,
+        .container_bits = 16,
+        .plane_count = 2,
+        .planes = {NV_PLANE(1, 2, 1, 1), NV_PLANE(2, 2, 2, 1)},
+    },
+    {
         .fourcc = DRM_FORMAT_YUV420,
         .bit_depth = 8,
         .container_bits = 8,
@@ -108,8 +115,29 @@ uint32_t nv_fourcc_for_420_depth(uint8_t bit_depth) {
    }
 }
 
+uint32_t nv_fourcc_for_422_depth(uint8_t bit_depth) {
+   switch (bit_depth) {
+      case 8:
+         return DRM_FORMAT_NV16;
+      case 10:
+         return DRM_FORMAT_P210;
+      case 12:
+         return DRM_FORMAT_P212;
+      default:
+         return 0;
+   }
+}
+
 bool nv_format_is_420_8_10_12(uint32_t fourcc) {
    return fourcc == DRM_FORMAT_NV12 || fourcc == DRM_FORMAT_P010 || fourcc == DRM_FORMAT_P012;
+}
+
+bool nv_format_is_422_8_10_12(uint32_t fourcc) {
+   return fourcc == DRM_FORMAT_NV16 || fourcc == DRM_FORMAT_P210 || fourcc == DRM_FORMAT_P212;
+}
+
+bool nv_format_is_yuv_semiplanar(uint32_t fourcc) {
+   return nv_format_is_420_8_10_12(fourcc) || nv_format_is_422_8_10_12(fourcc);
 }
 
 static bool add_overflow(uint64_t a, uint64_t b, uint64_t* out) {

@@ -37,10 +37,12 @@ static const nv_va_profile_desc profile_descs[] = {
     PROFILE_DESC(VAProfileVP9Profile2, NV_DECODE_CODEC_VP9, 10, NV_DECODE_CHROMA_420, VA_RT_FORMAT_YUV420_10 | VA_RT_FORMAT_YUV420_12),
     PROFILE_DESC(VAProfileVP9Profile3, NV_DECODE_CODEC_VP9, 10, NV_DECODE_CHROMA_444, VA_RT_FORMAT_YUV444_10 | VA_RT_FORMAT_YUV444_12),
     PROFILE_DESC(VAProfileHEVCMain12, NV_DECODE_CODEC_HEVC, 12, NV_DECODE_CHROMA_420, VA_RT_FORMAT_YUV420_12),
+    PROFILE_DESC(VAProfileHEVCMain422_10, NV_DECODE_CODEC_HEVC, 10, NV_DECODE_CHROMA_422, VA_RT_FORMAT_YUV422 | VA_RT_FORMAT_YUV422_10),
+    PROFILE_DESC(VAProfileHEVCMain422_12, NV_DECODE_CODEC_HEVC, 12, NV_DECODE_CHROMA_422, VA_RT_FORMAT_YUV422_12),
     PROFILE_DESC(VAProfileAV1Profile0, NV_DECODE_CODEC_AV1, 8, NV_DECODE_CHROMA_420, VA_RT_FORMAT_YUV420 | VA_RT_FORMAT_YUV420_10),
     PROFILE_DESC(VAProfileAV1Profile1, NV_DECODE_CODEC_AV1, 8, NV_DECODE_CHROMA_444, VA_RT_FORMAT_YUV444 | VA_RT_FORMAT_YUV444_10),
     PROFILE_DESC(VAProfileH264High10, NV_DECODE_CODEC_H264, 10, NV_DECODE_CHROMA_420, VA_RT_FORMAT_YUV420_10),
-    PROFILE_DESC(VAProfileH264High422, NV_DECODE_CODEC_H264, 10, NV_DECODE_CHROMA_422, VA_RT_FORMAT_YUV422_10),
+    PROFILE_DESC(VAProfileH264High422, NV_DECODE_CODEC_H264, 10, NV_DECODE_CHROMA_422, VA_RT_FORMAT_YUV422 | VA_RT_FORMAT_YUV422_10),
 };
 
 #undef PROFILE_DESC
@@ -125,6 +127,11 @@ int nv_va_profiles_resolve(nv_va_profiles* out, const rm_profile* profile, const
       return -EINVAL;
    }
    *out = (nv_va_profiles){.hardware = *decode_caps};
+   if (!profile->video.chroma_422) {
+      for (unsigned i = 0; i < NV_DECODE_CODEC_COUNT; ++i) {
+         out->hardware.codecs[i].chroma &= ~NV_DECODE_CHROMA_422;
+      }
+   }
    static const nv_va_codec_ops* const adapters[NV_DECODE_CODEC_COUNT] = {
        [NV_DECODE_CODEC_MPEG2] = &nv_va_mpeg2_ops, [NV_DECODE_CODEC_MPEG4] = &nv_va_mpeg4_ops, [NV_DECODE_CODEC_VC1] = &nv_va_vc1_ops,
        [NV_DECODE_CODEC_H264] = &nv_va_h264_ops,   [NV_DECODE_CODEC_HEVC] = &nv_va_hevc_ops, [NV_DECODE_CODEC_VP8] = &nv_va_vp8_ops,
@@ -142,7 +149,7 @@ int nv_va_profiles_resolve(nv_va_profiles* out, const rm_profile* profile, const
 
    for (size_t i = 0; i < sizeof profile_descs / sizeof *profile_descs; ++i) {
       const nv_va_profile_desc* desc = &profile_descs[i];
-      const nv_decode_codec_caps* codec = &decode_caps->codecs[desc->codec];
+      const nv_decode_codec_caps* codec = &out->hardware.codecs[desc->codec];
       if (!out->frontend[desc->codec] || !codec->supported || codec->max_bit_depth < desc->bit_depth || (codec->chroma & desc->chroma) != desc->chroma ||
           !supported_rt_formats(profile, desc->rt_formats)) {
          continue;
