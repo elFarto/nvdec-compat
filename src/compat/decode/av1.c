@@ -107,7 +107,7 @@ static void bind_av1_references(const struct av1_stream_picture *picture, struct
         return;
 
     /* Firmware motion-field inputs follow AV1 projection order. */
-    enum { LAST, LAST2, GOLDEN = 3, BWDREF, ALTREF2, ALTREF };
+    enum { LAST, LAST2, GOLDEN = 3, BWDREF, ALTREF2, ALTREF, MAX_FRAME_DISTANCE = 31 };
     static const unsigned candidates[] = {LAST, BWDREF, ALTREF2, ALTREF, LAST2};
     unsigned type[3] = {0}, count = 0, backward = 0;
     for (unsigned i = 0; i < sizeof candidates / sizeof *candidates && count < 3; ++i) {
@@ -116,7 +116,8 @@ static void bind_av1_references(const struct av1_stream_picture *picture, struct
             continue;
         const struct av1_reconstruction *ref = &input->frames[id - 1];
         int distance = order_distance(frame->order_hint, ref->order_hint, bits);
-        if ((r == LAST && ref->ref_hints[ALTREF] == frame->ref_hints[GOLDEN]) ||
+        if (distance > MAX_FRAME_DISTANCE || distance < -MAX_FRAME_DISTANCE ||
+            (r == LAST && ref->ref_hints[ALTREF] == frame->ref_hints[GOLDEN]) ||
             (r >= BWDREF && (distance >= 0 || backward == 2)) || (r == LAST2 && backward == 2) ||
             ref->intra || ref->coded_mi_cols != frame->coded_mi_cols)
             continue;

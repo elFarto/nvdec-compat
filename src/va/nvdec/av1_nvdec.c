@@ -22,7 +22,8 @@ enum {
    GLOBAL_MODEL_OFFSET = 0x1300,
    FILM_GRAIN_OFFSET = 0x1400,
    STATUS_OFFSET = 0x4700,
-   FILTER_UNKNOWN_BYTES = 0x1e00,
+   FILTER_WIDTH_STRIDE = 0x500,
+   MAX_FRAME_DISTANCE = 31,
    STATE_SLOTS = 32,
    GPTIMER_CYCLES = 0x04d3f640,
 };
@@ -67,6 +68,10 @@ typedef struct av1_state {
 
 static uint64_t align_unit(uint64_t bytes) {
    return (bytes + UNIT - 1) & ~(uint64_t)(UNIT - 1);
+}
+
+static unsigned width_units(unsigned width) {
+   return (width + 127) / 128 + 1;
 }
 
 static int av1_nvdec_open(nv_decoder* dec) {
@@ -129,7 +134,10 @@ static void scratch_layout_build(av1_scratch_layout* l, const av1_aux_layout* au
    l->fgs_vert = l->lr_vert + AV1_LR_LEFT_BUF_SIZE(aux->height);
    l->filter_size = l->fgs_vert + AV1_FGS_LEFT_BUF_SIZE(aux->height);
    l->filter_unknown = l->filter + l->filter_size;
-   uint64_t off = l->filter + l->filter_size + FILTER_UNKNOWN_BYTES;
+   /* CUVID's width-scaled tail before the intra-top buffer. The same count
+    * fills extended setup byte 0x244. */
+   uint64_t tail = (uint64_t)FILTER_WIDTH_STRIDE * width_units(aux->width);
+   uint64_t off = l->filter + l->filter_size + tail;
    l->intra_top = align_unit(off);
    off = l->intra_top + AV1_INTRA_TOP_BUF_SIZE;
    l->stream = align_unit(off);
@@ -400,7 +408,7 @@ static int av1_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
    desc.current_frame.stride[0] = desc.current_frame.stride[1] = (unsigned short)stride_units;
    desc.current_frame.frame_buffer_idx = 0;
    if (profile->video.extended_setup) {
-      desc.reserved12 = pic->bit_depth == 8 && desc.allow_intrabc ? UINT16_MAX : 0;
+      desc.reserved12 = UINT16_MAX;
       desc.reserved_stat = pic->bit_depth == 8 ? 9 : 50;
    } else {
       desc.reserved12 = 0;
@@ -441,7 +449,8 @@ static int av1_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
             continue;
          }
          int distance = relative_distance(pic->order_hint, ref->order_hint, bits);
-         if ((r == LAST && ref->ref_hints[ALTREF] == active_hints[GOLDEN]) ||
+         if (distance > MAX_FRAME_DISTANCE || distance < -MAX_FRAME_DISTANCE ||
+             (r == LAST && ref->ref_hints[ALTREF] == active_hints[GOLDEN]) ||
              (r >= BWDREF && (distance >= 0 || backward == 2)) || (r == LAST2 && backward == 2) || ref->intra ||
              ref->coded_mi_cols != current_mi_cols) {
             continue;
@@ -468,8 +477,8 @@ static int av1_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
 
    memset(mem, 0, SETUP_BYTES);
    memcpy(mem, &desc, sizeof desc);
-   if (profile->video.extended_setup && (pic->bit_depth == 10 || !pic->frame_is_intra)) {
-      mem[0x244] = 6;
+   if (profile->video.extended_setup) {
+      mem[0x244] = (unsigned char)width_units(width);
    }
    AV1TileInfo_OLD* tiles = (void*)(mem + TILE_OFFSET);
    uint32_t start = 0;

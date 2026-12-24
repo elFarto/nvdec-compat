@@ -88,7 +88,7 @@ The direct compatibility suite decodes both moving IVF fixtures on the RTX 5070 
 
 - Luma and chroma methods for slots 0–6 bind the seven named references. Slot 8 binds the new reconstruction. Decode order follows the stream, and output follows `show_frame` and `show_existing_frame`.
 - Each reconstruction keeps separate CDF, temporal motion-vector and segmentation buffers. The CDF read address selects a default seed or the saved output identified by the parser's CDF lineage. The CDF write address is distinct from the read address. Segmentation reads use the primary reference's saved map. If segmentation is enabled and a frame inherits the map without updating it, the reconstruction retains the prior map's identity. The segmentation fixture uses libaom variance AQ to exercise these bindings with active segmentation. The NVDEC descriptor stores the magnitude of a negative ALT_Q delta in the feature table and sets the corresponding bit in `segment_quant_sign`.
-- The temporal motion-field descriptors use the saved source picture's order hint relative to that source's own seven reference hints. The tested CFB0 path follows AV1 projection order, suppresses LAST for an overlay and allows at most two backward projections. LAST2 can fill a remaining slot if fewer than two backward sources have been selected. [AV1 motion-field estimation](https://aomediacodec.github.io/av1-spec/#motion-field-estimation-process)
+- The temporal motion-field descriptors use the saved source picture's order hint relative to that source's own seven reference hints. The tested CFB0 path follows AV1 projection order, suppresses LAST for an overlay, allows at most two backward projections and omits sources more than `MAX_FRAME_DISTANCE` (31) order hints away. LAST2 can fill a remaining slot if fewer than two backward sources have been selected. [AV1 motion-field estimation](https://aomediacodec.github.io/av1-spec/#motion-field-estimation-process)
 - When a tile is shorter than 16 bytes, pad the backing stream to 16 bytes and report that length in the descriptor. Keep the tile record's end offset at the original tile length. The moving fixtures include a short tile that exercises this difference.
 
 The test harness retains at most 32 reconstructions and performs synchronized CPU readback for comparison. The verified scope is 640×360 single-tile AV1 Main 4:2:0 at 8 and 10 bits, using the tested CFB0 firmware and initial CDF categories 2 and 3. Other profiles and tile layouts and direct AV1 DMA-BUF presentation need separate verification.
@@ -139,11 +139,23 @@ checked-in compatibility fixtures; categories 0 and 1 match the CPU helper in
 client (FFmpeg) into a display of a retained surface, matching the other VA
 consumers.
 
+On Blackwell extended setup, CUVID writes byte `+0x244` and the tail between
+the filter scratch and intra-top buffer from
+`width_units = (coded_width + 127) / 128 + 1`. Byte `+0x244` stores that count
+and the tail is `0x500 * width_units` bytes. The earlier 640-wide constants
+failed firmware parsing with `error_status = 13` at 1024, 1280 and 1920 wide.
+CUVID also sets `reserved12` to `0xffff` for 8- and 10-bit pictures on this
+firmware. Temporal motion-field sources farther than 31 order hints from the
+current picture are omitted; keeping one in the descriptor also caused
+`error_status = 13` on a 1080p hidden frame.
+
 `tests/check-va-av1.sh` exercises both infrastructure paths through FFmpeg's
 VA-API AV1 decoder and the native NV12/P010 EGL comparator. On RTX 5070 with
 driver 620.85.02 it matched dav1d exactly for the 8-bit and 10-bit keyframes,
 both 26-coded/24-display moving streams, segmentation, temporal segmentation
-and loop restoration fixtures, plus generated 284×160, 398×258 and
-split-plane streams, quantizer categories 0 and 1, a 2×2 tile grid and
-10-bit small output. Super-resolution and film grain are not enabled in the
-initial VA backend and are not covered by that script.
+and loop restoration fixtures, plus generated 284×160, 398×258, 1024×576
+8/10-bit and split-plane streams, quantizer categories 0 and 1, a 2×2 tile
+grid and 10-bit small output. A full 1920×1080 8-bit AV1 WebM decoded
+without error, and its first 100 displayed frames matched dav1d in the EGL
+comparator. Super-resolution and film grain are not enabled in the initial VA
+backend and are not covered by that script.

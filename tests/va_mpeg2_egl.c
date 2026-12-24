@@ -57,12 +57,14 @@ static void initialise_format(void)
     const char *format = getenv("NV_TEST_FORMAT");
     if (!format || !strcmp(format, "nv12")) {
         expected_va_fourcc = VA_FOURCC_NV12;
+        expected_export_va_fourcc = VA_FOURCC_NV12;
         expected_drm_fourcc = DRM_FORMAT_NV12;
         format_name = "NV12";
         bytes_per_sample = 1;
         chroma_height_divisor = 2;
     } else if (!strcmp(format, "p010")) {
         expected_va_fourcc = VA_FOURCC_P010;
+        expected_export_va_fourcc = VA_FOURCC_P010;
         expected_drm_fourcc = DRM_FORMAT_P010;
         format_name = "P010";
         bytes_per_sample = 2;
@@ -74,6 +76,7 @@ static void initialise_format(void)
         bytes_per_sample = 2;
     } else if (!strcmp(format, "p208")) {
         expected_va_fourcc = VA_FOURCC_P208;
+        expected_export_va_fourcc = VA_FOURCC_P208;
         expected_drm_fourcc = DRM_FORMAT_NV16;
         fake_va_fourcc = VA_FOURCC_422H;
         format_name = "P208";
@@ -81,6 +84,7 @@ static void initialise_format(void)
         chroma_height_divisor = 1;
     } else if (!strcmp(format, "p210")) {
         expected_va_fourcc = VA_FOURCC_P210;
+        expected_export_va_fourcc = VA_FOURCC_P210;
         expected_drm_fourcc = DRM_FORMAT_P210;
         fake_va_fourcc = VA_FOURCC_Y210;
         format_name = "P210";
@@ -88,6 +92,7 @@ static void initialise_format(void)
         chroma_height_divisor = 1;
     } else if (!strcmp(format, "p212")) {
         expected_va_fourcc = VA_FOURCC_P212;
+        expected_export_va_fourcc = VA_FOURCC_P212;
         expected_drm_fourcc = DRM_FORMAT_P212;
         fake_va_fourcc = VA_FOURCC_Y212;
         format_name = "P212";

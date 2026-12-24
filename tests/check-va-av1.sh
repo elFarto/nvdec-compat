@@ -79,6 +79,7 @@ encode padded 398x258 12 32 nv12
 encode category0 640x360 6 5 nv12
 encode category1 640x360 6 20 nv12
 encode tiles 640x360 8 32 nv12 -aom-params tile-columns=1:tile-rows=1
+encode hd 1024x576 6 32 nv12
 
 if [[ -f samples/compat/av1-inter-8bit.ivf ]]; then
     compare samples/compat/av1-inter-8bit.ivf 640x360 24 nv12 split
@@ -96,6 +97,7 @@ if [[ -z $high_depth ]] && command -v vainfo >/dev/null 2>&1; then
 fi
 if [[ $high_depth == 1 ]]; then
     encode small-10bit 284x160 10 32 p010
+    encode hd-10bit 1024x576 6 32 p010
 else
     echo "Skipping AV1 10-bit extra fixture (hardware does not advertise VAProfileAV1Profile0)" >&2
 fi
