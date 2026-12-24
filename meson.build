@@ -181,7 +181,9 @@ decoder_sources = files(
   'src/va/nvdec/mpeg2_mspdec.c',
   'src/va/nvdec/vp8_nvdec.c',
   'src/va/nvdec/vp9_nvdec.c',
+  'src/va/nvdec/av1_nvdec.c',
   'src/common/vp9_probs.c',
+  'src/common/av1_cdf.c',
 )
 va_sources = files(
   'src/common/bitreader.c',
@@ -194,6 +196,7 @@ va_sources = files(
   'src/va/va/decode/hevc.c',
   'src/va/va/decode/vp8.c',
   'src/va/va/decode/vp9.c',
+  'src/va/va/decode/av1.c',
   'src/va/va/buffer.c',
   'src/va/va/context.c',
   'src/va/va/submit.c',
@@ -322,6 +325,16 @@ test('va-vp8', executable('va-vp8',
 ))
 test('va-vp9', executable('va-vp9',
   'tests/va_vp9.c', va_sources,
+  include_directories: [include_directories('src/va', 'src/va/va', 'src/common'), nv_headers],
+  c_args: ['-D_GNU_SOURCE'],
+  dependencies: [
+    dependency('libva'),
+    dependency('threads'),
+    dependency('libdrm'),
+  ],
+))
+test('va-av1', executable('va-av1',
+  'tests/va_av1.c', va_sources,
   include_directories: [include_directories('src/va', 'src/va/va', 'src/common'), nv_headers],
   c_args: ['-D_GNU_SOURCE'],
   dependencies: [

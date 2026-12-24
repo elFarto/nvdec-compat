@@ -114,3 +114,36 @@ The generated 8-bit `av1-grain.ivf` uses libaom’s film-grain test preset 1 on 
 The generated 10-bit `av1-grain-10bit.ivf` uses libaom’s film-grain test preset 2. The suite requires the overlap flag on every displayed frame, including redisplays. All 24 displayed P010 frames and their 24 grain-free reconstructions matched dav1d byte for byte on the same GPU and driver. Six displays reused retained pictures through `show_existing_frame`. The existing NVDEC grain setup and surface bindings also worked at 10 bits.
 
 An exploratory SVT-AV1 stream with overlap enabled differed on one displayed frame. That frame also differed before grain synthesis, with 6,058 differing bytes in its grain-free reconstruction. The underlying reconstruction difference remains unresolved.
+
+## VA-API backend
+
+The VA-API frontend in [src/va/va/decode/av1.c](../src/va/va/decode/av1.c)
+accepts `VADecPictureParameterBufferAV1` and per-tile slice parameters and
+data, including tile groups submitted in either order. It validates AV1 Main
+8/10-bit 4:2:0 frames, accumulates tiles into canonical raster order and
+rejects super-resolution, film grain, large-scale tile and monochrome inputs.
+The backend in [src/va/nvdec/av1_nvdec.c](../src/va/nvdec/av1_nvdec.c)
+keeps persistent CDF, temporal motion-vector and segmentation buffers per
+reconstruction in decoder auxiliary memory, while per-frame descriptor,
+filter, stream and scratch buffers remain in the reusable job mapping. It
+follows the compatibility path for reference bindings, the seven active
+references, primary-reference state inheritance, temporal motion-field
+projection, skip mode, segmentation, loop restoration, global motion and
+multi-tile records. Blackwell uses the two-word non-incrementing address
+packets; C9B0/C7B0 use one 256-byte-unit word per address.
+
+All four AV1 default coefficient CDF categories are shared in
+[src/common/av1_cdf.c](../src/common/av1_cdf.c). Categories 2 and 3 match the
+checked-in compatibility fixtures; categories 0 and 1 match the CPU helper in
+`libvdpau_nvidia.so` 620.85.02. `show_existing_frame` remains expanded by the
+client (FFmpeg) into a display of a retained surface, matching the other VA
+consumers.
+
+`tests/check-va-av1.sh` exercises both infrastructure paths through FFmpeg's
+VA-API AV1 decoder and the native NV12/P010 EGL comparator. On RTX 5070 with
+driver 620.85.02 it matched dav1d exactly for the 8-bit and 10-bit keyframes,
+both 26-coded/24-display moving streams, segmentation, temporal segmentation
+and loop restoration fixtures, plus generated 284×160, 398×258 and
+split-plane streams, quantizer categories 0 and 1, a 2×2 tile grid and
+10-bit small output. Super-resolution and film grain are not enabled in the
+initial VA backend and are not covered by that script.

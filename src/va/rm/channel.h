@@ -101,6 +101,7 @@ typedef struct nv_cmd_writer {
 
 void channel_writer_init(nv_cmd_writer* writer, uint32_t* words, size_t capacity);
 int channel_write_packet(nv_cmd_writer* writer, uint32_t subch, uint32_t method, const uint32_t* data, uint32_t count);
+int channel_write_nonincr(nv_cmd_writer* writer, uint32_t subch, uint32_t method, const uint32_t* data, uint32_t count);
 int channel_encode_set_object(nv_channel* ch, nv_cmd_writer* writer, uint32_t subch, uint32_t class_engine_id);
 int channel_encode_semaphore(nv_channel* ch, nv_cmd_writer* writer, uint32_t subch, enum nv_semaphore_method method, enum nv_semaphore_op op, uint64_t address,
                              uint32_t value);

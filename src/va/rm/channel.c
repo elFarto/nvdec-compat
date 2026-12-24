@@ -87,6 +87,20 @@ int channel_write_packet(nv_cmd_writer* writer, uint32_t subch, uint32_t method,
    return 0;
 }
 
+int channel_write_nonincr(nv_cmd_writer* writer, uint32_t subch, uint32_t method, const uint32_t* data, uint32_t count) {
+   if (!writer || !data || !count || subch >= MAX_HOST_SUBCHANNELS || (method & 3) || count > MAX_PACKET_WORDS) {
+      return -EINVAL;
+   }
+   if (!writer->words || writer->count > writer->capacity || writer->capacity - writer->count < (size_t)count + 1) {
+      return -ENOSPC;
+   }
+   writer->words[writer->count++] = (NVC46F_DMA_NONINCR_OPCODE_VALUE << 29) | ((uint32_t)count << 16) | (subch << 13) |
+                                   ((uint32_t)method >> 2);
+   memcpy(&writer->words[writer->count], data, count * sizeof *data);
+   writer->count += count;
+   return 0;
+}
+
 int channel_encode_set_object(nv_channel* ch, nv_cmd_writer* writer, uint32_t subch, uint32_t class_engine_id) {
    (void)ch;
    return channel_write_packet(writer, subch, NVCA6F_SET_OBJECT, &class_engine_id, 1);

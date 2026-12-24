@@ -92,6 +92,21 @@ int nvdec_method(nv_cmd_writer* writer, uint32_t method, uint32_t value) {
    return channel_write_packet(writer, NVDEC_SUBCHANNEL, method, &value, 1);
 }
 
+int nvdec_address(nv_cmd_writer* writer, uint32_t method, uint64_t address, bool wide) {
+   if (address & 255) {
+      return -EINVAL;
+   }
+   uint64_t value = address >> 8;
+   if (!wide) {
+      if (value > UINT32_MAX) {
+         return -EOVERFLOW;
+      }
+      return nvdec_method(writer, method, (uint32_t)value);
+   }
+   uint32_t words[2] = {(uint32_t)value, (uint32_t)(value >> 32)};
+   return channel_write_nonincr(writer, NVDEC_SUBCHANNEL, method, words, 2);
+}
+
 int nvdec_open_desc(nv_decoder* dec, uint32_t application, const nv_channel_desc* desc) {
    rm_device* dev = dec->dev;
    int rc = channel_create(&dec->channel, dev, desc ? desc : &(nv_channel_desc){0});

@@ -3,6 +3,7 @@
 #include <errno.h>
 #include <stdlib.h>
 
+#include "decode/av1.h"
 #include "decode/h264.h"
 #include "decode/hevc.h"
 #include "decode/mpeg2.h"
@@ -135,7 +136,7 @@ int nv_va_profiles_resolve(nv_va_profiles* out, const rm_profile* profile, const
    static const nv_va_codec_ops* const adapters[NV_DECODE_CODEC_COUNT] = {
        [NV_DECODE_CODEC_MPEG2] = &nv_va_mpeg2_ops, [NV_DECODE_CODEC_MPEG4] = &nv_va_mpeg4_ops, [NV_DECODE_CODEC_VC1] = &nv_va_vc1_ops,
        [NV_DECODE_CODEC_H264] = &nv_va_h264_ops,   [NV_DECODE_CODEC_HEVC] = &nv_va_hevc_ops, [NV_DECODE_CODEC_VP8] = &nv_va_vp8_ops,
-       [NV_DECODE_CODEC_VP9] = &nv_va_vp9_ops,
+       [NV_DECODE_CODEC_VP9] = &nv_va_vp9_ops,   [NV_DECODE_CODEC_AV1] = &nv_va_av1_ops,
    };
    for (unsigned i = 0; i < NV_DECODE_CODEC_COUNT; ++i) {
       if (!adapters[i] || !decode_caps->codecs[i].supported) {

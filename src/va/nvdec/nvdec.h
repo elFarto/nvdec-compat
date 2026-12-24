@@ -16,5 +16,6 @@ int nvdec_open(nv_decoder* dec, uint32_t application);
 int nvdec_open_desc(nv_decoder* dec, uint32_t application, const nv_channel_desc* desc);
 int nvdec_submit(nv_decoder* dec, const nv_cmd_writer* writer, const nv_bindings* bindings);
 int nvdec_method(nv_cmd_writer* writer, uint32_t method, uint32_t value);
+int nvdec_address(nv_cmd_writer* writer, uint32_t method, uint64_t address, bool wide);
 
 #endif

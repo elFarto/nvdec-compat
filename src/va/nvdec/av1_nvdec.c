@@ -1,0 +1,631 @@
+#include "av1_nvdec.h"
+
+#include <drm_fourcc.h>
+#include <errno.h>
+#include <stddef.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include <classes/video/clc9b0.h>
+
+#include "av1_cdf.h"
+#include "drm/layout.h"
+#include "layout.h"
+#include "nvdec.h"
+#include "video/av1.h"
+
+enum {
+   UNIT = 256,
+   AV1_APPLICATION = 0x12,
+   SETUP_BYTES = 0x5000,
+   TILE_OFFSET = 0x300,
+   GLOBAL_MODEL_OFFSET = 0x1300,
+   FILM_GRAIN_OFFSET = 0x1400,
+   STATUS_OFFSET = 0x4700,
+   FILTER_UNKNOWN_BYTES = 0x1e00,
+   STATE_SLOTS = 32,
+   GPTIMER_CYCLES = 0x04d3f640,
+};
+
+typedef struct av1_aux_layout {
+   unsigned width, height;
+   uint64_t mv_size, seg_size;
+   uint64_t states_cdf, states_mv, states_seg;
+   uint64_t total;
+} av1_aux_layout;
+
+typedef struct av1_scratch_layout {
+   uint64_t filter, filter_size;
+   uint64_t filter_vert, cdef_vert, hus_vert, lr_vert, fgs_vert;
+   uint64_t filter_unknown;
+   uint64_t intra_top, stream, stream_size;
+   uint64_t cdf_read, cdf_write, dummy;
+   uint64_t total;
+} av1_scratch_layout;
+
+typedef struct av1_state_entry {
+   bool valid;
+   bool intra;
+   bool has_segment_map;
+   uint32_t sequence;
+   uint32_t last_used;
+   uint16_t order_hint;
+   uint16_t ref_hints[NV_AV1_REFS_PER_FRAME];
+   unsigned coded_mi_cols;
+} av1_state_entry;
+
+typedef struct av1_state {
+   av1_state_entry entries[STATE_SLOTS];
+   bool layout_valid;
+   unsigned width, height;
+   uint64_t mv_size, seg_size;
+   uint32_t use_counter;
+   bool scratch_valid;
+   uint64_t scratch_va, scratch_capacity;
+   unsigned scratch_width, scratch_height;
+} av1_state;
+
+static uint64_t align_unit(uint64_t bytes) {
+   return (bytes + UNIT - 1) & ~(uint64_t)(UNIT - 1);
+}
+
+static int av1_nvdec_open(nv_decoder* dec) {
+   av1_state* state = calloc(1, sizeof *state);
+   if (!state) {
+      return -ENOMEM;
+   }
+   dec->private_data = state;
+   int rc = nvdec_open(dec, AV1_APPLICATION);
+   if (rc) {
+      dec->private_data = NULL;
+      free(state);
+   }
+   return rc;
+}
+
+static void av1_nvdec_close(nv_decoder* dec) {
+   free(dec->private_data);
+   dec->private_data = NULL;
+   nv_decoder_release(dec);
+}
+
+static int av1_nvdec_plan(const nv_decoder* dec, const nv_picture* picture, const nv_surface_alloc* dst,
+                          const nv_surface_alloc* display_dst, nv_decode_plan* out) {
+   const nv_picture_av1* pic = (const nv_picture_av1*)picture;
+   return nvdec_plan_semiplanar(dec, picture, dst, display_dst, nv_fourcc_for_420_depth(pic->bit_depth), out);
+}
+
+static void aux_layout_build(av1_aux_layout* l, unsigned width, unsigned height) {
+   memset(l, 0, sizeof *l);
+   l->width = width;
+   l->height = height;
+   l->mv_size = AV1_TEMPORAL_MV_BUF_SIZE(width, height);
+   l->seg_size = AV1_SEGMENT_ID_BUF_SIZE(width, height);
+   l->states_cdf = 0;
+   l->states_mv = align_unit((uint64_t)STATE_SLOTS * NV_AV1_CDF_BYTES);
+   l->states_seg = align_unit(l->states_mv + (uint64_t)STATE_SLOTS * l->mv_size);
+   l->total = align_unit(l->states_seg + (uint64_t)STATE_SLOTS * l->seg_size);
+}
+
+static uint64_t aux_cdf_offset(unsigned index) {
+   return (uint64_t)index * NV_AV1_CDF_BYTES;
+}
+
+static uint64_t aux_mv_offset(const av1_aux_layout* l, unsigned index) {
+   return l->states_mv + (uint64_t)index * l->mv_size;
+}
+
+static uint64_t aux_seg_offset(const av1_aux_layout* l, unsigned index) {
+   return l->states_seg + (uint64_t)index * l->seg_size;
+}
+
+static void scratch_layout_build(av1_scratch_layout* l, const av1_aux_layout* aux, uint32_t stream_len) {
+   memset(l, 0, sizeof *l);
+   l->filter = SETUP_BYTES;
+   l->filter_vert = AV1_DBLK_TOP_BUF_SIZE(aux->width);
+   l->cdef_vert = l->filter_vert + AV1_DBLK_LEFT_BUF_SIZE(aux->height);
+   l->hus_vert = l->cdef_vert + AV1_CDEF_LEFT_BUF_SIZE(aux->height);
+   l->lr_vert = l->hus_vert + AV1_HUS_LEFT_BUF_SIZE(aux->height);
+   l->fgs_vert = l->lr_vert + AV1_LR_LEFT_BUF_SIZE(aux->height);
+   l->filter_size = l->fgs_vert + AV1_FGS_LEFT_BUF_SIZE(aux->height);
+   l->filter_unknown = l->filter + l->filter_size;
+   uint64_t off = l->filter + l->filter_size + FILTER_UNKNOWN_BYTES;
+   l->intra_top = align_unit(off);
+   off = l->intra_top + AV1_INTRA_TOP_BUF_SIZE;
+   l->stream = align_unit(off);
+   l->stream_size = align_unit(stream_len);
+   off = l->stream + l->stream_size;
+   l->cdf_read = align_unit(off);
+   off = l->cdf_read + NV_AV1_CDF_BYTES;
+   l->cdf_write = align_unit(off);
+   off = l->cdf_write + NV_AV1_CDF_BYTES;
+   l->dummy = align_unit(off);
+   off = l->dummy + (aux->mv_size > aux->seg_size ? aux->mv_size : aux->seg_size);
+   l->total = align_unit(off);
+}
+
+static av1_state_entry* state_find(av1_state* state, uint32_t sequence) {
+   for (unsigned i = 0; i < STATE_SLOTS; ++i) {
+      if (state->entries[i].valid && state->entries[i].sequence == sequence) {
+         state->entries[i].last_used = ++state->use_counter;
+         return &state->entries[i];
+      }
+   }
+   return NULL;
+}
+
+static unsigned state_index(const av1_state* state, const av1_state_entry* entry) {
+   return (unsigned)(entry - state->entries);
+}
+
+static int relative_distance(unsigned a, unsigned b, unsigned bits) {
+   if (!bits) {
+      return 0;
+   }
+   unsigned modulus = 1u << bits;
+   unsigned delta = (a - b) & (modulus - 1);
+   return delta >= modulus / 2 ? (int)delta - (int)modulus : (int)delta;
+}
+
+static void skip_mode_frames(const nv_picture_av1* pic, const uint16_t hints[NV_AV1_REFS_PER_FRAME], nvdec_av1_pic_s* desc) {
+   if (pic->frame_is_intra || !pic->setup.skip_mode_flag || !pic->setup.frame_reference_mode || !pic->enable_order_hint) {
+      return;
+   }
+   unsigned bits = pic->order_hint_bits;
+   int forward_idx = -1, backward_idx = -1, second_forward_idx = -1;
+   unsigned forward_hint = 0, backward_hint = 0, second_forward_hint = 0;
+   for (unsigned i = 0; i < NV_AV1_REFS_PER_FRAME; ++i) {
+      unsigned ref_hint = hints[i];
+      int dist = relative_distance(ref_hint, pic->order_hint, bits);
+      if (dist < 0) {
+         if (forward_idx < 0 || relative_distance(ref_hint, forward_hint, bits) > 0) {
+            forward_idx = (int)i;
+            forward_hint = ref_hint;
+         }
+      } else if (dist > 0) {
+         if (backward_idx < 0 || relative_distance(ref_hint, backward_hint, bits) < 0) {
+            backward_idx = (int)i;
+            backward_hint = ref_hint;
+         }
+      }
+   }
+   if (forward_idx < 0) {
+      return;
+   }
+   int first, second;
+   if (backward_idx >= 0) {
+      first = forward_idx < backward_idx ? forward_idx : backward_idx;
+      second = forward_idx < backward_idx ? backward_idx : forward_idx;
+   } else {
+      for (unsigned i = 0; i < NV_AV1_REFS_PER_FRAME; ++i) {
+         unsigned ref_hint = hints[i];
+         if (relative_distance(ref_hint, forward_hint, bits) < 0) {
+            if (second_forward_idx < 0 || relative_distance(ref_hint, second_forward_hint, bits) > 0) {
+               second_forward_idx = (int)i;
+               second_forward_hint = ref_hint;
+            }
+         }
+      }
+      if (second_forward_idx < 0) {
+         return;
+      }
+      first = forward_idx < second_forward_idx ? forward_idx : second_forward_idx;
+      second = forward_idx < second_forward_idx ? second_forward_idx : forward_idx;
+   }
+   desc->skip_ref0 = (uint8_t)(first + 1);
+   desc->skip_ref1 = (uint8_t)(second + 1);
+}
+
+static int av1_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv_bindings* bindings) {
+   av1_state* state = dec->private_data;
+   const nv_picture_av1* pic = (const nv_picture_av1*)picture;
+   const nv_bitstream* stream = &picture->stream;
+   const nv_layout* layout = bindings->target.layout;
+   const rm_profile* profile = &dec->dev->profile;
+   if (!state || !layout || !stream->data || !stream->size || stream->size > UINT32_MAX || pic->tile_count > AV1_MAX_TILES ||
+       !pic->tile_count || !pic->setup.stream_len || pic->setup.stream_len < stream->size || layout->plane_count != 2 ||
+       layout->object_count != 1) {
+      return -EINVAL;
+   }
+   unsigned width = picture->coded.width, height = picture->coded.height;
+   uint32_t fourcc = nv_fourcc_for_420_depth(pic->bit_depth);
+   if (!width || !height || !fourcc || layout->fourcc != fourcc) {
+      return -EINVAL;
+   }
+   unsigned bytes_per_sample = pic->bit_depth > 8 ? 2 : 1;
+   const nv_plane* y = &layout->planes[0];
+   const nv_plane* uv = &layout->planes[1];
+   if (y->offset || uv->pitch != y->pitch || !y->pitch || (y->pitch % bytes_per_sample) || (y->pitch & 63) ||
+       (uv->offset & (UNIT - 1)) || uv->offset > layout->image_size || layout->image_size > layout->allocation_size ||
+       y->pitch / 16 > UINT16_MAX) {
+      return -EINVAL;
+   }
+   unsigned stride_units = y->pitch / 16;
+
+   av1_state_entry* active[NV_AV1_REFS_PER_FRAME] = {0};
+   int active_index[NV_AV1_REFS_PER_FRAME];
+   uint16_t active_hints[NV_AV1_REFS_PER_FRAME] = {0};
+   for (unsigned i = 0; i < NV_AV1_REFS_PER_FRAME; ++i) {
+      active_index[i] = -1;
+   }
+   bool protected_slot[STATE_SLOTS] = {0};
+   if (!pic->frame_is_intra) {
+      for (unsigned slot = 0; slot < NV_AV1_REF_FRAMES; ++slot) {
+         const nv_surface* surface = picture->refs[slot];
+         if (!surface) {
+            continue;
+         }
+         av1_state_entry* entry = state_find(state, surface->writer_sequence);
+         if (entry) {
+            protected_slot[state_index(state, entry)] = true;
+         }
+      }
+      for (unsigned i = 0; i < NV_AV1_REFS_PER_FRAME; ++i) {
+         unsigned slot = pic->ref_frame_idx[i];
+         if (slot >= NV_AV1_REF_FRAMES) {
+            return -EINVAL;
+         }
+         const nv_surface* surface = picture->refs[slot];
+         if (!surface || !bindings->refs[slot].size || !bindings->refs[slot].va) {
+            return -EINVAL;
+         }
+         av1_state_entry* entry = state_find(state, surface->writer_sequence);
+         if (!entry) {
+            return -EINVAL;
+         }
+         active[i] = entry;
+         active_index[i] = (int)state_index(state, entry);
+         active_hints[i] = entry->order_hint;
+         protected_slot[state_index(state, entry)] = true;
+      }
+   }
+   av1_state_entry* primary = NULL;
+   int primary_index = -1;
+   if (!pic->frame_is_intra && pic->primary_ref_frame >= 0) {
+      if (pic->primary_ref_frame >= NV_AV1_REFS_PER_FRAME || !active[pic->primary_ref_frame]) {
+         return -EINVAL;
+      }
+      primary = active[pic->primary_ref_frame];
+      primary_index = active_index[pic->primary_ref_frame];
+   }
+
+   av1_aux_layout al;
+   aux_layout_build(&al, width, height);
+   if (nv_decoder_aux_growth_blocked(dec, picture, al.total)) {
+      return -EINVAL;
+   }
+   int rc = nv_decoder_reserve_aux_cpu(dec, al.total);
+   if (rc) {
+      return rc;
+   }
+   bool layout_changed = !state->layout_valid || state->width != width || state->height != height || state->mv_size != al.mv_size ||
+                         state->seg_size != al.seg_size;
+   if (layout_changed) {
+      memset(dec->aux_cpu.ptr, 0, dec->aux.region.size);
+      memset(state->entries, 0, sizeof state->entries);
+      state->layout_valid = true;
+      state->width = width;
+      state->height = height;
+      state->mv_size = al.mv_size;
+      state->seg_size = al.seg_size;
+   }
+   uint8_t* aux = dec->aux_cpu.ptr;
+
+   av1_scratch_layout sl;
+   scratch_layout_build(&sl, &al, pic->setup.stream_len);
+   rc = nv_decoder_reserve(dec, sl.total);
+   if (rc) {
+      return rc;
+   }
+   uint8_t* mem = dec->cpu.ptr;
+   if (!state->scratch_valid || state->scratch_va != dec->gpu.va || state->scratch_capacity != dec->gpu.region.size ||
+       state->scratch_width != width || state->scratch_height != height) {
+      memset(mem, 0, dec->gpu.region.size);
+      state->scratch_valid = true;
+      state->scratch_va = dec->gpu.va;
+      state->scratch_capacity = dec->gpu.region.size;
+      state->scratch_width = width;
+      state->scratch_height = height;
+   }
+
+   unsigned own = STATE_SLOTS;
+   for (unsigned i = 0; i < STATE_SLOTS; ++i) {
+      if (!state->entries[i].valid) {
+         own = i;
+         break;
+      }
+   }
+   if (own == STATE_SLOTS) {
+      uint32_t oldest = UINT32_MAX;
+      for (unsigned i = 0; i < STATE_SLOTS; ++i) {
+         if (protected_slot[i]) {
+            continue;
+         }
+         if (own == STATE_SLOTS || state->entries[i].last_used < oldest) {
+            own = i;
+            oldest = state->entries[i].last_used;
+         }
+      }
+   }
+   if (own == STATE_SLOTS) {
+      return -EINVAL;
+   }
+   /* Auxiliary state is overwritten before the hardware commits the frame. */
+   state->entries[own].valid = false;
+
+   unsigned bits = pic->enable_order_hint ? pic->order_hint_bits : 0;
+   const uint8_t* cdf_src;
+   if (primary) {
+      cdf_src = aux + aux_cdf_offset((unsigned)primary_index);
+   } else {
+      unsigned q = pic->setup.base_qindex;
+      unsigned category = (q > 20) + (q > 60) + (q > 120);
+      cdf_src = nv_av1_default_cdf(category);
+      if (!cdf_src) {
+         return -ENOTSUP;
+      }
+   }
+   uint64_t own_cdf = aux_cdf_offset(own);
+   memcpy(aux + own_cdf, cdf_src, NV_AV1_CDF_BYTES);
+   memcpy(mem + sl.cdf_read, cdf_src, NV_AV1_CDF_BYTES);
+   bool save_cdf = !pic->disable_cdf_update && !pic->disable_frame_end_update_cdf;
+   uint64_t cdf_write_off = save_cdf ? own_cdf : sl.cdf_write;
+
+   bool prev_map = primary && primary->has_segment_map;
+   uint64_t own_seg = aux_seg_offset(&al, own);
+   uint64_t prev_seg_off = sl.dummy;
+   if (prev_map) {
+      prev_seg_off = aux_seg_offset(&al, (unsigned)primary_index);
+      if (!pic->setup.segment_update_map) {
+         memcpy(aux + own_seg, aux + prev_seg_off, al.seg_size);
+      }
+   } else if (!pic->setup.segment_update_map) {
+      memset(aux + own_seg, 0, al.seg_size);
+   }
+   uint64_t own_mv = aux_mv_offset(&al, own);
+
+   nvdec_av1_pic_s desc = pic->setup;
+   desc.stream_len = pic->setup.stream_len;
+   desc.gptimer_timeout_value = GPTIMER_CYCLES;
+   desc.tileformat = 1;
+   desc.gob_height = 0;
+   desc.Av1FltTopOffset = 0;
+   desc.Av1FltVertOffset = (unsigned)(sl.filter_vert / UNIT);
+   desc.Av1CdefVertOffset = (unsigned)(sl.cdef_vert / UNIT);
+   desc.Av1HusVertOffset = (unsigned)(sl.hus_vert / UNIT);
+   desc.Av1LrVertOffset = (unsigned)(sl.lr_vert / UNIT);
+   desc.Av1FgsVertOffset = (unsigned)(sl.fgs_vert / UNIT);
+   desc.current_frame.width = (unsigned short)width;
+   desc.current_frame.height = (unsigned short)height;
+   desc.current_frame.stride[0] = desc.current_frame.stride[1] = (unsigned short)stride_units;
+   desc.current_frame.frame_buffer_idx = 0;
+   if (profile->video.extended_setup) {
+      desc.reserved12 = pic->bit_depth == 8 && desc.allow_intrabc ? UINT16_MAX : 0;
+      desc.reserved_stat = pic->bit_depth == 8 ? 9 : 50;
+   } else {
+      desc.reserved12 = 0;
+      desc.reserved_stat = 0;
+   }
+
+   if (!pic->frame_is_intra) {
+      for (unsigned i = 0; i < NV_AV1_REFS_PER_FRAME; ++i) {
+         const av1_state_entry* ref = active[i];
+         int distance = relative_distance(pic->order_hint, ref->order_hint, bits);
+         desc.ref_frame[i].info = desc.current_frame;
+         desc.ref_frame[i].info.width = (unsigned short)width;
+         desc.ref_frame[i].sf = (scale_factors_reference_s){1 << 14, 1 << 14};
+         desc.ref_frame[i].frame_off = (short)distance;
+         desc.ref_frame[i].roffset = (short)-distance;
+         desc.ref_frame[i].sign_bias = distance < 0;
+      }
+   } else if (desc.allow_intrabc) {
+      for (unsigned i = 0; i < NV_AV1_REFS_PER_FRAME; ++i) {
+         desc.ref_frame[i].info = desc.current_frame;
+         desc.ref_frame[i].info.width = (unsigned short)width;
+         desc.ref_frame[i].sf = (scale_factors_reference_s){1 << 14, 1 << 14};
+      }
+   }
+   skip_mode_frames(pic, active_hints, &desc);
+
+   uint64_t mv_read[3] = {sl.dummy, sl.dummy, sl.dummy};
+   bool mv_read_aux[3] = {false, false, false};
+   unsigned temporal_types[3] = {0}, temporal_count = 0, backward = 0;
+   unsigned current_mi_cols = 2 * ((width + 7) / 8);
+   if (!pic->frame_is_intra && desc.use_ref_frame_mvs) {
+      enum { LAST, LAST2, GOLDEN = 3, BWDREF, ALTREF2, ALTREF };
+      static const unsigned candidates[] = {LAST, BWDREF, ALTREF2, ALTREF, LAST2};
+      for (unsigned k = 0; k < sizeof candidates / sizeof *candidates && temporal_count < 3; ++k) {
+         unsigned r = candidates[k];
+         const av1_state_entry* ref = active[r];
+         if (!ref) {
+            continue;
+         }
+         int distance = relative_distance(pic->order_hint, ref->order_hint, bits);
+         if ((r == LAST && ref->ref_hints[ALTREF] == active_hints[GOLDEN]) ||
+             (r >= BWDREF && (distance >= 0 || backward == 2)) || (r == LAST2 && backward == 2) || ref->intra ||
+             ref->coded_mi_cols != current_mi_cols) {
+            continue;
+         }
+         mv_read[temporal_count] = aux_mv_offset(&al, (unsigned)active_index[r]);
+         mv_read_aux[temporal_count] = true;
+         temporal_types[temporal_count] = r + 1;
+         for (unsigned j = 0; j < NV_AV1_REFS_PER_FRAME; ++j) {
+            int ref_distance = relative_distance(ref->order_hint, ref->ref_hints[j], bits);
+            desc.mfmv_offset[temporal_count][j] = (short)ref_distance;
+            desc.mfmv_side[temporal_count][j] = ref_distance < 0;
+         }
+         backward += r >= BWDREF;
+         ++temporal_count;
+      }
+   }
+   desc.use_temporal0_mvs = temporal_count > 0;
+   desc.use_temporal1_mvs = temporal_count > 1;
+   desc.use_temporal2_mvs = temporal_count > 2;
+   desc.mf1_type = temporal_types[0];
+   desc.mf2_type = temporal_types[1];
+   desc.mf3_type = temporal_types[2];
+   desc.prevsegid_flag = !pic->frame_is_intra && desc.segment_enabled && prev_map;
+
+   memset(mem, 0, SETUP_BYTES);
+   memcpy(mem, &desc, sizeof desc);
+   if (profile->video.extended_setup && (pic->bit_depth == 10 || !pic->frame_is_intra)) {
+      mem[0x244] = 6;
+   }
+   AV1TileInfo_OLD* tiles = (void*)(mem + TILE_OFFSET);
+   uint32_t start = 0;
+   for (unsigned i = 0; i < pic->tile_count; ++i) {
+      uint32_t end = pic->tile_end[i];
+      if (end < start) {
+         return -EINVAL;
+      }
+      tiles[i] = (AV1TileInfo_OLD){
+          .width_in_sb = (unsigned char)pic->tile_width_sb[i],
+          .height_in_sb = (unsigned char)pic->tile_height_sb[i],
+          .tile_start_b0 = (unsigned char)start,
+          .tile_start_b1 = (unsigned char)(start >> 8),
+          .tile_start_b2 = (unsigned char)(start >> 16),
+          .tile_start_b3 = (unsigned char)(start >> 24),
+          .tile_end_b0 = (unsigned char)end,
+          .tile_end_b1 = (unsigned char)(end >> 8),
+          .tile_end_b2 = (unsigned char)(end >> 16),
+          .tile_end_b3 = (unsigned char)(end >> 24),
+      };
+      start = end;
+   }
+   if (start != stream->size) {
+      return -EINVAL;
+   }
+   for (unsigned i = 0; i < NV_AV1_REFS_PER_FRAME; ++i) {
+      memcpy(mem + GLOBAL_MODEL_OFFSET + i * 32, pic->global_model[i], 32);
+   }
+   memset(mem + FILM_GRAIN_OFFSET, 0, STATUS_OFFSET - FILM_GRAIN_OFFSET);
+   memset(mem + sl.stream, 0, sl.stream_size);
+   memcpy(mem + sl.stream, stream->data, stream->size);
+   __asm__ volatile("sfence" ::: "memory");
+
+   uint64_t mem_va = dec->gpu.va, aux_va = dec->aux.va;
+   uint64_t target = bindings->target.va;
+   uint64_t refs[NV_AV1_REFS_PER_FRAME];
+   for (unsigned i = 0; i < NV_AV1_REFS_PER_FRAME; ++i) {
+      if (pic->frame_is_intra) {
+         refs[i] = target;
+      } else {
+         unsigned slot = pic->ref_frame_idx[i];
+         refs[i] = bindings->refs[slot].va;
+      }
+   }
+   uint64_t addresses = mem_va | aux_va | target | (target + uv->offset) | uv->offset;
+   for (unsigned i = 0; i < NV_AV1_REFS_PER_FRAME; ++i) {
+      addresses |= refs[i] | (refs[i] + uv->offset);
+   }
+   if ((addresses & (UNIT - 1)) || (addresses >> 40) || ((mem_va + sl.total - 1) >> 40) ||
+       ((aux_va + al.total - 1) >> 40) || ((target + layout->allocation_size - 1) >> 40)) {
+      return -EOVERFLOW;
+   }
+   for (unsigned i = 0; i < NV_AV1_REFS_PER_FRAME; ++i) {
+      if ((refs[i] + layout->allocation_size - 1) >> 40) {
+         return -EOVERFLOW;
+      }
+   }
+
+   uint32_t control = DRF_DEF(C9B0, _SET_CONTROL_PARAMS, _CODEC_TYPE, _AV1) | DRF_NUM(C9B0, _SET_CONTROL_PARAMS, _GPTIMER_ON, 1) |
+                      DRF_NUM(C9B0, _SET_CONTROL_PARAMS, _ERR_CONCEAL_ON, 1) | DRF_NUM(C9B0, _SET_CONTROL_PARAMS, _MBTIMER_ON, 1) |
+                      DRF_NUM(C9B0, _SET_CONTROL_PARAMS, _EVENT_TRACE_LOGGING_ON, 1) |
+                      DRF_DEF(C9B0, _SET_CONTROL_PARAMS, _TESTRUN_ENV, _PROD_RUN);
+   bool wide = profile->video.wide_addresses;
+   uint32_t words[512];
+   nv_cmd_writer writer;
+   channel_writer_init(&writer, words, sizeof words / sizeof *words);
+#define METHOD(method, value) rc = nvdec_method(&writer, (method), (value))
+#define ADDRESS(method, va) rc = nvdec_address(&writer, (method), (va), wide)
+#define PLANE_PAIR(n, va)                                                                        \
+   do {                                                                                          \
+      ADDRESS(NVC9B0_SET_PICTURE_LUMA_OFFSET##n, (va));                                         \
+      if (!rc) {                                                                                 \
+         ADDRESS(NVC9B0_SET_PICTURE_CHROMA_OFFSET##n, (va) + uv->offset);                        \
+      }                                                                                          \
+   } while (0)
+   rc = 0;
+   METHOD(NVC9B0_SET_APPLICATION_ID, AV1_APPLICATION);
+   if (!rc) METHOD(NVC9B0_SET_CONTROL_PARAMS, control);
+   if (!rc) ADDRESS(NVC9B0_SET_DRV_PIC_SETUP_OFFSET, mem_va);
+   if (!rc) ADDRESS(NVC9B0_SET_IN_BUF_BASE_OFFSET, mem_va + sl.stream);
+   for (unsigned i = 0; i < NV_AV1_REFS_PER_FRAME && !rc; ++i) {
+      uint64_t va = refs[i];
+      switch (i) {
+         case 0: PLANE_PAIR(0, va); break;
+         case 1: PLANE_PAIR(1, va); break;
+         case 2: PLANE_PAIR(2, va); break;
+         case 3: PLANE_PAIR(3, va); break;
+         case 4: PLANE_PAIR(4, va); break;
+         case 5: PLANE_PAIR(5, va); break;
+         case 6: PLANE_PAIR(6, va); break;
+      }
+   }
+   if (!rc) ADDRESS(NVC9B0_SET_COLOC_DATA_OFFSET, mem_va + sl.dummy);
+   if (!rc) ADDRESS(NVC9B0_SET_NVDEC_STATUS_OFFSET, mem_va + STATUS_OFFSET);
+   if (!rc) METHOD(NVC9B0_SET_PICTURE_INDEX, 0);
+   if (!rc) ADDRESS(NVC9B0_SET_TILE_SIZE_BUF_OFFSET, mem_va + TILE_OFFSET);
+   if (!rc) ADDRESS(NVC9B0_AV1_SET_GLOBAL_MODEL_BUF_OFFSET, mem_va + GLOBAL_MODEL_OFFSET);
+   if (!rc) ADDRESS(NVC9B0_AV1_SET_FILM_GRAIN_BUF_OFFSET, mem_va + FILM_GRAIN_OFFSET);
+   if (!rc) ADDRESS(NVC9B0_AV1_SET_SEGMENT_READ_BUF_OFFSET, prev_map ? aux_va + prev_seg_off : mem_va + sl.dummy);
+   if (!rc) ADDRESS(NVC9B0_AV1_SET_SEGMENT_WRITE_BUF_OFFSET, aux_va + own_seg);
+   if (!rc) ADDRESS(NVC9B0_AV1_SET_COL_MV0_READ_BUF_OFFSET, (mv_read_aux[0] ? aux_va : mem_va) + mv_read[0]);
+   if (!rc) ADDRESS(NVC9B0_AV1_SET_COL_MV1_READ_BUF_OFFSET, (mv_read_aux[1] ? aux_va : mem_va) + mv_read[1]);
+   if (!rc) ADDRESS(NVC9B0_AV1_SET_COL_MV2_READ_BUF_OFFSET, (mv_read_aux[2] ? aux_va : mem_va) + mv_read[2]);
+   if (!rc) ADDRESS(NVC9B0_AV1_SET_COL_MVWRITE_BUF_OFFSET, aux_va + own_mv);
+   if (!rc) ADDRESS(NVC9B0_SET_FILTER_BUFFER_OFFSET, mem_va + sl.filter);
+   if (!rc) ADDRESS(NVC9B0_SET_INTRA_TOP_BUF_OFFSET, mem_va + sl.intra_top);
+   if (!rc) ADDRESS(NVC9B0_AV1_SET_PROB_TAB_READ_BUF_OFFSET, mem_va + sl.cdf_read);
+   if (!rc) ADDRESS(NVC9B0_AV1_SET_PROB_TAB_WRITE_BUF_OFFSET, (save_cdf ? aux_va : mem_va) + cdf_write_off);
+   if (!rc && profile->video.scratch_4dc) {
+      ADDRESS(0x4dc, mem_va + sl.filter_unknown);
+   }
+   if (!rc) PLANE_PAIR(8, target);
+   if (!rc && wide) {
+      ADDRESS(NVC9B0_SET_DISPLAY_BUF_LUMA_OFFSET, target);
+      if (!rc) ADDRESS(NVC9B0_SET_DISPLAY_BUF_CHROMA_OFFSET, target + uv->offset);
+   }
+   if (!rc) METHOD(NVC9B0_EXECUTE, DRF_DEF(C9B0, _EXECUTE, _NOTIFY, _DISABLE));
+#undef PLANE_PAIR
+#undef ADDRESS
+#undef METHOD
+   if (rc) {
+      return rc;
+   }
+   uint32_t target_sequence = dec->sequence + 1;
+   rc = nvdec_submit(dec, &writer, bindings);
+   if (rc) {
+      return rc;
+   }
+   const nvdec_status_s* status = (const void*)(mem + STATUS_OFFSET);
+   if (status->mbs_in_error || status->error_status || status->slice_header_error_code) {
+      return -EIO;
+   }
+
+   av1_state_entry next = {
+       .valid = true,
+       .intra = pic->frame_is_intra,
+       .has_segment_map = pic->setup.segment_enabled && (pic->setup.segment_update_map || prev_map),
+       .sequence = target_sequence,
+       .last_used = ++state->use_counter,
+       .order_hint = pic->order_hint,
+       .coded_mi_cols = current_mi_cols,
+   };
+   if (!pic->frame_is_intra) {
+      memcpy(next.ref_hints, active_hints, sizeof next.ref_hints);
+   }
+   state->entries[own] = next;
+   return 0;
+}
+
+const nv_decoder_ops nv_av1_nvdec_ops = {
+   .name = "av1_nvdec",
+   .codec = NV_DECODE_CODEC_AV1,
+   .probe = nvdec_probe_nv12,
+   .open = av1_nvdec_open,
+   .plan = av1_nvdec_plan,
+   .reference_compatible = nv_decode_matching_reference,
+   .decode = av1_nvdec_decode,
+   .close = av1_nvdec_close,
+};
