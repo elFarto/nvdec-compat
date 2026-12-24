@@ -45,7 +45,7 @@ Use the command for your distribution on x86-64 Linux with glibc. These packages
 
 ```sh
 sudo dnf install git gcc meson ninja-build python3 pkgconf-pkg-config kernel-headers curl \
-    libglvnd-devel libdrm-devel sdl2-compat-devel gstreamer1-plugins-bad-free-devel
+    libglvnd-devel libdrm-devel libva-devel sdl2-compat-devel gstreamer1-plugins-bad-free-devel
 ```
 
 Fedora's `ffmpeg-free` lacks encoders used by the sample generator. Enable [RPM Fusion Free](https://rpmfusion.org/Configuration) and install `ffmpeg` with `sudo dnf install ffmpeg`. If you already have `ffmpeg-free`, follow [RPM Fusion's swap instructions](https://rpmfusion.org/Howto/Multimedia) instead.
@@ -57,14 +57,14 @@ On Ubuntu, enable the Universe repository if needed.
 ```sh
 sudo apt update
 sudo apt install git build-essential meson ninja-build python3 pkg-config curl ffmpeg \
-    libegl-dev libgles-dev libdrm-dev libsdl2-dev libgstreamer-plugins-bad1.0-dev
+    libegl-dev libgles-dev libdrm-dev libva-dev libsdl2-dev libgstreamer-plugins-bad1.0-dev
 ```
 
 ### Arch Linux
 
 ```sh
 sudo pacman -S --needed git base-devel meson ninja python curl ffmpeg \
-    libglvnd libdrm sdl2-compat gst-plugins-bad-libs
+    libglvnd libdrm libva sdl2-compat gst-plugins-bad-libs
 ```
 
 ### Optional VDPAU tracing
@@ -82,6 +82,54 @@ meson compile -C build
 ```
 
 The script shallow-clones NVIDIA's two header repositories and leaves existing checkouts alone. Run `meson setup` once per build directory.
+
+## Use the VA-API driver in Firefox
+
+The same build directory also contains a direct VA-API driver, `nvidia_drv_video.so`. It submits decoding to NVDEC through the NVIDIA kernel driver and does not need CUDA, CUVID, VDPAU or the existing `nvidia-vaapi-driver` installation. Build it explicitly with:
+
+```sh
+meson compile -C build va
+```
+
+The driver requires NVIDIA DRM modesetting (`nvidia-drm.modeset=1`) and access for the Firefox user to the NVIDIA device nodes and DRM render node. It does not need to be installed system-wide; `LIBVA_DRIVERS_PATH` can select the module in the build directory.
+
+### Firefox setup
+
+Use a distribution Firefox package rather than a Snap or Flatpak build, which may not be able to see a locally built driver or the NVIDIA devices. Firefox also needs a media stack built with VA-API support; HEVC support depends on how Firefox and FFmpeg were packaged. Set these preferences in `about:config`:
+
+| Preference | Value | Purpose |
+| --- | --- | --- |
+| `media.ffmpeg.vaapi.enabled` | `true` | Enables VA-API playback. Required before Firefox 137 and harmless on newer releases. |
+| `media.hardware-video-decoding.force-enabled` | `true` | Enables hardware video decoding on Firefox 137 and later. |
+| `media.rdd-ffmpeg.enabled` | `true` | Keeps FFmpeg and VA-API decoding in the RDD process. Enabled by default on current releases. |
+| `gfx.x11-egl.force-enabled` | `true` | Ensures Firefox uses EGL on X11. Test with `MOZ_X11_EGL=1` before setting it permanently. |
+| `widget.dmabuf.force-enabled` | `true` | Required on NVIDIA 470 series drivers for DMA-BUF display. |
+
+Launch Firefox from a terminal with the local driver selected. `LIBVA_DRIVERS_PATH` must be an absolute path:
+
+```sh
+LIBVA_DRIVER_NAME=nvidia \
+LIBVA_DRIVERS_PATH="$PWD/build" \
+MOZ_DISABLE_RDD_SANDBOX=1 \
+NV_LOG=info \
+firefox
+```
+
+`MOZ_DISABLE_RDD_SANDBOX=1` lets the RDD process open the NVIDIA and DRM device nodes it needs for direct submission. Keep it on the Firefox command line rather than disabling the sandbox globally. On X11, add `MOZ_X11_EGL=1` for the first run to check that EGL works before changing `about:config`.
+
+`NV_LOG=info` prints the selected decode GPU and driver setup to stderr. Use `NV_LOG=debug` for per-picture calls and decoder selection. While a video plays, `nvidia-smi` should show a Firefox process using the decode engine (`C` in the `Type` column). On a multi-GPU system, `NVD_GPU=0` or `NVD_GPU=0x<gpu_id>` selects the decoder explicitly; otherwise the driver follows the NVIDIA DRM fd passed by Firefox. Set `NVD_SPLIT_PLANES=1` only if a Vulkan client displays corrupted colors with the default single DMA-BUF export.
+
+H.264, HEVC, VP8, VP9 and AV1 are the browser playback targets. Legacy VA-API profiles such as MPEG-2, MPEG-4, H.263 and VC-1 are implemented for VA clients and may be rejected by Firefox itself.
+
+To exercise the browser path with generated clips, generate the compat fixtures and assemble and serve the test page. `samples/gencodec-test.sh` also needs the sibling `smptebars_*` samples at `../va-api-nvidia/samples` unless `VA_API_NVIDIA_SAMPLES` points to another directory:
+
+```sh
+meson compile -C build compat-samples
+samples/gencodec-test.sh build/codec-test
+python3 -m http.server -d build/codec-test 8000
+```
+
+Open `http://localhost:8000/` in the Firefox instance launched above and select a codec profile.
 
 ## Run the compatibility tests
 
