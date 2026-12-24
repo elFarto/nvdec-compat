@@ -441,7 +441,10 @@ static int av1_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
       enum { REF_SCALE_ONE = 1 << 14 };
       for (unsigned i = 0; i < NV_AV1_REFS_PER_FRAME; ++i) {
          const av1_state_entry* ref = active[i];
+         /* At a 7-bit order-hint wrap, relative distance can be -64 in both
+          * directions; do not negate it, since +64 is not representable. */
          int distance = relative_distance(pic->order_hint, ref->order_hint, bits);
+         int ref_to_cur = relative_distance(ref->order_hint, pic->order_hint, bits);
          /* Reference surfaces store their upscaled width. Predict from that
           * width into the current coded width before upscaling this frame. */
          unsigned x_scale = ((unsigned)ref->upscaled_width * REF_SCALE_ONE + coded_width / 2) / coded_width;
@@ -450,8 +453,8 @@ static int av1_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
          desc.ref_frame[i].sf = (scale_factors_reference_s){(short)x_scale, REF_SCALE_ONE};
          desc.ref_scaling_enable |= x_scale != REF_SCALE_ONE;
          desc.ref_frame[i].frame_off = (short)distance;
-         desc.ref_frame[i].roffset = (short)-distance;
-         desc.ref_frame[i].sign_bias = distance < 0;
+         desc.ref_frame[i].roffset = (short)ref_to_cur;
+         desc.ref_frame[i].sign_bias = ref_to_cur > 0;
       }
    } else if (desc.allow_intrabc) {
       for (unsigned i = 0; i < NV_AV1_REFS_PER_FRAME; ++i) {

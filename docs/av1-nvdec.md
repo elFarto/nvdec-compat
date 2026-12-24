@@ -172,6 +172,16 @@ firmware. Temporal motion-field sources farther than 31 order hints from the
 current picture are omitted; keeping one in the descriptor also caused
 `error_status = 13` on a 1080p hidden frame.
 
+Reference descriptor distances are computed separately in each direction.
+At a 7-bit order-hint wrap, `get_relative_dist` can return `-64` in both
+directions, so negating one value produces `+64` and flips `sign_bias`.
+CUVID stores `frame_off = dist(current, ref)`,
+`roffset = dist(ref, current)` and `sign_bias = dist(ref, current) > 0`.
+Using one negated distance caused `error_status = 13` around coded frame 101
+of a 1280×720 60 fps YouTube AV1 stream with loop restoration enabled. With
+the separate distances, 1200 frames decoded without error; the first 180
+displayed frames compared against dav1d with a peak sample delta of 4.
+
 `tests/check-va-av1.sh` exercises both infrastructure paths through FFmpeg's
 VA-API AV1 decoder and the native NV12/P010 EGL comparator. On RTX 5070 with
 driver 620.85.02 it matched dav1d exactly for the 8-bit and 10-bit keyframes,

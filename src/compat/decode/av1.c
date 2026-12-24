@@ -93,15 +93,18 @@ static void bind_av1_references(const struct av1_stream_picture *picture, struct
         if (!ref)
             continue;
         frame->ref_hints[i] = input->frames[ref - 1].order_hint;
+        /* At a 7-bit order-hint wrap, relative distance can be -64 in both
+         * directions; compute each direction rather than negating one. */
         int distance = order_distance(frame->order_hint, frame->ref_hints[i], bits);
+        int ref_to_cur = order_distance(frame->ref_hints[i], frame->order_hint, bits);
         /* Reference surfaces are stored at the upscaled output width. */
         desc->ref_frame[i].info = desc->current_frame;
         desc->ref_frame[i].info.width = output_width;
         desc->ref_frame[i].sf = (scale_factors_reference_s){ x_scale, REF_SCALE_ONE };
         desc->ref_scaling_enable |= x_scale != REF_SCALE_ONE;
         desc->ref_frame[i].frame_off = distance;
-        desc->ref_frame[i].roffset = -distance;
-        desc->ref_frame[i].sign_bias = distance < 0;
+        desc->ref_frame[i].roffset = ref_to_cur;
+        desc->ref_frame[i].sign_bias = ref_to_cur > 0;
     }
     if (!header->use_ref_frame_mvs)
         return;
