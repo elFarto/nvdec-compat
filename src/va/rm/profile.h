@@ -38,7 +38,7 @@ enum rm_profile_kind {
 typedef struct rm_profile {
    enum rm_profile_kind kind;
    uint8_t video_version; /* PureVideo decode version 1-11; 0 unknown. */
-   uint32_t fifo, usermode, decoder, engine, copy_class;
+   uint32_t fifo, usermode, decoder, engine, copy_class, copy_engine;
    uint32_t reconstruction_class; /* Separate MSPDEC channel on GK104. */
    uint32_t presentation_class;   /* Optional MSPPP channel on GK104. */
    nvdec_config video;

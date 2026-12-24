@@ -7,6 +7,7 @@
 
 #include <class/cl2080.h>
 #include <class/clb0b5sw.h>
+#include <classes/dma-copy/cla0b5.h>
 #include <classes/dma-copy/clc1b5.h>
 #include <classes/dma-copy/clcab5.h>
 
@@ -137,21 +138,27 @@ int main(void)
     CHECK_RC(rm_gpu_query_capabilities(dev, &caps));
 
     uint32_t copy_class = dev->profile.copy_class;
+    uint32_t copy_engine = dev->profile.copy_engine;
     const char *copy_name = NULL;
-    if (copy_class == PASCAL_DMA_COPY_B) {
+    if (copy_class == KEPLER_DMA_COPY_A) {
+        copy_name = "A0B5";
+    } else if (copy_class == PASCAL_DMA_COPY_B) {
         copy_name = "C1B5";
+    } else if (copy_class == BLACKWELL_DMA_COPY_B) {
+        copy_name = "CAB5";
     } else if (has_class(&caps, BLACKWELL_DMA_COPY_B) &&
                has_engine(&caps, NV2080_ENGINE_TYPE_COPY0)) {
         copy_class = BLACKWELL_DMA_COPY_B;
+        copy_engine = NV2080_ENGINE_TYPE_COPY0;
         copy_name = "CAB5";
     }
-    if (!copy_class) {
+    if (!copy_class || !copy_engine) {
         printf("skipped: no supported DMA copy class on this GPU\n");
         rc = 0;
         goto out;
     }
-    printf("card minor %u, copy class %s (%#x), driver %s\n",
-           selection.card->minor_number, copy_name, copy_class,
+    printf("card minor %u, copy class %s (%#x), engine %#x, driver %s\n",
+           selection.card->minor_number, copy_name, copy_class, copy_engine,
            inventory.driver.string);
 
     CHECK_RC(rm_memory_alloc(dev, RM_MEMORY_KIND_LOCAL, TEST_ALLOC_BYTES,
@@ -201,14 +208,19 @@ int main(void)
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
 
     CHECK_RC(channel_create(&channel, dev, &(nv_channel_desc){
-                               .engine_type = NV2080_ENGINE_TYPE_COPY0,
+                               .engine_type = copy_engine,
                            }));
     NVB0B5_ALLOCATION_PARAMETERS params = {
         .version = NVB0B5_ALLOCATION_PARAMETERS_VERSION_1,
-        .engineType = NV2080_ENGINE_TYPE_COPY0,
+        .engineType = copy_engine,
     };
-    CHECK_RC(channel_set_engine(channel, COPY_SUBCHANNEL, copy_class,
-                                &params, sizeof params, NULL));
+    if (copy_class == KEPLER_DMA_COPY_A) {
+        CHECK_RC(channel_set_engine(channel, COPY_SUBCHANNEL, copy_class,
+                                    NULL, 0, NULL));
+    } else {
+        CHECK_RC(channel_set_engine(channel, COPY_SUBCHANNEL, copy_class,
+                                    &params, sizeof params, NULL));
+    }
     CHECK_RC(rm_semaphore_create(&done, dev, 1));
     uint64_t done_va = 0;
     CHECK_RC(rm_semaphore_address(done, 0, &done_va));

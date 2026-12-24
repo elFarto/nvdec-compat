@@ -333,7 +333,7 @@ from NVIDIA headers.
 | Generation | Decoder class | Channel / user mode | Status |
 |---|---|---|---|
 | Fermi GF10x | `A0B0` | None selected | No profile. Headers provide only the decoder class ID and disable GF100 support. |
-| Kepler GK104 | `95B1` + `95B2` | `A06F` | Verified on GTX 760 with R470. |
+| Kepler GK104 | `95B1` + `95B2` | `A06F` | Verified on GTX 760 with R470. `A0B5` copy class and advertised copy engine selected; copy execution untested. |
 | Other Kepler | `B0B0` (unconfirmed) | `B06F`? | No profile; no method definitions or trace mapping the decoder class. |
 | Maxwell | `B0B0` / `B6B0` | `B06F` | No profile. Headers provide decoder IDs and the `NVDEC2` descriptor note, but no method header. |
 | Pascal GP100 / GP10B | `C1B0` | `C06F` | Header-derived profile added; untested, NV12 only. |

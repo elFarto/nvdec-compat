@@ -523,6 +523,12 @@ GPU’s DRM fd and RM reports both `PASCAL_DMA_COPY_B` and `COPY0`.
 Blackwell selects `BLACKWELL_DMA_COPY_B` in the same way when `CAB5` and
 `COPY0` are present; static assertions check that the needed CAB5 methods
 and fields match C1B5, so both use one transfer encoder.
+Kepler selects `KEPLER_DMA_COPY_A` when `A0B5` is advertised. GK104 reports
+its two copy engines as `COPY1` and `COPY2` rather than `COPY0`, so profile
+selection records an advertised copy engine and the copy channel uses it.
+The R470 CUVID trace allocates `A0B5` with no allocation parameters. Static
+assertions check that the used A0B5 methods and fields match C1B5. The copy
+path has not yet been exercised on the GTX 760.
 The same copy path also writes pitch-linear local VRAM for a same-GPU
 linear-only request or imported linear presentation surface. Native
 same-GPU presentation continues to export the block-linear reconstruction

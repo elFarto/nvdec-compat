@@ -3,6 +3,7 @@
 
 #include <class/cl2080.h>
 #include <class/clb0b5sw.h>
+#include <classes/dma-copy/cla0b5.h>
 #include <classes/dma-copy/clc1b5.h>
 #include <classes/dma-copy/clcab5.h>
 #include <drm_fourcc.h>
@@ -10,27 +11,49 @@
 
 enum { COPY_SUBCHANNEL = 4 };
 
-_Static_assert(NVC1B5_SET_SRC_BLOCK_SIZE == NVCAB5_SET_SRC_BLOCK_SIZE, "copy block method");
-_Static_assert(NVC1B5_OFFSET_IN_UPPER == NVCAB5_OFFSET_IN_UPPER, "copy address method");
-_Static_assert(NVC1B5_SET_SEMAPHORE_A == NVCAB5_SET_SEMAPHORE_A, "copy semaphore method");
-_Static_assert(NVC1B5_LAUNCH_DMA == NVCAB5_LAUNCH_DMA, "copy launch method");
-_Static_assert(DRF_DEF(C1B5, _SET_SRC_BLOCK_SIZE, _HEIGHT, _TWO_GOBS) == DRF_DEF(CAB5, _SET_SRC_BLOCK_SIZE, _HEIGHT, _TWO_GOBS), "copy block height");
-_Static_assert(DRF_DEF(C1B5, _SET_SRC_BLOCK_SIZE, _GOB_HEIGHT, _GOB_HEIGHT_FERMI_8) == DRF_DEF(CAB5, _SET_SRC_BLOCK_SIZE, _GOB_HEIGHT, _GOB_HEIGHT_FERMI_8),
+_Static_assert(NVA0B5_SET_SRC_BLOCK_SIZE == NVC1B5_SET_SRC_BLOCK_SIZE && NVC1B5_SET_SRC_BLOCK_SIZE == NVCAB5_SET_SRC_BLOCK_SIZE, "copy block method");
+_Static_assert(NVA0B5_OFFSET_IN_UPPER == NVC1B5_OFFSET_IN_UPPER && NVC1B5_OFFSET_IN_UPPER == NVCAB5_OFFSET_IN_UPPER, "copy address method");
+_Static_assert(NVA0B5_SET_SEMAPHORE_A == NVC1B5_SET_SEMAPHORE_A && NVC1B5_SET_SEMAPHORE_A == NVCAB5_SET_SEMAPHORE_A, "copy semaphore method");
+_Static_assert(NVA0B5_LAUNCH_DMA == NVC1B5_LAUNCH_DMA && NVC1B5_LAUNCH_DMA == NVCAB5_LAUNCH_DMA, "copy launch method");
+_Static_assert(DRF_DEF(A0B5, _SET_SRC_BLOCK_SIZE, _HEIGHT, _TWO_GOBS) == DRF_DEF(C1B5, _SET_SRC_BLOCK_SIZE, _HEIGHT, _TWO_GOBS) &&
+                   DRF_DEF(C1B5, _SET_SRC_BLOCK_SIZE, _HEIGHT, _TWO_GOBS) == DRF_DEF(CAB5, _SET_SRC_BLOCK_SIZE, _HEIGHT, _TWO_GOBS),
+               "copy block height");
+_Static_assert(DRF_DEF(A0B5, _SET_SRC_BLOCK_SIZE, _GOB_HEIGHT, _GOB_HEIGHT_FERMI_8) ==
+                       DRF_DEF(C1B5, _SET_SRC_BLOCK_SIZE, _GOB_HEIGHT, _GOB_HEIGHT_FERMI_8) &&
+                   DRF_DEF(C1B5, _SET_SRC_BLOCK_SIZE, _GOB_HEIGHT, _GOB_HEIGHT_FERMI_8) ==
+                       DRF_DEF(CAB5, _SET_SRC_BLOCK_SIZE, _GOB_HEIGHT, _GOB_HEIGHT_FERMI_8),
                "copy GOB height");
 _Static_assert(DRF_DEF(CAB5, _SET_SRC_BLOCK_SIZE, _KIND_BPP, _BL_32) == 0, "CAB5 32bpp block kind");
-_Static_assert(DRF_DEF(C1B5, _LAUNCH_DMA, _DATA_TRANSFER_TYPE, _NON_PIPELINED) == DRF_DEF(CAB5, _LAUNCH_DMA, _DATA_TRANSFER_TYPE, _NON_PIPELINED),
+_Static_assert(DRF_DEF(A0B5, _LAUNCH_DMA, _DATA_TRANSFER_TYPE, _NON_PIPELINED) ==
+                       DRF_DEF(C1B5, _LAUNCH_DMA, _DATA_TRANSFER_TYPE, _NON_PIPELINED) &&
+                   DRF_DEF(C1B5, _LAUNCH_DMA, _DATA_TRANSFER_TYPE, _NON_PIPELINED) ==
+                       DRF_DEF(CAB5, _LAUNCH_DMA, _DATA_TRANSFER_TYPE, _NON_PIPELINED),
                "copy transfer type");
-_Static_assert(DRF_DEF(C1B5, _LAUNCH_DMA, _FLUSH_ENABLE, _TRUE) == DRF_DEF(CAB5, _LAUNCH_DMA, _FLUSH_ENABLE, _TRUE), "copy flush");
-_Static_assert(DRF_DEF(C1B5, _LAUNCH_DMA, _SEMAPHORE_TYPE, _NONE) == DRF_DEF(CAB5, _LAUNCH_DMA, _SEMAPHORE_TYPE, _NONE), "copy no semaphore");
-_Static_assert(DRF_DEF(C1B5, _LAUNCH_DMA, _SEMAPHORE_TYPE, _RELEASE_ONE_WORD_SEMAPHORE) ==
-                   DRF_DEF(CAB5, _LAUNCH_DMA, _SEMAPHORE_TYPE, _RELEASE_ONE_WORD_SEMAPHORE), "copy release semaphore");
-_Static_assert(DRF_DEF(C1B5, _LAUNCH_DMA, _SRC_MEMORY_LAYOUT, _BLOCKLINEAR) == DRF_DEF(CAB5, _LAUNCH_DMA, _SRC_MEMORY_LAYOUT, _BLOCKLINEAR),
+_Static_assert(DRF_DEF(A0B5, _LAUNCH_DMA, _FLUSH_ENABLE, _TRUE) == DRF_DEF(C1B5, _LAUNCH_DMA, _FLUSH_ENABLE, _TRUE) &&
+                   DRF_DEF(C1B5, _LAUNCH_DMA, _FLUSH_ENABLE, _TRUE) == DRF_DEF(CAB5, _LAUNCH_DMA, _FLUSH_ENABLE, _TRUE),
+               "copy flush");
+_Static_assert(DRF_DEF(A0B5, _LAUNCH_DMA, _SEMAPHORE_TYPE, _NONE) == DRF_DEF(C1B5, _LAUNCH_DMA, _SEMAPHORE_TYPE, _NONE) &&
+                   DRF_DEF(C1B5, _LAUNCH_DMA, _SEMAPHORE_TYPE, _NONE) == DRF_DEF(CAB5, _LAUNCH_DMA, _SEMAPHORE_TYPE, _NONE),
+               "copy no semaphore");
+_Static_assert(DRF_DEF(A0B5, _LAUNCH_DMA, _SEMAPHORE_TYPE, _RELEASE_ONE_WORD_SEMAPHORE) ==
+                       DRF_DEF(C1B5, _LAUNCH_DMA, _SEMAPHORE_TYPE, _RELEASE_ONE_WORD_SEMAPHORE) &&
+                   DRF_DEF(C1B5, _LAUNCH_DMA, _SEMAPHORE_TYPE, _RELEASE_ONE_WORD_SEMAPHORE) ==
+                       DRF_DEF(CAB5, _LAUNCH_DMA, _SEMAPHORE_TYPE, _RELEASE_ONE_WORD_SEMAPHORE),
+               "copy release semaphore");
+_Static_assert(DRF_DEF(A0B5, _LAUNCH_DMA, _SRC_MEMORY_LAYOUT, _BLOCKLINEAR) ==
+                       DRF_DEF(C1B5, _LAUNCH_DMA, _SRC_MEMORY_LAYOUT, _BLOCKLINEAR) &&
+                   DRF_DEF(C1B5, _LAUNCH_DMA, _SRC_MEMORY_LAYOUT, _BLOCKLINEAR) ==
+                       DRF_DEF(CAB5, _LAUNCH_DMA, _SRC_MEMORY_LAYOUT, _BLOCKLINEAR),
                "copy source layout");
-_Static_assert(DRF_DEF(C1B5, _LAUNCH_DMA, _DST_MEMORY_LAYOUT, _PITCH) == DRF_DEF(CAB5, _LAUNCH_DMA, _DST_MEMORY_LAYOUT, _PITCH), "copy destination layout");
-_Static_assert(DRF_DEF(C1B5, _LAUNCH_DMA, _MULTI_LINE_ENABLE, _TRUE) == DRF_DEF(CAB5, _LAUNCH_DMA, _MULTI_LINE_ENABLE, _TRUE), "copy multi-line");
+_Static_assert(DRF_DEF(A0B5, _LAUNCH_DMA, _DST_MEMORY_LAYOUT, _PITCH) == DRF_DEF(C1B5, _LAUNCH_DMA, _DST_MEMORY_LAYOUT, _PITCH) &&
+                   DRF_DEF(C1B5, _LAUNCH_DMA, _DST_MEMORY_LAYOUT, _PITCH) == DRF_DEF(CAB5, _LAUNCH_DMA, _DST_MEMORY_LAYOUT, _PITCH),
+               "copy destination layout");
+_Static_assert(DRF_DEF(A0B5, _LAUNCH_DMA, _MULTI_LINE_ENABLE, _TRUE) == DRF_DEF(C1B5, _LAUNCH_DMA, _MULTI_LINE_ENABLE, _TRUE) &&
+                   DRF_DEF(C1B5, _LAUNCH_DMA, _MULTI_LINE_ENABLE, _TRUE) == DRF_DEF(CAB5, _LAUNCH_DMA, _MULTI_LINE_ENABLE, _TRUE),
+               "copy multi-line");
 
 bool nv_copy_class_supported(uint32_t copy_class) {
-   return copy_class == PASCAL_DMA_COPY_B || copy_class == BLACKWELL_DMA_COPY_B;
+   return copy_class == KEPLER_DMA_COPY_A || copy_class == PASCAL_DMA_COPY_B || copy_class == BLACKWELL_DMA_COPY_B;
 }
 
 /* Local, system and shared pitch-linear destinations share this transfer. */
@@ -42,20 +65,26 @@ bool c1b5_supports_nv12(const rm_profile* profile, const nv_surface_alloc* dst) 
 }
 
 static int c1b5_open_copy(nv_decoder* dec) {
-   if (!nv_copy_class_supported(dec->dev->profile.copy_class)) {
+   const rm_profile* profile = &dec->dev->profile;
+   if (!nv_copy_class_supported(profile->copy_class) || !profile->copy_engine) {
       return -ENOTSUP;
    }
-   nv_channel_desc desc = {.engine_type = NV2080_ENGINE_TYPE_COPY0};
+   nv_channel_desc desc = {.engine_type = profile->copy_engine};
    nv_channel* channel;
    int rc = channel_create(&channel, dec->dev, &desc);
    if (rc) {
       return rc;
    }
-   NVB0B5_ALLOCATION_PARAMETERS params = {
-       .version = NVB0B5_ALLOCATION_PARAMETERS_VERSION_1,
-       .engineType = desc.engine_type,
-   };
-   rc = channel_set_engine(channel, COPY_SUBCHANNEL, dec->dev->profile.copy_class, &params, sizeof params, NULL);
+   if (profile->copy_class == KEPLER_DMA_COPY_A) {
+      /* R470 accepts A0B5 with no allocation parameters. */
+      rc = channel_set_engine(channel, COPY_SUBCHANNEL, profile->copy_class, NULL, 0, NULL);
+   } else {
+      NVB0B5_ALLOCATION_PARAMETERS params = {
+          .version = NVB0B5_ALLOCATION_PARAMETERS_VERSION_1,
+          .engineType = desc.engine_type,
+      };
+      rc = channel_set_engine(channel, COPY_SUBCHANNEL, profile->copy_class, &params, sizeof params, NULL);
+   }
    if (rc) {
       channel_destroy(channel);
       return rc;

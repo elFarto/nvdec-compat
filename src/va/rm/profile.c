@@ -15,6 +15,7 @@
 #include <class/clc661.h>
 #include <class/clc86f.h>
 #include <class/clca6f.h>
+#include <classes/dma-copy/cla0b5.h>
 #include <classes/dma-copy/clc1b5.h>
 #include <classes/dma-copy/clcab5.h>
 #include <ctrl/ctrl0080/ctrl0080gpu.h>
@@ -161,7 +162,7 @@ typedef struct profile_path {
    const uint32_t* required_classes;
    const uint32_t* required_engines;
    uint32_t copy_class;
-   uint32_t copy_engine;
+   uint32_t copy_engine; /* Preferred copy engine; 0 accepts any advertised copy engine. */
    rm_profile profile;
 } profile_path;
 
@@ -350,6 +351,9 @@ static const profile_path profile_paths[] = {
         .implementation = 4,
         .required_classes = kepler_classes,
         .required_engines = kepler_engines,
+        .copy_class = KEPLER_DMA_COPY_A,
+        /* GK104 reports COPY1/COPY2, not COPY0. */
+        .copy_engine = 0,
         .profile =
             {
                 .kind = RM_PROFILE_KEPLER,
@@ -381,6 +385,18 @@ static bool path_available(const rm_capabilities* caps, const profile_path* path
    return true;
 }
 
+static uint32_t select_copy_engine(const rm_capabilities* caps, uint32_t preferred) {
+   if (preferred && gpu_has_engine(caps, preferred)) {
+      return preferred;
+   }
+   for (uint32_t i = 0; i < caps->engine_count; ++i) {
+      if (NV2080_ENGINE_TYPE_IS_COPY(caps->engines[i])) {
+         return caps->engines[i];
+      }
+   }
+   return 0;
+}
+
 int rm_profile_select(const rm_capabilities* caps, rm_profile* out) {
    if (!caps || !out) {
       return -EINVAL;
@@ -399,8 +415,12 @@ int rm_profile_select(const rm_capabilities* caps, rm_profile* out) {
          continue;
       }
       *out = path->profile;
-      if (path->copy_class && path->copy_engine && gpu_has_class(caps, path->copy_class) && gpu_has_engine(caps, path->copy_engine)) {
-         out->copy_class = path->copy_class;
+      if (path->copy_class && gpu_has_class(caps, path->copy_class)) {
+         uint32_t copy_engine = select_copy_engine(caps, path->copy_engine);
+         if (copy_engine) {
+            out->copy_class = path->copy_class;
+            out->copy_engine = copy_engine;
+         }
       }
       if (out->reconstruction_class && gpu_has_class(caps, GF100_MSPPP) && gpu_has_engine(caps, NV2080_ENGINE_TYPE_PPP)) {
          out->presentation_class = GF100_MSPPP;

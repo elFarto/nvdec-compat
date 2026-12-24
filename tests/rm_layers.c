@@ -28,6 +28,7 @@
 #include <class/clb8b0.h>
 #include <class/clcfb0.h>
 #include <class/cl50a0.h>
+#include <classes/dma-copy/cla0b5.h>
 #include <classes/dma-copy/clc1b5.h>
 #include <classes/dma-copy/clcab5.h>
 #include <classes/host/clc46f.h>
@@ -369,8 +370,12 @@ static void kepler_caps(rm_capabilities *caps)
     add_class(caps, KEPLER_CHANNEL_GPFIFO_A);
     add_class(caps, GK104_MSVLD);
     add_class(caps, GK104_MSPDEC);
+    add_class(caps, KEPLER_DMA_COPY_A);
     add_engine(caps, NV2080_ENGINE_TYPE_BSP);
     add_engine(caps, NV2080_ENGINE_TYPE_VP);
+    /* GK104 reports COPY1/COPY2, not COPY0. */
+    add_engine(caps, NV2080_ENGINE_TYPE_COPY1);
+    add_engine(caps, NV2080_ENGINE_TYPE_COPY2);
 }
 
 static void fake_device_init(rm_device *dev, const rm_profile *profile)
@@ -471,6 +476,7 @@ static int test_profile_and_backend(void)
     CHECK(profile.kind == RM_PROFILE_BLACKWELL);
     CHECK(profile.decoder == NVCFB0_VIDEO_DECODER);
     CHECK(profile.copy_class == BLACKWELL_DMA_COPY_B);
+    CHECK(profile.copy_engine == NV2080_ENGINE_TYPE_COPY0);
     CHECK(profile.usermode == HOPPER_USERMODE_A);
     CHECK(profile.virtual_ranges);
     CHECK(profile.video_version == 11);
@@ -526,17 +532,25 @@ static int test_profile_and_backend(void)
     CHECK(profile.kind == RM_PROFILE_PASCAL);
     CHECK(profile.decoder == NVC2B0_VIDEO_DECODER);
     CHECK(profile.copy_class == PASCAL_DMA_COPY_B);
+    CHECK(profile.copy_engine == NV2080_ENGINE_TYPE_COPY0);
     CHECK(profile.surface_fourcc_count == 1);
     CHECK_RC(rm_profile_select(&caps, &profile));
 
+    CHECK(nv_copy_class_supported(KEPLER_DMA_COPY_A));
     kepler_caps(&caps);
     CHECK_RC(rm_profile_select(&caps, &profile));
     CHECK(profile.kind == RM_PROFILE_KEPLER);
     CHECK(profile.fifo == KEPLER_CHANNEL_GPFIFO_A);
     CHECK(profile.decoder == GK104_MSVLD);
     CHECK(profile.reconstruction_class == GK104_MSPDEC);
+    CHECK(profile.copy_class == KEPLER_DMA_COPY_A);
+    CHECK(profile.copy_engine == NV2080_ENGINE_TYPE_COPY1);
     CHECK(!profile.virtual_ranges);
     CHECK(profile.max_surface_width == 4096);
+    /* The copy class is optional for the Kepler decode profile. */
+    caps.class_count--;
+    CHECK_RC(rm_profile_select(&caps, &profile));
+    CHECK(profile.copy_class == 0 && profile.copy_engine == 0);
     caps.implementation = 3;
     CHECK(rm_profile_select(&caps, &profile) == -ENOTSUP);
 
