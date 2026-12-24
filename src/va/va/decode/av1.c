@@ -69,6 +69,28 @@ static bool invalid_id(VASurfaceID id) {
    return id == VA_INVALID_SURFACE || id == VA_INVALID_ID;
 }
 
+/* AV1 super-resolution codes FrameWidth from the upscaled width and denominator. */
+static unsigned superres_coded_width(unsigned upscaled, unsigned denom) {
+   if (denom <= 8) {
+      return upscaled;
+   }
+   unsigned minimum = upscaled < 16 ? upscaled : 16;
+   unsigned coded = (upscaled * 8u + denom / 2u) / denom;
+   return coded < minimum ? minimum : coded;
+}
+
+/* Horizontal upscaling filter step and initial phase for one plane. */
+static void superres_filter(unsigned coded, unsigned output, unsigned short* step, unsigned short* initial_subpel) {
+   enum { SCALE_ONE = 1 << 14, EXTRA_HALF = 1 << 7 };
+   int in_width = (int)coded, out_width = (int)output;
+   int scaled_width = in_width * SCALE_ONE;
+   int step_x = (scaled_width + out_width / 2) / out_width;
+   int error = out_width * step_x - scaled_width;
+   int phase = ((in_width - out_width) * (SCALE_ONE / 2) + out_width / 2) / out_width + EXTRA_HALF - error / 2;
+   *step = (unsigned short)step_x;
+   *initial_subpel = (unsigned short)(phase & (SCALE_ONE - 1));
+}
+
 static VAStatus parameters(nv_va_context* ctx, const VADecPictureParameterBufferAV1* va) {
    av1_picture* adapter = (av1_picture*)ctx->picture;
    nv_picture_av1* pic = &adapter->hw;
@@ -108,7 +130,15 @@ static VAStatus parameters(nv_va_context* ctx, const VADecPictureParameterBuffer
    if (width > pic->base.target->width || height > pic->base.target->height) {
       return VA_STATUS_ERROR_INVALID_SURFACE;
    }
-   if (flags.use_superres || flags.large_scale_tile || va->anchor_frames_num) {
+   if (flags.use_superres) {
+      if (va->superres_scale_denominator < 9 || va->superres_scale_denominator > 16) {
+         return VA_STATUS_ERROR_INVALID_PARAMETER;
+      }
+   } else if (va->superres_scale_denominator != 0 && va->superres_scale_denominator != 8) {
+      return VA_STATUS_ERROR_INVALID_PARAMETER;
+   }
+   unsigned coded_width = superres_coded_width(width, va->superres_scale_denominator);
+   if (flags.large_scale_tile || va->anchor_frames_num) {
       return VA_STATUS_ERROR_UNIMPLEMENTED;
    }
    if (va->film_grain_info.film_grain_info_fields.bits.apply_grain) {
@@ -174,6 +204,7 @@ static VAStatus parameters(nv_va_context* ctx, const VADecPictureParameterBuffer
    }
 
    pic->base.coded = (nv_dimensions){width, height};
+   pic->coded_width = (uint16_t)coded_width;
    pic->bit_depth = (uint8_t)depth;
    pic->frame_is_intra = intra;
    pic->enable_order_hint = enable_order_hint;
@@ -270,12 +301,17 @@ static VAStatus parameters(nv_va_context* ctx, const VADecPictureParameterBuffer
    desc.context_update_tile_id = va->context_update_tile_id;
    desc.frame_tx_mode = mode.tx_mode == 2 ? 4 : mode.tx_mode == 1 ? 3 : 0;
    desc.reduced_tx_set_used = mode.reduced_tx_set_used;
-   desc.scale_denom_minus9 = 0;
-   desc.superres_is_scaled = 0;
+   desc.scale_denom_minus9 = flags.use_superres ? (unsigned)(va->superres_scale_denominator - 9) : 0;
+   desc.superres_is_scaled = flags.use_superres;
    desc.superres_upscaled_width = (uint16_t)width;
    /* Value observed with super-resolution disabled on this firmware. */
    desc.superres_luma_step = 14;
    desc.superres_chroma_step = 14;
+   if (flags.use_superres) {
+      superres_filter(coded_width, width, &desc.superres_luma_step, &desc.superres_init_luma_subpel_x);
+      superres_filter((coded_width + 1) / 2, (width + 1) / 2, &desc.superres_chroma_step,
+                      &desc.superres_init_chroma_subpel_x);
+   }
    desc.base_qindex = va->base_qindex;
    desc.y_dc_delta_q = va->y_dc_delta_q;
    desc.u_dc_delta_q = va->u_dc_delta_q;
@@ -365,7 +401,7 @@ static VAStatus parameters(nv_va_context* ctx, const VADecPictureParameterBuffer
       }
       memcpy(pic->global_model[i], model, sizeof model);
    }
-   desc.current_frame.width = (unsigned short)width;
+   desc.current_frame.width = (unsigned short)coded_width;
    desc.current_frame.height = (unsigned short)height;
    desc.tileformat = KBL;
    desc.Av1FltTopOffset = 0;
@@ -471,7 +507,7 @@ static void uniform_tile_sizes(uint16_t* sizes, unsigned columns, unsigned super
 
 static VAStatus build_tiles(nv_picture_av1* pic) {
    unsigned sb = pic->setup.use_128x128_superblock ? 128 : 64;
-   unsigned width = pic->base.coded.width, height = pic->base.coded.height;
+   unsigned width = pic->coded_width, height = pic->base.coded.height;
    unsigned sb_cols = (width + sb - 1) / sb, sb_rows = (height + sb - 1) / sb;
    uint16_t col_widths[NV_AV1_MAX_TILE_COLS], row_heights[NV_AV1_MAX_TILE_COLS];
    if (pic->uniform_tile_spacing) {

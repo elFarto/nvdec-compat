@@ -21,6 +21,7 @@ enum {
 typedef struct nv_picture_av1 {
    nv_picture base;
    nvdec_av1_pic_s setup;
+   uint16_t coded_width; /* super-resolution downscaled width */
    uint8_t bit_depth;
    bool frame_is_intra;
    bool enable_order_hint, disable_cdf_update, disable_frame_end_update_cdf;

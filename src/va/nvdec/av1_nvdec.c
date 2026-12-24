@@ -52,6 +52,7 @@ typedef struct av1_state_entry {
    uint32_t last_used;
    uint16_t order_hint;
    uint16_t ref_hints[NV_AV1_REFS_PER_FRAME];
+   uint16_t upscaled_width;
    unsigned coded_mi_cols;
 } av1_state_entry;
 
@@ -235,9 +236,16 @@ static int av1_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
        layout->object_count != 1) {
       return -EINVAL;
    }
-   unsigned width = picture->coded.width, height = picture->coded.height;
+   /* Stored surfaces and reference scaling use the upscaled width; tile and
+    * block geometry use the super-resolution coded width. */
+   unsigned upscaled_width = picture->coded.width, height = picture->coded.height;
+   unsigned coded_width = pic->coded_width;
    uint32_t fourcc = nv_fourcc_for_420_depth(pic->bit_depth);
-   if (!width || !height || !fourcc || layout->fourcc != fourcc) {
+   if (!upscaled_width || !height || !coded_width || coded_width > upscaled_width || !fourcc || layout->fourcc != fourcc ||
+       pic->setup.superres_upscaled_width != upscaled_width) {
+      return -EINVAL;
+   }
+   if (!pic->setup.superres_is_scaled && pic->setup.scale_denom_minus9) {
       return -EINVAL;
    }
    unsigned bytes_per_sample = pic->bit_depth > 8 ? 2 : 1;
@@ -298,7 +306,7 @@ static int av1_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
    }
 
    av1_aux_layout al;
-   aux_layout_build(&al, width, height);
+   aux_layout_build(&al, upscaled_width, height);
    if (nv_decoder_aux_growth_blocked(dec, picture, al.total)) {
       return -EINVAL;
    }
@@ -306,13 +314,13 @@ static int av1_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
    if (rc) {
       return rc;
    }
-   bool layout_changed = !state->layout_valid || state->width != width || state->height != height || state->mv_size != al.mv_size ||
-                         state->seg_size != al.seg_size;
+   bool layout_changed = !state->layout_valid || state->width != upscaled_width || state->height != height ||
+                         state->mv_size != al.mv_size || state->seg_size != al.seg_size;
    if (layout_changed) {
       memset(dec->aux_cpu.ptr, 0, dec->aux.region.size);
       memset(state->entries, 0, sizeof state->entries);
       state->layout_valid = true;
-      state->width = width;
+      state->width = upscaled_width;
       state->height = height;
       state->mv_size = al.mv_size;
       state->seg_size = al.seg_size;
@@ -327,12 +335,12 @@ static int av1_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
    }
    uint8_t* mem = dec->cpu.ptr;
    if (!state->scratch_valid || state->scratch_va != dec->gpu.va || state->scratch_capacity != dec->gpu.region.size ||
-       state->scratch_width != width || state->scratch_height != height) {
+       state->scratch_width != upscaled_width || state->scratch_height != height) {
       memset(mem, 0, dec->gpu.region.size);
       state->scratch_valid = true;
       state->scratch_va = dec->gpu.va;
       state->scratch_capacity = dec->gpu.region.size;
-      state->scratch_width = width;
+      state->scratch_width = upscaled_width;
       state->scratch_height = height;
    }
 
@@ -403,7 +411,7 @@ static int av1_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
    desc.Av1HusVertOffset = (unsigned)(sl.hus_vert / UNIT);
    desc.Av1LrVertOffset = (unsigned)(sl.lr_vert / UNIT);
    desc.Av1FgsVertOffset = (unsigned)(sl.fgs_vert / UNIT);
-   desc.current_frame.width = (unsigned short)width;
+   desc.current_frame.width = (unsigned short)coded_width;
    desc.current_frame.height = (unsigned short)height;
    desc.current_frame.stride[0] = desc.current_frame.stride[1] = (unsigned short)stride_units;
    desc.current_frame.frame_buffer_idx = 0;
@@ -416,12 +424,17 @@ static int av1_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
    }
 
    if (!pic->frame_is_intra) {
+      enum { REF_SCALE_ONE = 1 << 14 };
       for (unsigned i = 0; i < NV_AV1_REFS_PER_FRAME; ++i) {
          const av1_state_entry* ref = active[i];
          int distance = relative_distance(pic->order_hint, ref->order_hint, bits);
+         /* Reference surfaces store their upscaled width. Predict from that
+          * width into the current coded width before upscaling this frame. */
+         unsigned x_scale = ((unsigned)ref->upscaled_width * REF_SCALE_ONE + coded_width / 2) / coded_width;
          desc.ref_frame[i].info = desc.current_frame;
-         desc.ref_frame[i].info.width = (unsigned short)width;
-         desc.ref_frame[i].sf = (scale_factors_reference_s){1 << 14, 1 << 14};
+         desc.ref_frame[i].info.width = ref->upscaled_width;
+         desc.ref_frame[i].sf = (scale_factors_reference_s){(short)x_scale, REF_SCALE_ONE};
+         desc.ref_scaling_enable |= x_scale != REF_SCALE_ONE;
          desc.ref_frame[i].frame_off = (short)distance;
          desc.ref_frame[i].roffset = (short)-distance;
          desc.ref_frame[i].sign_bias = distance < 0;
@@ -429,7 +442,6 @@ static int av1_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
    } else if (desc.allow_intrabc) {
       for (unsigned i = 0; i < NV_AV1_REFS_PER_FRAME; ++i) {
          desc.ref_frame[i].info = desc.current_frame;
-         desc.ref_frame[i].info.width = (unsigned short)width;
          desc.ref_frame[i].sf = (scale_factors_reference_s){1 << 14, 1 << 14};
       }
    }
@@ -438,7 +450,7 @@ static int av1_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
    uint64_t mv_read[3] = {sl.dummy, sl.dummy, sl.dummy};
    bool mv_read_aux[3] = {false, false, false};
    unsigned temporal_types[3] = {0}, temporal_count = 0, backward = 0;
-   unsigned current_mi_cols = 2 * ((width + 7) / 8);
+   unsigned current_mi_cols = 2 * ((coded_width + 7) / 8);
    if (!pic->frame_is_intra && desc.use_ref_frame_mvs) {
       enum { LAST, LAST2, GOLDEN = 3, BWDREF, ALTREF2, ALTREF };
       static const unsigned candidates[] = {LAST, BWDREF, ALTREF2, ALTREF, LAST2};
@@ -478,7 +490,7 @@ static int av1_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
    memset(mem, 0, SETUP_BYTES);
    memcpy(mem, &desc, sizeof desc);
    if (profile->video.extended_setup) {
-      mem[0x244] = (unsigned char)width_units(width);
+      mem[0x244] = (unsigned char)width_units(upscaled_width);
    }
    AV1TileInfo_OLD* tiles = (void*)(mem + TILE_OFFSET);
    uint32_t start = 0;
@@ -619,6 +631,7 @@ static int av1_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
        .sequence = target_sequence,
        .last_used = ++state->use_counter,
        .order_hint = pic->order_hint,
+       .upscaled_width = (uint16_t)upscaled_width,
        .coded_mi_cols = current_mi_cols,
    };
    if (!pic->frame_is_intra) {

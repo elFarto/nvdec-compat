@@ -70,6 +70,7 @@ static VADecPictureParameterBufferAV1 key_params(VASurfaceID target, unsigned wi
    p.tile_cols = 1;
    p.tile_rows = 1;
    p.interp_filter = 0;
+   p.superres_scale_denominator = 8;
    p.base_qindex = 96;
    p.seq_info_fields.fields.subsampling_x = 1;
    p.seq_info_fields.fields.subsampling_y = 1;
@@ -164,6 +165,8 @@ static void check_keyframe(nv_driver* drv, VASurfaceID target, VASurfaceID p010)
    CHECK(d->lr_type == ((3u << 0) | (1u << 2)));
    CHECK((d->lr_unit_size & 0x3) == 2 && ((d->lr_unit_size >> 2) & 0x3) == 1 && ((d->lr_unit_size >> 4) & 0x3) == 3);
    CHECK(d->tileformat == 1 && d->current_frame.width == 640 && d->current_frame.height == 360);
+   CHECK(!d->superres_is_scaled && d->scale_denom_minus9 == 0 && d->superres_upscaled_width == 640);
+   CHECK(d->superres_luma_step == 14 && d->superres_chroma_step == 14);
    CHECK(d->stream_len == 16);
    CHECK(ctx.picture->stream.size == 2 && !memcmp(ctx.picture->stream.data, tile, sizeof tile));
    CHECK(hw->tile_width_sb[0] == 10 && hw->tile_height_sb[0] == 6 && hw->tile_end[0] == 2);
@@ -180,6 +183,49 @@ static void check_keyframe(nv_driver* drv, VASurfaceID target, VASurfaceID p010)
    CHECK(ctx.codec->finish(&ctx) == VA_STATUS_SUCCESS);
    hw = (nv_picture_av1*)ctx.picture;
    CHECK(hw->bit_depth == 10 && hw->setup.bit_depth == 10 && hw->setup.base_qindex == 220);
+   destroy_picture(&ctx);
+}
+
+static void check_superres(nv_driver* drv, VASurfaceID* ids) {
+   nv_va_context ctx = make_context(drv, ids[3], 640, 360);
+   CHECK(ctx.codec->begin(&ctx) == VA_STATUS_SUCCESS);
+   VADecPictureParameterBufferAV1 p = key_params(ids[3], 640, 360, 8);
+   p.pic_info_fields.bits.use_superres = 1;
+   p.superres_scale_denominator = 13;
+   CHECK(send_buffer(&ctx, VAPictureParameterBufferType, &p, sizeof p, 1) == VA_STATUS_SUCCESS);
+   const uint8_t tile[] = {0x12, 0x34};
+   send_key_tile(&ctx, tile, sizeof tile);
+   CHECK(ctx.codec->finish(&ctx) == VA_STATUS_SUCCESS);
+   nv_picture_av1* hw = (nv_picture_av1*)ctx.picture;
+   const nvdec_av1_pic_s* d = &hw->setup;
+   CHECK(ctx.picture->coded.width == 640 && ctx.picture->coded.height == 360);
+   CHECK(hw->coded_width == 394);
+   CHECK(d->superres_is_scaled == 1 && d->scale_denom_minus9 == 4 && d->superres_upscaled_width == 640);
+   CHECK(d->superres_luma_step == 10086 && d->superres_init_luma_subpel_x == 13492);
+   CHECK(d->superres_chroma_step == 10086 && d->superres_init_chroma_subpel_x == 13428);
+   CHECK(d->current_frame.width == 394 && d->current_frame.height == 360);
+   CHECK(hw->tile_width_sb[0] == 7 && hw->tile_height_sb[0] == 6 && hw->tile_end[0] == 2);
+   destroy_picture(&ctx);
+
+   /* A scaled inter picture keeps coded tile geometry while the output
+    * surface remains at the upscaled size. */
+   ctx = make_context(drv, ids[4], 640, 360);
+   CHECK(ctx.codec->begin(&ctx) == VA_STATUS_SUCCESS);
+   p = key_params(ids[4], 640, 360, 8);
+   p.pic_info_fields.bits.frame_type = 1;
+   p.pic_info_fields.bits.use_superres = 1;
+   p.superres_scale_denominator = 13;
+   p.primary_ref_frame = 4;
+   p.order_hint = 5;
+   for (unsigned i = 0; i < 8; ++i) {
+      p.ref_frame_map[i] = i < 4 ? ids[i] : VA_INVALID_SURFACE;
+   }
+   for (unsigned i = 0; i < 7; ++i) {
+      p.ref_frame_idx[i] = i < 4 ? (uint8_t)i : 3;
+   }
+   CHECK(send_buffer(&ctx, VAPictureParameterBufferType, &p, sizeof p, 1) == VA_STATUS_SUCCESS);
+   hw = (nv_picture_av1*)ctx.picture;
+   CHECK(hw->setup.current_frame.width == 394);
    destroy_picture(&ctx);
 }
 
@@ -326,7 +372,15 @@ static void check_rejections(nv_driver* drv, VASurfaceID* ids, VASurfaceID p010)
    CHECK(send_buffer(&ctx, VAPictureParameterBufferType, &bad, sizeof bad, 1) == VA_STATUS_ERROR_UNIMPLEMENTED);
    bad = p;
    bad.pic_info_fields.bits.use_superres = 1;
-   CHECK(send_buffer(&ctx, VAPictureParameterBufferType, &bad, sizeof bad, 1) == VA_STATUS_ERROR_UNIMPLEMENTED);
+   bad.superres_scale_denominator = 8;
+   CHECK(send_buffer(&ctx, VAPictureParameterBufferType, &bad, sizeof bad, 1) == VA_STATUS_ERROR_INVALID_PARAMETER);
+   bad = p;
+   bad.pic_info_fields.bits.use_superres = 1;
+   bad.superres_scale_denominator = 17;
+   CHECK(send_buffer(&ctx, VAPictureParameterBufferType, &bad, sizeof bad, 1) == VA_STATUS_ERROR_INVALID_PARAMETER);
+   bad = p;
+   bad.superres_scale_denominator = 9;
+   CHECK(send_buffer(&ctx, VAPictureParameterBufferType, &bad, sizeof bad, 1) == VA_STATUS_ERROR_INVALID_PARAMETER);
    bad = p;
    bad.film_grain_info.film_grain_info_fields.bits.apply_grain = 1;
    CHECK(send_buffer(&ctx, VAPictureParameterBufferType, &bad, sizeof bad, 1) == VA_STATUS_ERROR_UNIMPLEMENTED);
@@ -414,6 +468,7 @@ int main(void) {
    CHECK(!nv_va_surface_pool_create(&drv.surfaces, &drv, VA_RT_FORMAT_YUV420_10, 640, 448, NULL, 0, 1, &p010));
 
    check_keyframe(&drv, ids[3], p010);
+   check_superres(&drv, ids);
    check_padding_and_tiles(&drv, ids[3]);
    check_segmentation(&drv, ids[3]);
    check_inter(&drv, ids);

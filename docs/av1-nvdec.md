@@ -120,9 +120,9 @@ An exploratory SVT-AV1 stream with overlap enabled differed on one displayed fra
 The VA-API frontend in [src/va/va/decode/av1.c](../src/va/va/decode/av1.c)
 accepts `VADecPictureParameterBufferAV1` and per-tile slice parameters and
 data, including tile groups submitted in either order. It validates AV1 Main
-8/10-bit 4:2:0 frames, accumulates tiles into canonical raster order and
-rejects super-resolution, film grain, large-scale tile and monochrome inputs.
-The backend in [src/va/nvdec/av1_nvdec.c](../src/va/nvdec/av1_nvdec.c)
+8/10-bit 4:2:0 frames, accumulates tiles into canonical raster order, and
+supports super-resolution while rejecting film grain, large-scale tile and
+monochrome inputs. The backend in [src/va/nvdec/av1_nvdec.c](../src/va/nvdec/av1_nvdec.c)
 keeps persistent CDF, temporal motion-vector and segmentation buffers per
 reconstruction in decoder auxiliary memory, while per-frame descriptor,
 filter, stream and scratch buffers remain in the reusable job mapping. It
@@ -131,6 +131,18 @@ references, primary-reference state inheritance, temporal motion-field
 projection, skip mode, segmentation, loop restoration, global motion and
 multi-tile records. Blackwell uses the two-word non-incrementing address
 packets; C9B0/C7B0 use one 256-byte-unit word per address.
+
+For super-resolution, the frontend takes `frame_width_minus1` as the upscaled
+width, validates `superres_scale_denominator` (9–16 with `use_superres`,
+otherwise 8) and derives the coded width with the AV1 formula, clamped to at
+least 16. Surfaces, stored references and destination pitch use the upscaled
+width; tile geometry and `current_frame.width` use the coded width. The
+backend fills the super-resolution flag, denominator, upscaled width, and the
+separate luma and chroma filter steps and initial phases. Each active
+reference's stored width and horizontal scale factor map its upscaled width
+to the current coded width. Auxiliary state and scratch geometry use the
+upscaled width, and temporal motion projection skips references with a
+different coded block grid.
 
 All four AV1 default coefficient CDF categories are shared in
 [src/common/av1_cdf.c](../src/common/av1_cdf.c). Categories 2 and 3 match the
@@ -141,9 +153,10 @@ consumers.
 
 On Blackwell extended setup, CUVID writes byte `+0x244` and the tail between
 the filter scratch and intra-top buffer from
-`width_units = (coded_width + 127) / 128 + 1`. Byte `+0x244` stores that count
-and the tail is `0x500 * width_units` bytes. The earlier 640-wide constants
-failed firmware parsing with `error_status = 13` at 1024, 1280 and 1920 wide.
+`width_units = (upscaled_width + 127) / 128 + 1`; without super-resolution
+this is the coded width. Byte `+0x244` stores that count and the tail is
+`0x500 * width_units` bytes. The earlier 640-wide constants failed firmware
+parsing with `error_status = 13` at 1024, 1280 and 1920 wide.
 CUVID also sets `reserved12` to `0xffff` for 8- and 10-bit pictures on this
 firmware. Temporal motion-field sources farther than 31 order hints from the
 current picture are omitted; keeping one in the descriptor also caused
@@ -155,7 +168,15 @@ driver 620.85.02 it matched dav1d exactly for the 8-bit and 10-bit keyframes,
 both 26-coded/24-display moving streams, segmentation, temporal segmentation
 and loop restoration fixtures, plus generated 284×160, 398×258, 1024×576
 8/10-bit and split-plane streams, quantizer categories 0 and 1, a 2×2 tile
-grid and 10-bit small output. A full 1920×1080 8-bit AV1 WebM decoded
-without error, and its first 100 displayed frames matched dav1d in the EGL
-comparator. Super-resolution and film grain are not enabled in the initial VA
-backend and are not covered by that script.
+grid, 10-bit small output and the checked-in 640×360 super-resolution fixture.
+A full 1920×1080 8-bit AV1 WebM decoded without error, and its first 100
+displayed frames matched dav1d in the EGL comparator. The script also
+generates a 10-bit P010 super-resolution stream when the hardware advertises
+10-bit AV1 and libsvtav1 is available. Film grain is not yet enabled in the
+VA backend and is not covered by that script.
+
+Manual RTX 5070 / driver 620.85.02 checks compared the VA-API output byte for
+byte with dav1d for denominator 13 in 8-bit and 10-bit at 640×360, SVT-AV1
+denominators 9, 10 and 15, a 2×2-tile super-resolution stream, and a libaom
+random-scale 8-bit and 10-bit streams whose coded width changed between 320
+and 640 across references. All checked frames matched exactly.

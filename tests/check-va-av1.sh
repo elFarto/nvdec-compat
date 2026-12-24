@@ -72,6 +72,7 @@ verify_fixture av1-inter-10bit 640x360 24 p010
 verify_fixture av1-segmentation 640x360 24 nv12
 verify_fixture av1-segmentation-temporal 640x360 20 nv12
 verify_fixture av1-restoration 640x360 24 nv12
+verify_fixture av1-superres 640x360 24 nv12
 
 # Additional frame sizes, quantizer categories, tiles and split export.
 encode small 284x160 12 32 nv12
@@ -98,8 +99,17 @@ fi
 if [[ $high_depth == 1 ]]; then
     encode small-10bit 284x160 10 32 p010
     encode hd-10bit 1024x576 6 32 p010
+    if ffmpeg -hide_banner -encoders 2>/dev/null | grep libsvtav1 >/dev/null; then
+        ffmpeg -nostdin -y -v error -xerror -f lavfi -i "testsrc2=size=640x360:rate=30" \
+            -frames:v 12 -an -threads 4 -g 12 -pix_fmt yuv420p10le -c:v libsvtav1 -preset 8 -crf 40 \
+            -svtav1-params superres-mode=1:superres-denom=13:superres-kf-denom=13:enable-restoration=1 \
+            -f ivf "$tmp/superres-10bit.ivf"
+        compare "$tmp/superres-10bit.ivf" 640x360 12 p010
+    else
+        echo "Skipping AV1 10-bit super-resolution fixture (libsvtav1 unavailable)" >&2
+    fi
 else
     echo "Skipping AV1 10-bit extra fixture (hardware does not advertise VAProfileAV1Profile0)" >&2
 fi
 
-echo "AV1 super-resolution and film grain are not enabled in the initial VA-API backend" >&2
+echo "AV1 film grain is not enabled in the initial VA-API backend" >&2
