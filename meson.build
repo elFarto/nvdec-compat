@@ -52,6 +52,7 @@ compat = executable('nvdec_compat',
   'src/compat/decode/av1_grain.c',
   'src/compat/decode/av1_stream.c',
   'src/compat/decode/vp9.c',
+  'src/common/av1_grain.c',
   'src/common/vp9_probs.c',
   include_directories: [headers, nv_headers],
   c_args: ['-D_GNU_SOURCE'],
@@ -184,6 +185,7 @@ decoder_sources = files(
   'src/va/nvdec/av1_nvdec.c',
   'src/common/vp9_probs.c',
   'src/common/av1_cdf.c',
+  'src/common/av1_grain.c',
 )
 va_sources = files(
   'src/common/bitreader.c',

@@ -141,8 +141,39 @@ static VAStatus parameters(nv_va_context* ctx, const VADecPictureParameterBuffer
    if (flags.large_scale_tile || va->anchor_frames_num) {
       return VA_STATUS_ERROR_UNIMPLEMENTED;
    }
-   if (va->film_grain_info.film_grain_info_fields.bits.apply_grain) {
-      return VA_STATUS_ERROR_UNIMPLEMENTED;
+   const typeof(va->film_grain_info.film_grain_info_fields.bits) fg = va->film_grain_info.film_grain_info_fields.bits;
+   const VAFilmGrainStructAV1* grain = &va->film_grain_info;
+   pic->grain = (nv_av1_grain_params){
+       .apply_grain = fg.apply_grain != 0,
+       .overlap_flag = fg.overlap_flag != 0,
+       .clip_to_restricted_range = fg.clip_to_restricted_range != 0,
+       .chroma_scaling_from_luma = fg.chroma_scaling_from_luma != 0,
+       .grain_seed = grain->grain_seed,
+       .num_y_points = grain->num_y_points,
+       .num_cb_points = grain->num_cb_points,
+       .num_cr_points = grain->num_cr_points,
+       .grain_scaling_minus_8 = (uint8_t)fg.grain_scaling_minus_8,
+       .ar_coeff_lag = (uint8_t)fg.ar_coeff_lag,
+       .ar_coeff_shift_minus_6 = (uint8_t)fg.ar_coeff_shift_minus_6,
+       .grain_scale_shift = (uint8_t)fg.grain_scale_shift,
+       .cb_mult = grain->cb_mult,
+       .cb_luma_mult = grain->cb_luma_mult,
+       .cb_offset = grain->cb_offset,
+       .cr_mult = grain->cr_mult,
+       .cr_luma_mult = grain->cr_luma_mult,
+       .cr_offset = grain->cr_offset,
+   };
+   memcpy(pic->grain.point_y_value, grain->point_y_value, sizeof pic->grain.point_y_value);
+   memcpy(pic->grain.point_y_scaling, grain->point_y_scaling, sizeof pic->grain.point_y_scaling);
+   memcpy(pic->grain.point_cb_value, grain->point_cb_value, sizeof pic->grain.point_cb_value);
+   memcpy(pic->grain.point_cb_scaling, grain->point_cb_scaling, sizeof pic->grain.point_cb_scaling);
+   memcpy(pic->grain.point_cr_value, grain->point_cr_value, sizeof pic->grain.point_cr_value);
+   memcpy(pic->grain.point_cr_scaling, grain->point_cr_scaling, sizeof pic->grain.point_cr_scaling);
+   memcpy(pic->grain.ar_coeffs_y, grain->ar_coeffs_y, sizeof pic->grain.ar_coeffs_y);
+   memcpy(pic->grain.ar_coeffs_cb, grain->ar_coeffs_cb, sizeof pic->grain.ar_coeffs_cb);
+   memcpy(pic->grain.ar_coeffs_cr, grain->ar_coeffs_cr, sizeof pic->grain.ar_coeffs_cr);
+   if (!nv_av1_grain_params_valid(&pic->grain)) {
+      return VA_STATUS_ERROR_INVALID_PARAMETER;
    }
    if (!va->tile_cols || !va->tile_rows || va->tile_cols > NV_AV1_MAX_TILE_COLS || va->tile_rows > NV_AV1_MAX_TILE_COLS) {
       return VA_STATUS_ERROR_INVALID_PARAMETER;
@@ -267,7 +298,7 @@ static VAStatus parameters(nv_va_context* ctx, const VADecPictureParameterBuffer
    desc.use_128x128_superblock = seq.use_128x128_superblock;
    desc.chroma_format = 1;
    desc.bit_depth = depth;
-   desc.enable_fgs = 0;
+   desc.enable_fgs = pic->grain.apply_grain ? 1 : 0;
    desc.enable_filter_intra = seq.enable_filter_intra;
    desc.enable_intra_edge_filter = seq.enable_intra_edge_filter;
    desc.enable_interintra_compound = seq.enable_interintra_compound;
@@ -405,6 +436,17 @@ static VAStatus parameters(nv_va_context* ctx, const VADecPictureParameterBuffer
    desc.current_frame.height = (unsigned short)height;
    desc.tileformat = KBL;
    desc.Av1FltTopOffset = 0;
+   if (pic->grain.apply_grain) {
+      nv_av1_prepare_grain(&pic->grain, depth, &desc.fgs_cfg, &pic->grain_memory);
+      /* A single target keeps a private grain-free reconstruction for
+       * references and writes the grained image to its presentation slot. */
+      if (va->current_display_picture != va->current_frame) {
+         VAStatus status = nv_va_set_display_target(ctx, va->current_display_picture);
+         if (status != VA_STATUS_SUCCESS) {
+            return status;
+         }
+      }
+   }
    pic->setup = desc;
    adapter->have_params = true;
    return VA_STATUS_SUCCESS;

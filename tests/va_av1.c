@@ -229,6 +229,96 @@ static void check_superres(nv_driver* drv, VASurfaceID* ids) {
    destroy_picture(&ctx);
 }
 
+static void set_grain(VADecPictureParameterBufferAV1* p) {
+   VAFilmGrainStructAV1* g = &p->film_grain_info;
+   typeof(g->film_grain_info_fields.bits)* fg = &g->film_grain_info_fields.bits;
+   fg->apply_grain = 1;
+   fg->overlap_flag = 1;
+   fg->clip_to_restricted_range = 1;
+   fg->chroma_scaling_from_luma = 0;
+   fg->grain_scaling_minus_8 = 2;
+   fg->ar_coeff_lag = 1;
+   fg->ar_coeff_shift_minus_6 = 2;
+   fg->grain_scale_shift = 1;
+   g->grain_seed = 0x1234;
+   g->num_y_points = 2;
+   g->point_y_value[0] = 16;
+   g->point_y_scaling[0] = 40;
+   g->point_y_value[1] = 240;
+   g->point_y_scaling[1] = 200;
+   g->num_cb_points = 1;
+   g->point_cb_value[0] = 128;
+   g->point_cb_scaling[0] = 100;
+   g->num_cr_points = 1;
+   g->point_cr_value[0] = 128;
+   g->point_cr_scaling[0] = 150;
+   g->ar_coeffs_y[0] = -10;
+   g->ar_coeffs_y[1] = 20;
+   g->ar_coeffs_y[2] = -5;
+   g->ar_coeffs_y[3] = 7;
+   g->ar_coeffs_cb[0] = 12;
+   g->ar_coeffs_cb[4] = -3;
+   g->ar_coeffs_cr[0] = -8;
+   g->ar_coeffs_cr[4] = 9;
+   g->cb_mult = 160;
+   g->cb_luma_mult = 140;
+   g->cb_offset = 260;
+   g->cr_mult = 150;
+   g->cr_luma_mult = 120;
+   g->cr_offset = 250;
+}
+
+static void check_grain(nv_driver* drv, VASurfaceID* ids) {
+   /* Two targets: current_frame stays grain-free for prediction, while
+    * current_display_picture receives the grained output. */
+   nv_va_context ctx = make_context(drv, ids[3], 640, 360);
+   CHECK(ctx.codec->begin(&ctx) == VA_STATUS_SUCCESS);
+   VADecPictureParameterBufferAV1 p = key_params(ids[3], 640, 360, 8);
+   p.current_display_picture = ids[4];
+   set_grain(&p);
+   CHECK(send_buffer(&ctx, VAPictureParameterBufferType, &p, sizeof p, 1) == VA_STATUS_SUCCESS);
+   CHECK(ctx.picture->display_target != NULL && ctx.picture->display_target != ctx.picture->target);
+   nv_picture_av1* hw = (nv_picture_av1*)ctx.picture;
+   const nvdec_av1_pic_s* d = &hw->setup;
+   CHECK(d->enable_fgs == 1);
+   CHECK(d->fgs_cfg.apply_grain && d->fgs_cfg.overlap_flag && d->fgs_cfg.clip_to_restricted_range);
+   CHECK(!d->fgs_cfg.chroma_scaling_from_luma);
+   CHECK(d->fgs_cfg.num_y_points_b && d->fgs_cfg.num_cb_points_b && d->fgs_cfg.num_cr_points_b);
+   CHECK(d->fgs_cfg.scaling_shift == 10 && d->fgs_cfg.sw_random_seed == 0x1234);
+   CHECK(d->fgs_cfg.cb_mult == 32 && d->fgs_cfg.cb_luma_mult == 12 && d->fgs_cfg.cb_offset == 4);
+   CHECK(d->fgs_cfg.cr_mult == 22 && d->fgs_cfg.cr_luma_mult == -8 && d->fgs_cfg.cr_offset == -6);
+   CHECK(hw->grain_memory.scaling_lut_y[0] == 40 && hw->grain_memory.scaling_lut_y[16] == 40);
+   CHECK(hw->grain_memory.scaling_lut_y[240] == 200 && hw->grain_memory.scaling_lut_y[255] == 200);
+   CHECK(hw->grain_memory.scaling_lut_cb[0] == 100 && hw->grain_memory.scaling_lut_cr[0] == 150);
+   bool luma_grain = false, cb_grain = false, cr_grain = false;
+   for (unsigned i = 0; i < sizeof hw->grain_memory.cropped_luma_grain_block / sizeof hw->grain_memory.cropped_luma_grain_block[0]; ++i) {
+      luma_grain |= hw->grain_memory.cropped_luma_grain_block[i] != 0;
+   }
+   for (unsigned i = 0; i < sizeof hw->grain_memory.cropped_cb_grain_block / sizeof hw->grain_memory.cropped_cb_grain_block[0]; ++i) {
+      cb_grain |= hw->grain_memory.cropped_cb_grain_block[i] != 0;
+      cr_grain |= hw->grain_memory.cropped_cr_grain_block[i] != 0;
+   }
+   CHECK(luma_grain && cb_grain && cr_grain);
+   const uint8_t tile[] = {0x12, 0x34};
+   send_key_tile(&ctx, tile, sizeof tile);
+   CHECK(ctx.codec->finish(&ctx) == VA_STATUS_SUCCESS);
+   destroy_picture(&ctx);
+
+   /* A single target keeps the clean reconstruction private in the planner
+    * and uses the same client surface for the grained image. */
+   ctx = make_context(drv, ids[3], 640, 360);
+   CHECK(ctx.codec->begin(&ctx) == VA_STATUS_SUCCESS);
+   p = key_params(ids[3], 640, 360, 8);
+   set_grain(&p);
+   CHECK(send_buffer(&ctx, VAPictureParameterBufferType, &p, sizeof p, 1) == VA_STATUS_SUCCESS);
+   CHECK(ctx.picture->display_target == NULL);
+   hw = (nv_picture_av1*)ctx.picture;
+   CHECK(hw->setup.enable_fgs == 1);
+   send_key_tile(&ctx, tile, sizeof tile);
+   CHECK(ctx.codec->finish(&ctx) == VA_STATUS_SUCCESS);
+   destroy_picture(&ctx);
+}
+
 static void check_padding_and_tiles(nv_driver* drv, VASurfaceID target) {
    nv_va_context ctx = make_context(drv, target, 640, 360);
    CHECK(ctx.codec->begin(&ctx) == VA_STATUS_SUCCESS);
@@ -383,7 +473,18 @@ static void check_rejections(nv_driver* drv, VASurfaceID* ids, VASurfaceID p010)
    CHECK(send_buffer(&ctx, VAPictureParameterBufferType, &bad, sizeof bad, 1) == VA_STATUS_ERROR_INVALID_PARAMETER);
    bad = p;
    bad.film_grain_info.film_grain_info_fields.bits.apply_grain = 1;
-   CHECK(send_buffer(&ctx, VAPictureParameterBufferType, &bad, sizeof bad, 1) == VA_STATUS_ERROR_UNIMPLEMENTED);
+   bad.film_grain_info.num_y_points = 15;
+   CHECK(send_buffer(&ctx, VAPictureParameterBufferType, &bad, sizeof bad, 1) == VA_STATUS_ERROR_INVALID_PARAMETER);
+   bad = p;
+   bad.film_grain_info.film_grain_info_fields.bits.apply_grain = 1;
+   bad.film_grain_info.num_y_points = 2;
+   bad.film_grain_info.point_y_value[0] = 64;
+   bad.film_grain_info.point_y_value[1] = 64;
+   CHECK(send_buffer(&ctx, VAPictureParameterBufferType, &bad, sizeof bad, 1) == VA_STATUS_ERROR_INVALID_PARAMETER);
+   bad = p;
+   bad.film_grain_info.film_grain_info_fields.bits.apply_grain = 1;
+   bad.current_display_picture = VA_INVALID_SURFACE;
+   CHECK(send_buffer(&ctx, VAPictureParameterBufferType, &bad, sizeof bad, 1) == VA_STATUS_ERROR_INVALID_SURFACE);
    bad = p;
    bad.pic_info_fields.bits.large_scale_tile = 1;
    CHECK(send_buffer(&ctx, VAPictureParameterBufferType, &bad, sizeof bad, 1) == VA_STATUS_ERROR_UNIMPLEMENTED);
@@ -469,6 +570,7 @@ int main(void) {
 
    check_keyframe(&drv, ids[3], p010);
    check_superres(&drv, ids);
+   check_grain(&drv, ids);
    check_padding_and_tiles(&drv, ids[3]);
    check_segmentation(&drv, ids[3]);
    check_inter(&drv, ids);

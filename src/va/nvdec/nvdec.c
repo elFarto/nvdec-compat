@@ -65,9 +65,9 @@ int nvdec_plan_nv12(const nv_decoder* dec, const nv_picture* pic, const nv_surfa
    return nvdec_plan_semiplanar(dec, pic, dst, display_dst, DRM_FORMAT_NV12, out);
 }
 
-int nvdec_plan_display_nv12(const nv_decoder* dec, const nv_picture* pic, const nv_surface_alloc* dst, const nv_surface_alloc* display_dst,
-                            nv_decode_plan* out) {
-   int rc = nvdec_plan_nv12(dec, pic, display_dst ? display_dst : dst, NULL, out);
+int nvdec_plan_display(const nv_decoder* dec, const nv_picture* pic, const nv_surface_alloc* dst, const nv_surface_alloc* display_dst,
+                       uint32_t fourcc, nv_decode_plan* out) {
+   int rc = nvdec_plan_semiplanar(dec, pic, display_dst ? display_dst : dst, NULL, fourcc, out);
    if (rc) {
       return rc;
    }
@@ -80,12 +80,17 @@ int nvdec_plan_display_nv12(const nv_decoder* dec, const nv_picture* pic, const 
 
    /* A second client ID gives the clean image its own export contract. */
    nv_decode_plan clean;
-   rc = nvdec_plan_nv12(dec, pic, dst, NULL, &clean);
+   rc = nvdec_plan_semiplanar(dec, pic, dst, NULL, fourcc, &clean);
    if (!rc) {
       out->reconstruction = clean.reconstruction;
       out->clean_output = clean.output;
    }
    return rc;
+}
+
+int nvdec_plan_display_nv12(const nv_decoder* dec, const nv_picture* pic, const nv_surface_alloc* dst, const nv_surface_alloc* display_dst,
+                            nv_decode_plan* out) {
+   return nvdec_plan_display(dec, pic, dst, display_dst, DRM_FORMAT_NV12, out);
 }
 
 int nvdec_method(nv_cmd_writer* writer, uint32_t method, uint32_t value) {

@@ -1,122 +1,43 @@
 #include "av1_grain.h"
-#include "av1_gaussian.h"
+
+#include "../../common/av1_grain.h"
+
 #include <string.h>
-
-enum {
-    LUMA_WIDTH = 82, LUMA_HEIGHT = 73, CHROMA_WIDTH = 44, CHROMA_HEIGHT = 38, GRAIN_PAD = 3,
-    /* NVDEC starts its packed template at the first AV1 grain sampling position. */
-    LUMA_CROP_OFFSET = 9, CHROMA_CROP_OFFSET = 6,
-};
-
-static int round_shift(int value, unsigned shift)
-{
-    return (value + (1 << (shift - 1))) >> shift;
-}
-
-static void scaling_lut(uint8_t table[256], const uint8_t *x, const uint8_t *y, unsigned count)
-{
-    if (!count) {
-        memset(table, 0, 256);
-        return;
-    }
-    memset(table, y[0], x[0]);
-    for (unsigned i = 1; i < count; ++i) {
-        int span = x[i] - x[i - 1];
-        int slope = ((int)y[i] - y[i - 1]) * ((65536 + span / 2) / span);
-        for (int j = 0; j < span; ++j)
-            table[x[i - 1] + j] = y[i - 1] + round_shift(j * slope, 16);
-    }
-    memset(table + x[count - 1], y[count - 1], 256 - x[count - 1]);
-}
-
-static void synthesize_template(short grain[LUMA_HEIGHT][LUMA_WIDTH], int width, int height,
-                                uint16_t seed, const uint8_t *coeffs, const GstAV1FilmGrainParams *params,
-                                unsigned depth, const short luma[LUMA_HEIGHT][LUMA_WIDTH])
-{
-    unsigned noise_shift = 12 - depth + params->grain_scale_shift;
-    for (int y = 0; y < height; ++y) {
-        for (int x = 0; x < width; ++x) {
-            unsigned bit = (seed ^ (seed >> 1) ^ (seed >> 3) ^ (seed >> 12)) & 1;
-            seed = (seed >> 1) | (bit << 15);
-            grain[y][x] = round_shift(av1_gaussian_sequence[seed >> 5], noise_shift);
-        }
-    }
-
-    int lag = params->ar_coeff_lag;
-    int center = 1 << (depth - 1);
-    for (int y = GRAIN_PAD; y < height; ++y) {
-        for (int x = GRAIN_PAD; x < width - GRAIN_PAD; ++x) {
-            int sum = 0;
-            unsigned pos = 0;
-            for (int dy = -lag; dy <= 0; ++dy) {
-                int end = dy == 0 ? 0 : lag + 1;
-                for (int dx = -lag; dx < end; ++dx)
-                    sum += grain[y + dy][x + dx] * (coeffs[pos++] - 128);
-            }
-            if (luma && params->num_y_points) {
-                int lx = 2 * x - GRAIN_PAD, ly = 2 * y - GRAIN_PAD;
-                int average = round_shift(luma[ly][lx] + luma[ly][lx + 1] +
-                                          luma[ly + 1][lx] + luma[ly + 1][lx + 1], 2);
-                sum += average * (coeffs[pos] - 128);
-            }
-            int value = grain[y][x] + round_shift(sum, params->ar_coeff_shift_minus_6 + 6);
-            grain[y][x] = value < -center ? -center : value >= center ? center - 1 : value;
-        }
-    }
-}
-
-static void crop_template(short *output, unsigned size, unsigned offset,
-                          const short grain[LUMA_HEIGHT][LUMA_WIDTH])
-{
-    for (unsigned y = 0; y < size; ++y)
-        memcpy(output + y * size, grain[y + offset] + offset, size * sizeof *output);
-}
 
 void av1_prepare_grain(const GstAV1FilmGrainParams *grain, unsigned depth,
                        av1_fgs_cfg_t *config, AV1FilmGrainMemory *memory)
 {
-    *config = (av1_fgs_cfg_t){
-        .apply_grain = 1,
+    nv_av1_grain_params params = {
+        .apply_grain = true,
         .overlap_flag = grain->overlap_flag,
         .clip_to_restricted_range = grain->clip_to_restricted_range,
         .chroma_scaling_from_luma = grain->chroma_scaling_from_luma,
-        .num_y_points_b = grain->num_y_points != 0,
-        .num_cb_points_b = grain->num_cb_points != 0,
-        .num_cr_points_b = grain->num_cr_points != 0,
-        .scaling_shift = grain->grain_scaling_minus_8 + 8,
-        .sw_random_seed = grain->grain_seed,
-        .cb_offset = grain->cb_offset - 256,
-        .cr_offset = grain->cr_offset - 256,
-        .cb_mult = grain->cb_mult - 128,
-        .cb_luma_mult = grain->cb_luma_mult - 128,
-        .cr_mult = grain->cr_mult - 128,
-        .cr_luma_mult = grain->cr_luma_mult - 128,
+        .grain_seed = grain->grain_seed,
+        .num_y_points = grain->num_y_points,
+        .num_cb_points = grain->num_cb_points,
+        .num_cr_points = grain->num_cr_points,
+        .grain_scaling_minus_8 = grain->grain_scaling_minus_8,
+        .ar_coeff_lag = grain->ar_coeff_lag,
+        .ar_coeff_shift_minus_6 = grain->ar_coeff_shift_minus_6,
+        .grain_scale_shift = grain->grain_scale_shift,
+        .cb_mult = grain->cb_mult,
+        .cb_luma_mult = grain->cb_luma_mult,
+        .cb_offset = grain->cb_offset,
+        .cr_mult = grain->cr_mult,
+        .cr_luma_mult = grain->cr_luma_mult,
+        .cr_offset = grain->cr_offset,
     };
-
-    short luma[LUMA_HEIGHT][LUMA_WIDTH] = {0};
-    scaling_lut(memory->scaling_lut_y, grain->point_y_value, grain->point_y_scaling, grain->num_y_points);
-    if (grain->num_y_points) {
-        synthesize_template(luma, LUMA_WIDTH, LUMA_HEIGHT, grain->grain_seed,
-                            grain->ar_coeffs_y_plus_128, grain, depth, NULL);
-        crop_template(memory->cropped_luma_grain_block, 64, LUMA_CROP_OFFSET, luma);
+    memcpy(params.point_y_value, grain->point_y_value, sizeof params.point_y_value);
+    memcpy(params.point_y_scaling, grain->point_y_scaling, sizeof params.point_y_scaling);
+    memcpy(params.point_cb_value, grain->point_cb_value, sizeof params.point_cb_value);
+    memcpy(params.point_cb_scaling, grain->point_cb_scaling, sizeof params.point_cb_scaling);
+    memcpy(params.point_cr_value, grain->point_cr_value, sizeof params.point_cr_value);
+    memcpy(params.point_cr_scaling, grain->point_cr_scaling, sizeof params.point_cr_scaling);
+    for (unsigned i = 0; i < sizeof params.ar_coeffs_y; ++i)
+        params.ar_coeffs_y[i] = (int8_t)(grain->ar_coeffs_y_plus_128[i] - 128);
+    for (unsigned i = 0; i < sizeof params.ar_coeffs_cb; ++i) {
+        params.ar_coeffs_cb[i] = (int8_t)(grain->ar_coeffs_cb_plus_128[i] - 128);
+        params.ar_coeffs_cr[i] = (int8_t)(grain->ar_coeffs_cr_plus_128[i] - 128);
     }
-
-    short chroma[LUMA_HEIGHT][LUMA_WIDTH];
-    if (grain->chroma_scaling_from_luma) {
-        memcpy(memory->scaling_lut_cb, memory->scaling_lut_y, 256);
-        memcpy(memory->scaling_lut_cr, memory->scaling_lut_y, 256);
-    } else {
-        scaling_lut(memory->scaling_lut_cb, grain->point_cb_value, grain->point_cb_scaling, grain->num_cb_points);
-        scaling_lut(memory->scaling_lut_cr, grain->point_cr_value, grain->point_cr_scaling, grain->num_cr_points);
-    }
-    if (grain->num_cb_points || grain->chroma_scaling_from_luma) {
-        synthesize_template(chroma, CHROMA_WIDTH, CHROMA_HEIGHT, grain->grain_seed ^ 0xb524,
-                            grain->ar_coeffs_cb_plus_128, grain, depth, luma);
-        crop_template(memory->cropped_cb_grain_block, 32, CHROMA_CROP_OFFSET, chroma);
-    }
-    if (grain->num_cr_points || grain->chroma_scaling_from_luma) {
-        synthesize_template(chroma, CHROMA_WIDTH, CHROMA_HEIGHT, grain->grain_seed ^ 0x49d8,
-                            grain->ar_coeffs_cr_plus_128, grain, depth, luma);
-        crop_template(memory->cropped_cr_grain_block, 32, CHROMA_CROP_OFFSET, chroma);
-    }
+    nv_av1_prepare_grain(&params, depth, config, memory);
 }

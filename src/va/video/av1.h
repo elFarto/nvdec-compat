@@ -6,6 +6,7 @@
 
 #include <classes/video/nvdec_drv.h>
 
+#include "av1_grain.h"
 #include "picture.h"
 
 enum {
@@ -21,6 +22,8 @@ enum {
 typedef struct nv_picture_av1 {
    nv_picture base;
    nvdec_av1_pic_s setup;
+   nv_av1_grain_params grain;
+   AV1FilmGrainMemory grain_memory;
    uint16_t coded_width; /* super-resolution downscaled width */
    uint8_t bit_depth;
    bool frame_is_intra;

@@ -28,6 +28,8 @@ enum {
    GPTIMER_CYCLES = 0x04d3f640,
 };
 
+_Static_assert(FILM_GRAIN_OFFSET + sizeof(AV1FilmGrainMemory) == STATUS_OFFSET, "AV1 film grain scratch");
+
 typedef struct av1_aux_layout {
    unsigned width, height;
    uint64_t mv_size, seg_size;
@@ -98,7 +100,14 @@ static void av1_nvdec_close(nv_decoder* dec) {
 static int av1_nvdec_plan(const nv_decoder* dec, const nv_picture* picture, const nv_surface_alloc* dst,
                           const nv_surface_alloc* display_dst, nv_decode_plan* out) {
    const nv_picture_av1* pic = (const nv_picture_av1*)picture;
-   return nvdec_plan_semiplanar(dec, picture, dst, display_dst, nv_fourcc_for_420_depth(pic->bit_depth), out);
+   uint32_t fourcc = nv_fourcc_for_420_depth(pic->bit_depth);
+   if (pic->grain.apply_grain) {
+      if (display_dst && !nv_layout_same_geometry(&dst->layout, &display_dst->layout)) {
+         return -ENOTSUP;
+      }
+      return nvdec_plan_display(dec, picture, dst, display_dst, fourcc, out);
+   }
+   return nvdec_plan_semiplanar(dec, picture, dst, display_dst, fourcc, out);
 }
 
 static void aux_layout_build(av1_aux_layout* l, unsigned width, unsigned height) {
@@ -231,9 +240,10 @@ static int av1_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
    const nv_bitstream* stream = &picture->stream;
    const nv_layout* layout = bindings->target.layout;
    const rm_profile* profile = &dec->dev->profile;
+   bool grain = pic->grain.apply_grain;
    if (!state || !layout || !stream->data || !stream->size || stream->size > UINT32_MAX || pic->tile_count > AV1_MAX_TILES ||
        !pic->tile_count || !pic->setup.stream_len || pic->setup.stream_len < stream->size || layout->plane_count != 2 ||
-       layout->object_count != 1) {
+       layout->object_count != 1 || (pic->setup.enable_fgs != 0) != grain) {
       return -EINVAL;
    }
    /* Stored surfaces and reference scaling use the upscaled width; tile and
@@ -254,6 +264,10 @@ static int av1_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
    if (y->offset || uv->pitch != y->pitch || !y->pitch || (y->pitch % bytes_per_sample) || (y->pitch & 63) ||
        (uv->offset & (UNIT - 1)) || uv->offset > layout->image_size || layout->image_size > layout->allocation_size ||
        y->pitch / 16 > UINT16_MAX) {
+      return -EINVAL;
+   }
+   if (grain && (!bindings->display.size || !bindings->display.layout || !nv_layout_same_geometry(layout, bindings->display.layout) ||
+                 bindings->display.size < bindings->display.layout->allocation_size)) {
       return -EINVAL;
    }
    unsigned stride_units = y->pitch / 16;
@@ -520,12 +534,17 @@ static int av1_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
       memcpy(mem + GLOBAL_MODEL_OFFSET + i * 32, pic->global_model[i], 32);
    }
    memset(mem + FILM_GRAIN_OFFSET, 0, STATUS_OFFSET - FILM_GRAIN_OFFSET);
+   if (grain) {
+      memcpy(mem + FILM_GRAIN_OFFSET, &pic->grain_memory, sizeof pic->grain_memory);
+   }
    memset(mem + sl.stream, 0, sl.stream_size);
    memcpy(mem + sl.stream, stream->data, stream->size);
    __asm__ volatile("sfence" ::: "memory");
 
    uint64_t mem_va = dec->gpu.va, aux_va = dec->aux.va;
    uint64_t target = bindings->target.va;
+   uint64_t display = grain ? bindings->display.va : target;
+   const nv_plane* display_uv = grain ? &bindings->display.layout->planes[1] : uv;
    uint64_t refs[NV_AV1_REFS_PER_FRAME];
    for (unsigned i = 0; i < NV_AV1_REFS_PER_FRAME; ++i) {
       if (pic->frame_is_intra) {
@@ -536,11 +555,15 @@ static int av1_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
       }
    }
    uint64_t addresses = mem_va | aux_va | target | (target + uv->offset) | uv->offset;
+   if (grain) {
+      addresses |= display | (display + display_uv->offset) | display_uv->offset;
+   }
    for (unsigned i = 0; i < NV_AV1_REFS_PER_FRAME; ++i) {
       addresses |= refs[i] | (refs[i] + uv->offset);
    }
    if ((addresses & (UNIT - 1)) || (addresses >> 40) || ((mem_va + sl.total - 1) >> 40) ||
-       ((aux_va + al.total - 1) >> 40) || ((target + layout->allocation_size - 1) >> 40)) {
+       ((aux_va + al.total - 1) >> 40) || ((target + layout->allocation_size - 1) >> 40) ||
+       (grain && ((display + bindings->display.layout->allocation_size - 1) >> 40))) {
       return -EOVERFLOW;
    }
    for (unsigned i = 0; i < NV_AV1_REFS_PER_FRAME; ++i) {
@@ -603,9 +626,9 @@ static int av1_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
       ADDRESS(0x4dc, mem_va + sl.filter_unknown);
    }
    if (!rc) PLANE_PAIR(8, target);
-   if (!rc && wide) {
-      ADDRESS(NVC9B0_SET_DISPLAY_BUF_LUMA_OFFSET, target);
-      if (!rc) ADDRESS(NVC9B0_SET_DISPLAY_BUF_CHROMA_OFFSET, target + uv->offset);
+   if (!rc && (wide || grain)) {
+      ADDRESS(NVC9B0_SET_DISPLAY_BUF_LUMA_OFFSET, display);
+      if (!rc) ADDRESS(NVC9B0_SET_DISPLAY_BUF_CHROMA_OFFSET, display + display_uv->offset);
    }
    if (!rc) METHOD(NVC9B0_EXECUTE, DRF_DEF(C9B0, _EXECUTE, _NOTIFY, _DISABLE));
 #undef PLANE_PAIR

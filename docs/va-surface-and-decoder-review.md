@@ -149,7 +149,7 @@ separate exports are views of the same bytes.
    needs equal pitches and UV placement, a two-GOB source, a linear
    destination and enough bytes in both. MSPPP needs its representable
    stride and field geometry. Reject unsupported pairs before GPU work.
-   Future grain synthesis can force distinct images even with equal layouts.
+   Film grain synthesis forces distinct images even with equal layouts.
 5. Allocate provisional storage and validate the actual mapped addresses.
    Commit only after success. On a pre-submit failure retain the previous
    image. If a queued write may have damaged it, stop the queued channels

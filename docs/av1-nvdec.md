@@ -109,7 +109,7 @@ The decoder computes the AV1 scaling lookup tables and autoregressive grain temp
 
 Slot 8 writes the grain-free reconstruction, and reference slots 0–6 point only at those reconstructions. When a picture signals grain, the display luma and chroma methods bind a separate KBL VRAM surface. The test harness retains that surface with its reconstruction so a later `show_existing_frame` displays the same grain-applied picture without submitting another decode.
 
-The generated 8-bit `av1-grain.ivf` uses libaom’s film-grain test preset 1 on moving `testsrc2`. All 24 displayed NV12 frames, including six `show_existing_frame` events, matched dav1d byte for byte on the RTX 5070 with driver 615.78.08. Independent dav1d output with grain disabled also matched all 24 reconstructions byte for byte. The fixture covers luma and chroma grain and restricted-range clipping. Copied parameter sets, chroma scaling from luma, and DMA-BUF presentation need dedicated verification.
+The generated 8-bit `av1-grain.ivf` uses libaom’s film-grain test preset 1 on moving `testsrc2`. All 24 displayed NV12 frames, including six `show_existing_frame` events, matched dav1d byte for byte on the RTX 5070 with driver 615.78.08. Independent dav1d output with grain disabled also matched all 24 reconstructions byte for byte. The fixture covers luma and chroma grain and restricted-range clipping. The VA-API path additionally verifies chroma scaling from luma, combined super-resolution, tiled grain pictures and DMA-BUF exhibition of the grained display target; copied parameter sets still need a dedicated fixture.
 
 The generated 10-bit `av1-grain-10bit.ivf` uses libaom’s film-grain test preset 2. The suite requires the overlap flag on every displayed frame, including redisplays. All 24 displayed P010 frames and their 24 grain-free reconstructions matched dav1d byte for byte on the same GPU and driver. Six displays reused retained pictures through `show_existing_frame`. The existing NVDEC grain setup and surface bindings also worked at 10 bits.
 
@@ -121,7 +121,7 @@ The VA-API frontend in [src/va/va/decode/av1.c](../src/va/va/decode/av1.c)
 accepts `VADecPictureParameterBufferAV1` and per-tile slice parameters and
 data, including tile groups submitted in either order. It validates AV1 Main
 8/10-bit 4:2:0 frames, accumulates tiles into canonical raster order, and
-supports super-resolution while rejecting film grain, large-scale tile and
+supports super-resolution and film grain while rejecting large-scale tile and
 monochrome inputs. The backend in [src/va/nvdec/av1_nvdec.c](../src/va/nvdec/av1_nvdec.c)
 keeps persistent CDF, temporal motion-vector and segmentation buffers per
 reconstruction in decoder auxiliary memory, while per-frame descriptor,
@@ -143,6 +143,16 @@ reference's stored width and horizontal scale factor map its upscaled width
 to the current coded width. Auxiliary state and scratch geometry use the
 upscaled width, and temporal motion projection skips references with a
 different coded block grid.
+
+For film grain, the frontend validates `VAFilmGrainStructAV1`, builds the
+NVDEC filter configuration and packed grain templates through the shared
+synthesis code in [src/common/av1_grain.c](../src/common/av1_grain.c), and sets
+`enable_fgs`. When `current_display_picture` differs from `current_frame`, it
+pins that surface as the display target; otherwise the planner keeps a
+private grain-free reconstruction for prediction and writes the grained image
+into the target's presentation. Slot 8 and references use the clean image,
+while the display luma/chroma methods bind the grained output. The same
+synthesis code remains used by the compatibility decoder.
 
 All four AV1 default coefficient CDF categories are shared in
 [src/common/av1_cdf.c](../src/common/av1_cdf.c). Categories 2 and 3 match the
@@ -168,15 +178,20 @@ driver 620.85.02 it matched dav1d exactly for the 8-bit and 10-bit keyframes,
 both 26-coded/24-display moving streams, segmentation, temporal segmentation
 and loop restoration fixtures, plus generated 284×160, 398×258, 1024×576
 8/10-bit and split-plane streams, quantizer categories 0 and 1, a 2×2 tile
-grid, 10-bit small output and the checked-in 640×360 super-resolution fixture.
-A full 1920×1080 8-bit AV1 WebM decoded without error, and its first 100
-displayed frames matched dav1d in the EGL comparator. The script also
-generates a 10-bit P010 super-resolution stream when the hardware advertises
-10-bit AV1 and libsvtav1 is available. Film grain is not yet enabled in the
-VA backend and is not covered by that script.
+grid, 10-bit small output, the checked-in 640×360 super-resolution fixture
+and the checked-in 8-bit and 10-bit film-grain fixtures. A full 1920×1080
+8-bit AV1 WebM decoded without error, and its first 100 displayed frames
+matched dav1d in the EGL comparator. The script also generates a 10-bit P010
+super-resolution stream when the hardware advertises 10-bit AV1 and libsvtav1
+is available.
 
 Manual RTX 5070 / driver 620.85.02 checks compared the VA-API output byte for
 byte with dav1d for denominator 13 in 8-bit and 10-bit at 640×360, SVT-AV1
-denominators 9, 10 and 15, a 2×2-tile super-resolution stream, and a libaom
+denominators 9, 10 and 15, a 2×2-tile super-resolution stream, and libaom
 random-scale 8-bit and 10-bit streams whose coded width changed between 320
-and 640 across references. All checked frames matched exactly.
+and 640 across references. All checked frames matched exactly. The VA-API
+path also matched dav1d for libaom film-grain test vector 15 (chroma scaling
+from luma) and for combined super-resolution plus film grain cases in 8- and 10-bit,
+with and without a 2×2 tile grid. The grain fixtures exercised both
+two-client-target output and the normal native block-linear DMA-BUF display
+path; linear and cross-GPU presentation grain copies are unit-tested only.

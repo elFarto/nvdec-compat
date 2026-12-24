@@ -17,7 +17,7 @@ compare() {
         *) echo "unknown format $format" >&2; exit 2 ;;
     esac
     local reference="$tmp/ref.$nv_test_format"
-    ffmpeg -nostdin -y -v error -xerror -c:v libdav1d -i "$input" -map 0:v:0 \
+    ffmpeg -nostdin -y -v error -xerror -c:v libdav1d -filmgrain 1 -i "$input" -map 0:v:0 \
         -pix_fmt "$reference_pix_fmt" -fps_mode passthrough -f rawvideo "$reference"
     echo "$input"
     local -a env=(
@@ -73,6 +73,8 @@ verify_fixture av1-segmentation 640x360 24 nv12
 verify_fixture av1-segmentation-temporal 640x360 20 nv12
 verify_fixture av1-restoration 640x360 24 nv12
 verify_fixture av1-superres 640x360 24 nv12
+verify_fixture av1-grain 640x360 24 nv12
+verify_fixture av1-grain-10bit 640x360 24 p010
 
 # Additional frame sizes, quantizer categories, tiles and split export.
 encode small 284x160 12 32 nv12
@@ -111,5 +113,3 @@ if [[ $high_depth == 1 ]]; then
 else
     echo "Skipping AV1 10-bit extra fixture (hardware does not advertise VAProfileAV1Profile0)" >&2
 fi
-
-echo "AV1 film grain is not enabled in the initial VA-API backend" >&2
