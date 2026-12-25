@@ -64,16 +64,7 @@ static VAStatus vp9_surface_attributes(const nv_decode_codec_caps* caps, VASurfa
          };
       }
    }
-   supported[required++] = (VASurfaceAttrib){
-       .type = VASurfaceAttribMaxWidth,
-       .flags = VA_SURFACE_ATTRIB_GETTABLE,
-       .value = {VAGenericValueTypeInteger, {.i = (int)caps->max_surface_width}},
-   };
-   supported[required++] = (VASurfaceAttrib){
-       .type = VASurfaceAttribMaxHeight,
-       .flags = VA_SURFACE_ATTRIB_GETTABLE,
-       .value = {VAGenericValueTypeInteger, {.i = (int)caps->max_surface_height}},
-   };
+
    if (attrs && *count < required) {
       *count = required;
       return VA_STATUS_ERROR_MAX_NUM_EXCEEDED;

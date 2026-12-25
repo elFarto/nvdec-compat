@@ -1113,7 +1113,39 @@ and image buffer info are wired to the image backing. `vaPutImage`,
 covers FFmpeg `hwdownload` against software references for NV12, P010 and
 P012, including split-plane NV12, and matched on the RTX 5070.
 
-## One picture, from submission to reuse
+### Capability, status and error contracts
+
+`vaQuerySurfaceAttributes` reports the codec frontend's pixel formats filtered
+by the selected device profile, together with the minimum and maximum surface
+dimensions, supported memory types (`VA`, `DRM_PRIME_2` and `DRM_PRIME_3`) and
+the decoder, display and export usage hints. `vaGetSurfaceAttributes` fills a
+caller-supplied legacy attribute list from the same data and marks unsupported
+attributes or formats with `VA_SURFACE_ATTRIB_NOT_SUPPORTED`. DRM format
+modifiers are not queried: libva defines `VASurfaceAttribDRMFormatModifiers`
+as a write-only creation attribute, while surfaces still accept a modifier
+list on creation or import and report the chosen modifier on export.
+
+`vaGetConfigAttributes` reports `VAConfigAttribRTFormat`,
+`VAConfigAttribMaxPictureWidth`, `VAConfigAttribMaxPictureHeight`,
+`VAConfigAttribDecSliceMode` as `VA_DEC_SLICE_MODE_NORMAL` and
+`VAConfigAttribDecProcessing` as `VA_DEC_PROCESSING_NONE`. Unsupported
+attributes remain `VA_ATTRIB_NOT_SUPPORTED`. `vaCreateConfig` accepts normal
+slice mode and no decode processing; other values return
+`VA_STATUS_ERROR_INVALID_VALUE`, and unknown attributes return
+`VA_STATUS_ERROR_ATTR_NOT_SUPPORTED`.
+
+An accepted picture write stores a structured error record on the
+surface, with an error type and coarse macroblock fields, alongside its
+completion fence. A successful write clears it. `vaQuerySurfaceError` returns
+a driver-owned array terminated by `status = -1`: firmware decode errors map
+to `VADecodeMBError`, other failed submissions to `VADecodeReset`, and a
+surface without an error returns only the terminator. A failed write remains
+unusable as a reference and for export. `vaQuerySurfaceStatus` reports
+`VASurfaceReady` once operations complete, while `vaSyncSurface` and
+`vaSyncSurface2` return `VA_STATUS_ERROR_DECODING_ERROR` for an error result;
+`vaSyncSurface2` still reports `VA_STATUS_ERROR_TIMEDOUT` while the completion
+fence is pending.
+
 
 ### Synchronous first implementation
 

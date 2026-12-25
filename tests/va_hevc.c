@@ -93,7 +93,7 @@ static void check_attributes(nv_driver* drv) {
    VASurfaceAttrib attrs[8];
    unsigned count = 8;
    CHECK(nv_va_hevc_ops.surface_attributes(&drv->profiles.hardware.codecs[NV_DECODE_CODEC_HEVC], attrs, &count) == VA_STATUS_SUCCESS);
-   CHECK(count == 8);
+   CHECK(count == 6);
    bool nv12 = false, p010 = false, p012 = false, p208 = false, p210 = false, p212 = false;
    for (unsigned i = 0; i < count; ++i) {
       if (attrs[i].type == VASurfaceAttribPixelFormat) {
@@ -111,16 +111,16 @@ static void check_attributes(nv_driver* drv) {
    low.max_bit_depth = 8;
    count = 8;
    CHECK(nv_va_hevc_ops.surface_attributes(&low, attrs, &count) == VA_STATUS_SUCCESS);
-   CHECK(count == 4);
+   CHECK(count == 2);
    low.chroma = NV_DECODE_CHROMA_420;
    count = 8;
    CHECK(nv_va_hevc_ops.surface_attributes(&low, attrs, &count) == VA_STATUS_SUCCESS);
-   CHECK(count == 3);
+   CHECK(count == 1);
    nv_decode_codec_caps full = drv->profiles.hardware.codecs[NV_DECODE_CODEC_HEVC];
    full.chroma = NV_DECODE_CHROMA_420;
    count = 8;
    CHECK(nv_va_hevc_ops.surface_attributes(&full, attrs, &count) == VA_STATUS_SUCCESS);
-   CHECK(count == 5);
+   CHECK(count == 3);
 }
 
 static void check_idr(nv_driver* drv, VASurfaceID target_id) {

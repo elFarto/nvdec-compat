@@ -174,8 +174,27 @@ int main(void)
                                &attr, 1, &config) ==
           VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT);
     attr.value = VA_RT_FORMAT_YUV420;
+    VAConfigAttrib config_attrs[] = {
+        { VAConfigAttribRTFormat, VA_RT_FORMAT_YUV420 },
+        { VAConfigAttribDecSliceMode, VA_DEC_SLICE_MODE_NORMAL },
+        { VAConfigAttribDecProcessing, VA_DEC_PROCESSING_NONE },
+    };
     CHECK(table.vaCreateConfig(&ctx, VAProfileMPEG2Main, VAEntrypointVLD,
-                               &attr, 1, &config) == VA_STATUS_SUCCESS);
+                               config_attrs, 3, &config) == VA_STATUS_SUCCESS);
+    config_attrs[1].value = VA_DEC_SLICE_MODE_BASE;
+    CHECK(table.vaCreateConfig(&ctx, VAProfileMPEG2Main, VAEntrypointVLD,
+                               config_attrs, 3, &stale) ==
+          VA_STATUS_ERROR_INVALID_VALUE);
+    config_attrs[1].value = VA_DEC_SLICE_MODE_NORMAL;
+    config_attrs[2].value = VA_DEC_PROCESSING;
+    CHECK(table.vaCreateConfig(&ctx, VAProfileMPEG2Main, VAEntrypointVLD,
+                               config_attrs, 3, &stale) ==
+          VA_STATUS_ERROR_INVALID_VALUE);
+    config_attrs[2].value = VA_DEC_PROCESSING_NONE;
+    config_attrs[0].type = VAConfigAttribEncryption;
+    CHECK(table.vaCreateConfig(&ctx, VAProfileMPEG2Main, VAEntrypointVLD,
+                               config_attrs, 3, &stale) ==
+          VA_STATUS_ERROR_ATTR_NOT_SUPPORTED);
     VAProfile profile;
     VAEntrypoint entry;
     int count;
@@ -236,11 +255,97 @@ int main(void)
     CHECK(table.vaGetConfigAttributes(&ctx, VAProfileMPEG2Main, VAEntrypointVLD,
                                       &attr, 1) == VA_STATUS_SUCCESS);
     CHECK(attr.value == 4048);
-    VASurfaceAttrib attrs[3];
-    unsigned num_attrs = 3;
+    attr.type = VAConfigAttribDecSliceMode;
+    CHECK(table.vaGetConfigAttributes(&ctx, VAProfileMPEG2Main, VAEntrypointVLD,
+                                      &attr, 1) == VA_STATUS_SUCCESS);
+    CHECK(attr.value == VA_DEC_SLICE_MODE_NORMAL);
+    attr.type = VAConfigAttribDecProcessing;
+    CHECK(table.vaGetConfigAttributes(&ctx, VAProfileMPEG2Main, VAEntrypointVLD,
+                                      &attr, 1) == VA_STATUS_SUCCESS);
+    CHECK(attr.value == VA_DEC_PROCESSING_NONE);
+    attr.type = VAConfigAttribEncryption;
+    CHECK(table.vaGetConfigAttributes(&ctx, VAProfileMPEG2Main, VAEntrypointVLD,
+                                      &attr, 1) == VA_STATUS_SUCCESS);
+    CHECK(attr.value == VA_ATTRIB_NOT_SUPPORTED);
+    VASurfaceAttrib attrs[8];
+    unsigned num_attrs = 8;
     CHECK(table.vaQuerySurfaceAttributes(&ctx, config, attrs, &num_attrs) == VA_STATUS_SUCCESS);
-    CHECK(attrs[1].type == VASurfaceAttribMaxWidth && attrs[1].value.value.i == 4032);
-    CHECK(attrs[2].type == VASurfaceAttribMaxHeight && attrs[2].value.value.i == 4048);
+    CHECK(num_attrs == 7);
+    bool have_format = false, have_minw = false, have_maxw = false,
+         have_minh = false, have_maxh = false, have_memory = false,
+         have_usage = false;
+    for (unsigned i = 0; i < num_attrs; ++i) {
+        switch (attrs[i].type) {
+            case VASurfaceAttribPixelFormat:
+                have_format |= attrs[i].value.value.i == VA_FOURCC_NV12;
+                break;
+            case VASurfaceAttribMinWidth:
+                have_minw = attrs[i].value.value.i == 1;
+                break;
+            case VASurfaceAttribMaxWidth:
+                have_maxw = attrs[i].value.value.i == 4032;
+                break;
+            case VASurfaceAttribMinHeight:
+                have_minh = attrs[i].value.value.i == 1;
+                break;
+            case VASurfaceAttribMaxHeight:
+                have_maxh = attrs[i].value.value.i == 4048;
+                break;
+            case VASurfaceAttribMemoryType:
+                have_memory = (attrs[i].value.value.i &
+                               (VA_SURFACE_ATTRIB_MEM_TYPE_VA |
+                                VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2 |
+                                VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_3)) ==
+                              (VA_SURFACE_ATTRIB_MEM_TYPE_VA |
+                               VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2 |
+                               VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_3);
+                break;
+            case VASurfaceAttribUsageHint:
+                have_usage = (attrs[i].value.value.i &
+                              (VA_SURFACE_ATTRIB_USAGE_HINT_DECODER |
+                               VA_SURFACE_ATTRIB_USAGE_HINT_DISPLAY |
+                               VA_SURFACE_ATTRIB_USAGE_HINT_EXPORT)) ==
+                             (VA_SURFACE_ATTRIB_USAGE_HINT_DECODER |
+                              VA_SURFACE_ATTRIB_USAGE_HINT_DISPLAY |
+                              VA_SURFACE_ATTRIB_USAGE_HINT_EXPORT);
+                break;
+            default:
+                break;
+        }
+    }
+    CHECK(have_format && have_minw && have_maxw && have_minh && have_maxh &&
+          have_memory && have_usage);
+
+    VASurfaceAttrib legacy[] = {
+        { .type = VASurfaceAttribMinWidth },
+        { .type = VASurfaceAttribMinHeight },
+        { .type = VASurfaceAttribMaxWidth },
+        { .type = VASurfaceAttribMaxHeight },
+        { .type = VASurfaceAttribMemoryType },
+        { .type = VASurfaceAttribUsageHint },
+        { .type = VASurfaceAttribPixelFormat,
+          .value = { VAGenericValueTypeInteger, { .i = VA_FOURCC_NV12 } } },
+        { .type = VASurfaceAttribPixelFormat,
+          .value = { VAGenericValueTypeInteger, { .i = VA_FOURCC_P010 } } },
+        { .type = VASurfaceAttribExternalBufferDescriptor },
+    };
+    CHECK(table.vaGetSurfaceAttributes(&ctx, config, legacy, 9) ==
+          VA_STATUS_SUCCESS);
+    CHECK(legacy[0].value.value.i == 1 && legacy[1].value.value.i == 1);
+    CHECK(legacy[2].value.value.i == 4032 && legacy[3].value.value.i == 4048);
+    CHECK(legacy[4].value.value.i ==
+          (VA_SURFACE_ATTRIB_MEM_TYPE_VA |
+           VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2 |
+           VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_3));
+    CHECK((legacy[5].value.value.i & VA_SURFACE_ATTRIB_USAGE_HINT_EXPORT) != 0);
+    CHECK(legacy[6].flags != VA_SURFACE_ATTRIB_NOT_SUPPORTED);
+    CHECK(legacy[7].flags == VA_SURFACE_ATTRIB_NOT_SUPPORTED &&
+          legacy[7].value.value.i == 0);
+    CHECK(legacy[8].flags == VA_SURFACE_ATTRIB_NOT_SUPPORTED);
+    CHECK(table.vaGetSurfaceAttributes(&ctx, VA_INVALID_ID, legacy, 1) ==
+          VA_STATUS_ERROR_INVALID_CONFIG);
+    CHECK(table.vaGetSurfaceAttributes(&ctx, config, NULL, 1) ==
+          VA_STATUS_ERROR_INVALID_PARAMETER);
     CHECK(table.vaCreateContext(&ctx, config, 4032, 4048, VA_PROGRESSIVE,
                                 NULL, 0, &context) == VA_STATUS_SUCCESS);
     nv_va_context *decoder = nv_va_pool_get(&drv.contexts, context);
@@ -257,6 +362,50 @@ int main(void)
     CHECK(nv_va_submit_picture(decoder, &second) == VA_STATUS_ERROR_INVALID_SURFACE);
     pthread_mutex_destroy(&field_target.lock);
     CHECK(!decoder->decoder.opened);
+
+    /* Surface error and status contracts remain coherent after a failed write. */
+    VASurfaceID error_surface;
+    CHECK(table.vaCreateSurfaces(&ctx, 64, 64, VA_RT_FORMAT_YUV420, 1,
+                                 &error_surface) == VA_STATUS_SUCCESS);
+    void *error_info = (void *)1;
+    CHECK(table.vaQuerySurfaceError(&ctx, error_surface,
+                                    VA_STATUS_ERROR_DECODING_ERROR,
+                                    &error_info) == VA_STATUS_SUCCESS);
+    VASurfaceDecodeMBErrors *records = error_info;
+    CHECK(records && records[0].status == -1);
+    nv_surface *error_nv = nv_va_surface_pool_get(&drv.surfaces, error_surface);
+    CHECK(error_nv);
+    pthread_mutex_lock(&error_nv->lock);
+    error_nv->error = (nv_surface_error){
+        .type = NV_DECODE_ERROR_MB,
+        .start_mb = 3, .end_mb = 5, .num_mb = 3,
+    };
+    pthread_mutex_unlock(&error_nv->lock);
+    surface_unref(error_nv);
+    CHECK(table.vaQuerySurfaceError(&ctx, error_surface,
+                                    VA_STATUS_ERROR_DECODING_ERROR,
+                                    &error_info) == VA_STATUS_SUCCESS);
+    records = error_info;
+    CHECK(records && records[0].status == 1 &&
+          records[0].start_mb == 3 && records[0].end_mb == 5 &&
+          records[0].num_mb == 3 &&
+          records[0].decode_error_type == VADecodeMBError &&
+          records[1].status == -1);
+    CHECK(table.vaSyncSurface2(&ctx, error_surface, 0) ==
+          VA_STATUS_ERROR_DECODING_ERROR);
+    VASurfaceStatus error_status = VASurfaceDisplaying;
+    CHECK(table.vaQuerySurfaceStatus(&ctx, error_surface, &error_status) ==
+          VA_STATUS_SUCCESS);
+    CHECK(error_status == VASurfaceReady);
+    CHECK(table.vaQuerySurfaceError(&ctx, error_surface,
+                                    VA_STATUS_ERROR_DECODING_ERROR,
+                                    NULL) == VA_STATUS_ERROR_INVALID_PARAMETER);
+    error_info = (void *)1;
+    CHECK(table.vaQuerySurfaceError(&ctx, VA_INVALID_SURFACE,
+                                    VA_STATUS_ERROR_DECODING_ERROR,
+                                    &error_info) == VA_STATUS_ERROR_INVALID_SURFACE);
+    CHECK(error_info == NULL);
+    CHECK(table.vaDestroySurfaces(&ctx, &error_surface, 1) == VA_STATUS_SUCCESS);
 
     /* Render parsing runs without drv->lock and pins buffer storage. */
     const nv_va_codec_ops *saved_codec = decoder->codec;

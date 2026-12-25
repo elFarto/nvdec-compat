@@ -401,7 +401,7 @@ VAStatus nv_va_image_get(nv_driver* drv, VASurfaceID surface_id, int x, int y, u
    }
    VAStatus status = VA_STATUS_SUCCESS;
    pthread_mutex_lock(&surface->lock);
-   if (surface->decode_failed) {
+   if (nv_surface_decode_failed(surface)) {
       status = VA_STATUS_ERROR_DECODING_ERROR;
    } else if (!surface->decode && !surface->display) {
       status = VA_STATUS_ERROR_INVALID_SURFACE;

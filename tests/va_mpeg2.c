@@ -65,8 +65,9 @@ static int compare_picture(nv_decoder *dec, const nv_picture *picture,
                                            surfaces[1]->decode->objects[0].gpu.va : 0));
     CHECK(bindings->refs[MPEG2_BACKWARD].va == (picture->refs[MPEG2_BACKWARD] ?
                                             surfaces[2]->decode->objects[0].gpu.va : 0));
+    ++dec->sequence;
     if (reject_picture) {
-        return -1;
+        return -EIO;
     }
     CHECK(picture->coded.width == (uint32_t)expected.FrameWidth);
     CHECK(picture->coded.height == (uint32_t)expected.FrameHeight);
@@ -215,6 +216,18 @@ static void check_assembly(nv_va_context *ctx)
         CHECK(vt.vaEndPicture(&va, context) ==
               (frame ? VA_STATUS_SUCCESS : VA_STATUS_ERROR_DECODING_ERROR));
         CHECK(ctx->decoder.coded.height == (frame ? 360 : 0));
+        if (!frame) {
+            void *info = NULL;
+            CHECK(vt.vaQuerySurfaceError(&va, targets[0],
+                                         VA_STATUS_ERROR_DECODING_ERROR,
+                                         &info) == VA_STATUS_SUCCESS);
+            VASurfaceDecodeMBErrors *record = info;
+            CHECK(record && record[0].status == 1 &&
+                  record[0].decode_error_type == VADecodeMBError &&
+                  record[1].status == -1);
+            CHECK(vt.vaSyncSurface2(&va, targets[0], 0) ==
+                  VA_STATUS_ERROR_DECODING_ERROR);
+        }
     }
     CHECK(submissions == 2);
 
@@ -281,11 +294,11 @@ static void check_display_target(nv_va_context *ctx, nv_decoder_ops *ops)
     uint64_t generation = surfaces[1]->generation;
     reject_picture = true;
     CHECK(nv_va_submit_picture(ctx, pic) == VA_STATUS_ERROR_DECODING_ERROR);
-    CHECK(surfaces[0]->decode_failed && surfaces[1]->decode_failed);
+    CHECK(surfaces[0]->error.type == NV_DECODE_ERROR_MB && surfaces[1]->error.type == NV_DECODE_ERROR_MB);
     CHECK(surfaces[1]->decode && !surfaces[1]->display);
     reject_picture = false;
     CHECK(!nv_va_submit_picture(ctx, pic));
-    CHECK(!surfaces[0]->decode_failed && !surfaces[1]->decode_failed);
+    CHECK(surfaces[0]->error.type == NV_DECODE_ERROR_NONE && surfaces[1]->error.type == NV_DECODE_ERROR_NONE);
     CHECK(surfaces[1]->writer_id == context && surfaces[1]->generation == generation + 2);
     CHECK(!surfaces[1]->decode && surfaces[1]->display == surfaces[1]->presentation);
     CHECK(surfaces[0]->decode && !surfaces[0]->display);
@@ -368,13 +381,14 @@ int main(int argc, char **argv)
     CHECK(formats == 1 && format.fourcc == VA_FOURCC_NV12);
     unsigned count = 0;
     CHECK(vt.vaQuerySurfaceAttributes(&va, config, NULL, &count) == 0);
-    CHECK(count == 3);
-    VASurfaceAttrib attrs[3];
+    CHECK(count == 7);
+    VASurfaceAttrib attrs[8];
     count = 1;
     CHECK(vt.vaQuerySurfaceAttributes(&va, config, attrs, &count) ==
           VA_STATUS_ERROR_MAX_NUM_EXCEEDED);
-    CHECK(count == 3);
+    CHECK(count == 7);
     CHECK(vt.vaQuerySurfaceAttributes(&va, config, attrs, &count) == 0);
+    CHECK(count == 7);
     CHECK(attrs[0].value.value.i == VA_FOURCC_NV12);
     /* Context limits, storage size and coded size are deliberately different. */
     CHECK(vt.vaCreateContext(&va, config, 1920, 1080, VA_PROGRESSIVE,

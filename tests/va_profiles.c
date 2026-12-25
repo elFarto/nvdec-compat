@@ -296,6 +296,12 @@ int main(void)
 
         CHECK(nv_va_config_attrib_value(hevc, &dev.profile, &caps,
                                         VAConfigAttribDecSliceMode, &value) == 0);
+        CHECK(value == VA_DEC_SLICE_MODE_NORMAL);
+        CHECK(nv_va_config_attrib_value(hevc, &dev.profile, &caps,
+                                        VAConfigAttribDecProcessing, &value) == 0);
+        CHECK(value == VA_DEC_PROCESSING_NONE);
+        CHECK(nv_va_config_attrib_value(hevc, &dev.profile, &caps,
+                                        VAConfigAttribEncryption, &value) == 0);
         CHECK(value == VA_ATTRIB_NOT_SUPPORTED);
     }
 

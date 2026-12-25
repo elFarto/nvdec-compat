@@ -40,7 +40,7 @@ static VAStatus hevc_surface_attributes(const nv_decode_codec_caps* caps, VASurf
          formats[format_count++] = VA_FOURCC_P212;
       }
    }
-   unsigned required = format_count + 2;
+   unsigned required = format_count;
    if (attrs && *count < required) {
       *count = required;
       return VA_STATUS_ERROR_MAX_NUM_EXCEEDED;
@@ -53,10 +53,6 @@ static VAStatus hevc_surface_attributes(const nv_decode_codec_caps* caps, VASurf
              {VAGenericValueTypeInteger, {.i = (int)formats[i]}},
          };
       }
-      attrs[format_count] = (VASurfaceAttrib){
-          VASurfaceAttribMaxWidth, VA_SURFACE_ATTRIB_GETTABLE, {VAGenericValueTypeInteger, {.i = (int)caps->max_surface_width}}};
-      attrs[format_count + 1] = (VASurfaceAttrib){
-          VASurfaceAttribMaxHeight, VA_SURFACE_ATTRIB_GETTABLE, {VAGenericValueTypeInteger, {.i = (int)caps->max_surface_height}}};
    }
    *count = required;
    return VA_STATUS_SUCCESS;

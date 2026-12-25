@@ -247,10 +247,10 @@ static VAStatus nv_va_query_surface_status(VADriverContextP ctx, VASurfaceID ren
 
 static VAStatus nv_va_query_surface_error(VADriverContextP ctx, VASurfaceID render_target, VAStatus error_status, void** error_info) {
    NV_VA_GET_DRIVER(ctx, drv);
-   (void)render_target;
-   (void)error_status;
-   (void)error_info;
-   NV_VA_STUB();
+   if (!error_info) {
+      return VA_STATUS_ERROR_INVALID_PARAMETER;
+   }
+   return nv_va_surface_query_error(&drv->surfaces, render_target, error_status, error_info);
 }
 
 static VAStatus nv_va_put_surface(VADriverContextP ctx, VASurfaceID surface, void* draw, short srcx, short srcy, unsigned short srcw, unsigned short srch,
@@ -439,12 +439,17 @@ static VAStatus nv_va_unlock_surface(VADriverContextP ctx, VASurfaceID surface) 
    NV_VA_STUB();
 }
 
-static VAStatus nv_va_get_surface_attributes(VADriverContextP dpy, VAConfigID config, VASurfaceAttrib* attrib_list, unsigned int num_attribs) {
+static VAStatus nv_va_get_surface_attributes(VADriverContextP dpy, VAConfigID config_id, VASurfaceAttrib* attrib_list, unsigned int num_attribs) {
    NV_VA_GET_DRIVER(dpy, drv);
-   (void)config;
-   (void)attrib_list;
-   (void)num_attribs;
-   NV_VA_STUB();
+   if (num_attribs && !attrib_list) {
+      return VA_STATUS_ERROR_INVALID_PARAMETER;
+   }
+   nv_va_config config;
+   VAStatus status = nv_va_config_pool_get(drv, config_id, &config);
+   if (status != VA_STATUS_SUCCESS) {
+      return status;
+   }
+   return nv_va_surface_get_attributes(&drv->rm->profile, &drv->profiles, &config, attrib_list, num_attribs);
 }
 
 static VAStatus nv_va_create_surfaces2(VADriverContextP ctx, unsigned int format, unsigned int width, unsigned int height, VASurfaceID* surfaces,
@@ -456,18 +461,17 @@ static VAStatus nv_va_create_surfaces2(VADriverContextP ctx, unsigned int format
    return nv_va_surface_pool_create(&drv->surfaces, drv, format, width, height, attrib_list, num_attribs, num_surfaces, surfaces);
 }
 
-static VAStatus nv_va_query_surface_attributes(VADriverContextP dpy, VAConfigID config, VASurfaceAttrib* attrib_list, unsigned int* num_attribs) {
+static VAStatus nv_va_query_surface_attributes(VADriverContextP dpy, VAConfigID config_id, VASurfaceAttrib* attrib_list, unsigned int* num_attribs) {
    NV_VA_GET_DRIVER(dpy, drv);
    if (!num_attribs) {
       return VA_STATUS_ERROR_INVALID_PARAMETER;
    }
-   nv_va_config cfg;
-   VAStatus status = nv_va_config_pool_get(drv, config, &cfg);
+   nv_va_config config;
+   VAStatus status = nv_va_config_pool_get(drv, config_id, &config);
    if (status != VA_STATUS_SUCCESS) {
       return status;
    }
-   const nv_va_codec_ops* ops = drv->profiles.frontend[cfg.desc.codec];
-   return ops->surface_attributes(&drv->profiles.hardware.codecs[cfg.desc.codec], attrib_list, num_attribs);
+   return nv_va_surface_query_attributes(&drv->rm->profile, &drv->profiles, &config, attrib_list, num_attribs);
 }
 
 static VAStatus nv_va_acquire_buffer_handle(VADriverContextP ctx, VABufferID buf_id, VABufferInfo* buf_info) {
@@ -628,7 +632,7 @@ void nv_va_init_vtable(VADriverContextP ctx, nv_driver* drv) {
    ctx->pDriverData = drv;
    ctx->max_profiles = (int)NV_VA_MAX_PROFILES;
    ctx->max_entrypoints = 1;
-   ctx->max_attributes = 1;
+   ctx->max_attributes = VAConfigAttribTypeMax;
    ctx->max_display_attributes = 1;
    ctx->max_image_formats = 6; /* NV12, P010, P012, P208, P210, P212 */
    ctx->max_subpic_formats = 1;

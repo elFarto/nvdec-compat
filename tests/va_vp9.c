@@ -159,7 +159,7 @@ static void check_attributes(nv_driver* drv) {
    VASurfaceAttrib attrs[8];
    unsigned count = 8;
    CHECK(nv_va_vp9_ops.surface_attributes(&drv->profiles.hardware.codecs[NV_DECODE_CODEC_VP9], attrs, &count) == VA_STATUS_SUCCESS);
-   CHECK(count == 5);
+   CHECK(count == 3);
    bool have_nv12 = false, have_p010 = false, have_p012 = false;
    for (unsigned i = 0; i < count; ++i) {
       if (attrs[i].type == VASurfaceAttribPixelFormat) {
@@ -174,7 +174,7 @@ static void check_attributes(nv_driver* drv) {
    low.max_bit_depth = 8;
    count = 8;
    CHECK(nv_va_vp9_ops.surface_attributes(&low, attrs, &count) == VA_STATUS_SUCCESS);
-   CHECK(count == 3);
+   CHECK(count == 1);
 }
 
 int main(void) {

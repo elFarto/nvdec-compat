@@ -209,6 +209,12 @@ int nv_va_config_attrib_value(const nv_va_profile_desc* desc, const rm_profile* 
       case VAConfigAttribMaxPictureHeight:
          *value = codec->max_height;
          break;
+      case VAConfigAttribDecSliceMode:
+         *value = VA_DEC_SLICE_MODE_NORMAL;
+         break;
+      case VAConfigAttribDecProcessing:
+         *value = VA_DEC_PROCESSING_NONE;
+         break;
       default:
          *value = VA_ATTRIB_NOT_SUPPORTED;
          break;
@@ -225,6 +231,9 @@ VAStatus nv_va_config_pool_create(nv_driver* drv, VAProfile profile, VAEntrypoin
    if (!desc) {
       return VA_STATUS_ERROR_UNSUPPORTED_ENTRYPOINT;
    }
+   if (num_attribs && !attrib_list) {
+      return VA_STATUS_ERROR_INVALID_PARAMETER;
+   }
 
    uint32_t formats = 0;
    if (nv_va_config_attrib_value(desc, &drv->rm->profile, &drv->profiles.hardware, VAConfigAttribRTFormat, &formats) || !formats ||
@@ -232,14 +241,26 @@ VAStatus nv_va_config_pool_create(nv_driver* drv, VAProfile profile, VAEntrypoin
       return VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT;
    }
    for (uint32_t i = 0; i < num_attribs; ++i) {
-      if (attrib_list[i].type != VAConfigAttribRTFormat) {
-         return VA_STATUS_ERROR_ATTR_NOT_SUPPORTED;
+      switch (attrib_list[i].type) {
+         case VAConfigAttribRTFormat:
+            if (attrib_list[i].value && !(attrib_list[i].value & ~formats)) {
+               formats = attrib_list[i].value;
+               break;
+            }
+            return VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT;
+         case VAConfigAttribDecSliceMode:
+            if (attrib_list[i].value == VA_DEC_SLICE_MODE_NORMAL) {
+               break;
+            }
+            return VA_STATUS_ERROR_INVALID_VALUE;
+         case VAConfigAttribDecProcessing:
+            if (attrib_list[i].value == VA_DEC_PROCESSING_NONE) {
+               break;
+            }
+            return VA_STATUS_ERROR_INVALID_VALUE;
+         default:
+            return VA_STATUS_ERROR_ATTR_NOT_SUPPORTED;
       }
-      uint32_t requested = attrib_list[i].value;
-      if (!requested || (requested & ~formats)) {
-         return VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT;
-      }
-      formats = requested;
    }
 
    nv_va_config* config = malloc(sizeof *config);

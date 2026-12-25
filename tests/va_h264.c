@@ -115,7 +115,7 @@ static void check_attributes(nv_driver* drv)
     VASurfaceAttrib attrs[8];
     unsigned count = 8;
     CHECK(!nv_va_h264_ops.surface_attributes(&drv->profiles.hardware.codecs[NV_DECODE_CODEC_H264], attrs, &count));
-    CHECK(count == 6);
+    CHECK(count == 4);
     bool nv12 = false, p010 = false, p208 = false, p210 = false;
     for (unsigned i = 0; i < count; ++i) {
         if (attrs[i].type == VASurfaceAttribPixelFormat) {
@@ -131,11 +131,11 @@ static void check_attributes(nv_driver* drv)
     low.max_bit_depth = 8;
     count = 8;
     CHECK(!nv_va_h264_ops.surface_attributes(&low, attrs, &count));
-    CHECK(count == 4);
+    CHECK(count == 2);
     low.chroma = NV_DECODE_CHROMA_420;
     count = 8;
     CHECK(!nv_va_h264_ops.surface_attributes(&low, attrs, &count));
-    CHECK(count == 3);
+    CHECK(count == 1);
 }
 
 static void check_high10(nv_driver* drv, VASurfaceID target)

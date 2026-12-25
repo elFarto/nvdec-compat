@@ -6,14 +6,18 @@
 
 #include <va/va.h>
 
+#include "config.h"
 #include "pool.h"
 #include "rm/device.h"
 #include "video/presentation.h"
 #include "video/surface.h"
 
+typedef struct nv_va_surface_error_slot nv_va_surface_error_slot;
+
 typedef struct nv_va_surface_pool {
    pthread_mutex_t lock;
    nv_va_pool objects;
+   nv_va_surface_error_slot* errors;
 } nv_va_surface_pool;
 
 int nv_va_surface_pool_init(nv_va_surface_pool* pool);
@@ -29,6 +33,11 @@ VAStatus nv_va_surface_pool_destroy(nv_va_surface_pool* pool, const VASurfaceID*
 nv_surface* nv_va_surface_pool_get(nv_va_surface_pool* pool, VASurfaceID id);
 uint32_t nv_va_fourcc_from_drm(uint32_t drm_fourcc);
 
+VAStatus nv_va_surface_query_attributes(const rm_profile* profile, const nv_va_profiles* profiles, const nv_va_config* config,
+                                        VASurfaceAttrib* attrib_list, unsigned* num_attribs);
+VAStatus nv_va_surface_get_attributes(const rm_profile* profile, const nv_va_profiles* profiles, const nv_va_config* config,
+                                      VASurfaceAttrib* attrib_list, unsigned num_attribs);
+VAStatus nv_va_surface_query_error(nv_va_surface_pool* pool, VASurfaceID id, VAStatus error_status, void** error_info);
 VAStatus nv_va_surface_wait(nv_va_surface_pool* pool, VASurfaceID id, uint64_t timeout_ns, VASurfaceStatus* status);
 
 #endif

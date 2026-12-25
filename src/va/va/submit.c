@@ -53,14 +53,14 @@ VAStatus nv_va_submit_picture(nv_va_context* ctx, const nv_picture* pic) {
       const nv_surface* target = outputs[i];
       if (target->width < pic->coded.width || target->height < pic->coded.height ||
           (pic->part == NV_SECOND_FIELD && (!target->first_field || target->writer_id != ctx->id || target->writer_sequence != dec->sequence ||
-                                            target->decode_failed || target->coded_width != pic->coded.width || target->coded_height != pic->coded.height))) {
+                                            nv_surface_decode_failed(target) || target->coded_width != pic->coded.width || target->coded_height != pic->coded.height))) {
          status = VA_STATUS_ERROR_INVALID_SURFACE;
          goto done;
       }
    }
    for (unsigned i = 0; i < NV_MAX_REFERENCES; ++i) {
       const nv_surface* ref = pic->refs[i];
-      if (ref && (ref == pic->target || ref == pic->display_target || !ref->decode || ref->first_field || ref->decode_failed || ref->writer_id != ctx->id ||
+      if (ref && (ref == pic->target || ref == pic->display_target || !ref->decode || ref->first_field || nv_surface_decode_failed(ref) || ref->writer_id != ctx->id ||
                   ref->coded_width != pic->coded.width || ref->coded_height != pic->coded.height)) {
          status = VA_STATUS_ERROR_INVALID_SURFACE;
          goto done;
@@ -109,7 +109,13 @@ VAStatus nv_va_submit_picture(nv_va_context* ctx, const nv_picture* pic) {
          target->first_field = pic->part == NV_FIRST_FIELD;
          target->coded_width = pic->coded.width;
          target->coded_height = pic->coded.height;
-         target->decode_failed = rc != 0;
+         if (rc) {
+            target->error = (nv_surface_error){
+                .type = rc == -EIO ? NV_DECODE_ERROR_MB : NV_DECODE_ERROR_RESET,
+            };
+         } else {
+            target->error = (nv_surface_error){0};
+         }
          if (nv_fence_valid(&dec->completion)) {
             if (nv_fence_copy(&target->last_write, &dec->completion)) {
                nv_fence_clear(&target->last_write);

@@ -64,6 +64,18 @@ typedef struct nv_surface_storage {
    atomic_uint refs;
 } nv_surface_storage;
 
+typedef enum nv_decode_error_type {
+   NV_DECODE_ERROR_NONE = 0,
+   NV_DECODE_ERROR_SLICE_MISSING,
+   NV_DECODE_ERROR_MB,
+   NV_DECODE_ERROR_RESET,
+} nv_decode_error_type;
+
+typedef struct nv_surface_error {
+   nv_decode_error_type type;
+   uint32_t start_mb, end_mb, num_mb;
+} nv_surface_error;
+
 typedef struct nv_surface {
    rm_device* dev;
    uint32_t width;
@@ -79,13 +91,17 @@ typedef struct nv_surface {
    uint64_t generation;
    uint32_t writer_id;
    uint32_t coded_width, coded_height; /* last reconstruction */
-   bool decode_failed;
    bool first_field;
    uint32_t writer_sequence;
-   nv_fence last_write; /* completion fence of the latest accepted write */
+   nv_surface_error error; /* structured result of the latest accepted write */
+   nv_fence last_write;    /* completion fence of the latest accepted write */
    atomic_uint refs;
    pthread_mutex_t lock;
 } nv_surface;
+
+static inline bool nv_surface_decode_failed(const nv_surface* surface) {
+   return surface && surface->error.type != NV_DECODE_ERROR_NONE;
+}
 
 int surface_create(rm_device* dev, const nv_surface_desc* desc, nv_surface** out);
 /* Create a complete surface and its imported presentation storage together. */

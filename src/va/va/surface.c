@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdlib.h>
+#include <string.h>
 #include <time.h>
 
 #include <drm_fourcc.h>
@@ -33,6 +34,12 @@ static const nv_va_fourcc_map va_fourcc_map[] = {
     {VA_FOURCC_P212, DRM_FORMAT_P212},
     {VA_FOURCC_I420, DRM_FORMAT_YUV420},
     {VA_FOURCC_444P, DRM_FORMAT_YUV444},
+};
+
+struct nv_va_surface_error_slot {
+   VASurfaceID id;
+   VASurfaceDecodeMBErrors records[2];
+   struct nv_va_surface_error_slot* next;
 };
 
 uint32_t nv_va_fourcc_from_drm(uint32_t drm_fourcc) {
@@ -83,6 +90,49 @@ static bool map_va_fourcc(uint32_t va_fourcc, uint32_t* drm_fourcc) {
       }
    }
    return false;
+}
+
+#define NV_VA_SURFACE_ATTRIB_MAX 32u
+#define NV_VA_SURFACE_MIN_WIDTH 1u
+#define NV_VA_SURFACE_MIN_HEIGHT 1u
+
+static VASurfaceAttrib surface_int_attr(VASurfaceAttribType type, uint32_t flags, int32_t value) {
+   return (VASurfaceAttrib){
+       .type = type,
+       .flags = flags,
+       .value = {VAGenericValueTypeInteger, {.i = value}},
+   };
+}
+
+static void append_global_surface_attributes(VASurfaceAttrib* attrs, unsigned* count, const nv_decode_codec_caps* caps) {
+   unsigned n = *count;
+   attrs[n++] = surface_int_attr(VASurfaceAttribMinWidth, VA_SURFACE_ATTRIB_GETTABLE, (int32_t)NV_VA_SURFACE_MIN_WIDTH);
+   attrs[n++] = surface_int_attr(VASurfaceAttribMaxWidth, VA_SURFACE_ATTRIB_GETTABLE, (int32_t)caps->max_surface_width);
+   attrs[n++] = surface_int_attr(VASurfaceAttribMinHeight, VA_SURFACE_ATTRIB_GETTABLE, (int32_t)NV_VA_SURFACE_MIN_HEIGHT);
+   attrs[n++] = surface_int_attr(VASurfaceAttribMaxHeight, VA_SURFACE_ATTRIB_GETTABLE, (int32_t)caps->max_surface_height);
+   attrs[n++] = surface_int_attr(VASurfaceAttribMemoryType, VA_SURFACE_ATTRIB_GETTABLE | VA_SURFACE_ATTRIB_SETTABLE,
+                                 VA_SURFACE_ATTRIB_MEM_TYPE_VA | VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2 | VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_3);
+   attrs[n++] = surface_int_attr(VASurfaceAttribUsageHint, VA_SURFACE_ATTRIB_GETTABLE | VA_SURFACE_ATTRIB_SETTABLE,
+                                 VA_SURFACE_ATTRIB_USAGE_HINT_DECODER | VA_SURFACE_ATTRIB_USAGE_HINT_DISPLAY |
+                                     VA_SURFACE_ATTRIB_USAGE_HINT_EXPORT);
+   *count = n;
+}
+
+static bool append_pixel_format(VASurfaceAttrib* attrs, unsigned* count, unsigned capacity, uint32_t va_fourcc, const rm_profile* profile) {
+   uint32_t drm_fourcc = 0;
+   if (!map_va_fourcc(va_fourcc, &drm_fourcc) || !rm_profile_supports_fourcc(profile, drm_fourcc)) {
+      return true;
+   }
+   for (unsigned i = 0; i < *count; ++i) {
+      if (attrs[i].type == VASurfaceAttribPixelFormat && (uint32_t)attrs[i].value.value.i == va_fourcc) {
+         return true;
+      }
+   }
+   if (*count >= capacity) {
+      return false;
+   }
+   attrs[(*count)++] = surface_int_attr(VASurfaceAttribPixelFormat, VA_SURFACE_ATTRIB_GETTABLE | VA_SURFACE_ATTRIB_SETTABLE, (int32_t)va_fourcc);
+   return true;
 }
 
 static bool read_int_attr(const VASurfaceAttrib* attr, uint32_t* value) {
@@ -581,6 +631,99 @@ static VAStatus status_from_rc(int rc) {
    }
 }
 
+VAStatus nv_va_surface_query_attributes(const rm_profile* profile, const nv_va_profiles* profiles, const nv_va_config* config,
+                                        VASurfaceAttrib* attrib_list, unsigned* num_attribs) {
+   if (!profile || !profiles || !config || !num_attribs || config->desc.codec >= NV_DECODE_CODEC_COUNT) {
+      return VA_STATUS_ERROR_INVALID_PARAMETER;
+   }
+   const nv_decode_codec_caps* caps = &profiles->hardware.codecs[config->desc.codec];
+   const nv_va_codec_ops* ops = profiles->frontend[config->desc.codec];
+   if (!ops || !ops->surface_attributes) {
+      return VA_STATUS_ERROR_UNSUPPORTED_PROFILE;
+   }
+
+   VASurfaceAttrib codec_attrs[NV_VA_SURFACE_ATTRIB_MAX] = {0};
+   unsigned codec_count = NV_VA_SURFACE_ATTRIB_MAX;
+   VAStatus status = ops->surface_attributes(caps, codec_attrs, &codec_count);
+   if (status != VA_STATUS_SUCCESS) {
+      return status;
+   }
+   if (codec_count > NV_VA_SURFACE_ATTRIB_MAX) {
+      return VA_STATUS_ERROR_ALLOCATION_FAILED;
+   }
+
+   VASurfaceAttrib available[NV_VA_SURFACE_ATTRIB_MAX] = {0};
+   unsigned available_count = 0;
+   for (unsigned i = 0; i < codec_count; ++i) {
+      if (codec_attrs[i].type != VASurfaceAttribPixelFormat || codec_attrs[i].value.type != VAGenericValueTypeInteger ||
+          codec_attrs[i].value.value.i < 0) {
+         continue;
+      }
+      if (!append_pixel_format(available, &available_count, NV_VA_SURFACE_ATTRIB_MAX, (uint32_t)codec_attrs[i].value.value.i, profile)) {
+         return VA_STATUS_ERROR_ALLOCATION_FAILED;
+      }
+   }
+   append_global_surface_attributes(available, &available_count, caps);
+
+   if (!attrib_list) {
+      *num_attribs = available_count;
+      return VA_STATUS_SUCCESS;
+   }
+   if (*num_attribs < available_count) {
+      *num_attribs = available_count;
+      return VA_STATUS_ERROR_MAX_NUM_EXCEEDED;
+   }
+   memcpy(attrib_list, available, available_count * sizeof *attrib_list);
+   *num_attribs = available_count;
+   return VA_STATUS_SUCCESS;
+}
+
+VAStatus nv_va_surface_get_attributes(const rm_profile* profile, const nv_va_profiles* profiles, const nv_va_config* config,
+                                      VASurfaceAttrib* attrib_list, unsigned num_attribs) {
+   if (num_attribs && !attrib_list) {
+      return VA_STATUS_ERROR_INVALID_PARAMETER;
+   }
+   VASurfaceAttrib available[NV_VA_SURFACE_ATTRIB_MAX] = {0};
+   unsigned available_count = NV_VA_SURFACE_ATTRIB_MAX;
+   VAStatus status = nv_va_surface_query_attributes(profile, profiles, config, available, &available_count);
+   if (status != VA_STATUS_SUCCESS) {
+      return status;
+   }
+   for (unsigned i = 0; i < num_attribs; ++i) {
+      const VASurfaceAttrib* match = NULL;
+      if (attrib_list[i].type == VASurfaceAttribPixelFormat) {
+         if (attrib_list[i].value.type != VAGenericValueTypeInteger || attrib_list[i].value.value.i < 0) {
+            attrib_list[i].flags = VA_SURFACE_ATTRIB_NOT_SUPPORTED;
+            continue;
+         }
+         uint32_t requested = (uint32_t)attrib_list[i].value.value.i;
+         for (unsigned j = 0; j < available_count; ++j) {
+            if (available[j].type == VASurfaceAttribPixelFormat && (uint32_t)available[j].value.value.i == requested) {
+               match = &available[j];
+               break;
+            }
+         }
+      } else {
+         for (unsigned j = 0; j < available_count; ++j) {
+            if (available[j].type == attrib_list[i].type) {
+               match = &available[j];
+               break;
+            }
+         }
+      }
+      if (match) {
+         attrib_list[i].flags = match->flags;
+         attrib_list[i].value = match->value;
+      } else {
+         attrib_list[i].flags = VA_SURFACE_ATTRIB_NOT_SUPPORTED;
+         if (attrib_list[i].type == VASurfaceAttribPixelFormat) {
+            attrib_list[i].value.value.i = 0;
+         }
+      }
+   }
+   return VA_STATUS_SUCCESS;
+}
+
 int nv_va_surface_pool_init(nv_va_surface_pool* pool) {
    if (!pool) {
       return -EINVAL;
@@ -597,6 +740,33 @@ static void destroy_surface(void* object) {
    surface_unref(object);
 }
 
+static nv_va_surface_error_slot* find_error_slot(nv_va_surface_error_slot* slot, VASurfaceID id) {
+   while (slot && slot->id != id) {
+      slot = slot->next;
+   }
+   return slot;
+}
+
+static void remove_error_slot(nv_va_surface_pool* pool, VASurfaceID id) {
+   nv_va_surface_error_slot** link = &pool->errors;
+   while (*link && (*link)->id != id) {
+      link = &(*link)->next;
+   }
+   if (*link) {
+      nv_va_surface_error_slot* slot = *link;
+      *link = slot->next;
+      free(slot);
+   }
+}
+
+static void free_error_slots(nv_va_surface_error_slot* slot) {
+   while (slot) {
+      nv_va_surface_error_slot* next = slot->next;
+      free(slot);
+      slot = next;
+   }
+}
+
 void nv_va_surface_pool_fini(nv_va_surface_pool* pool) {
    if (!pool) {
       return;
@@ -604,9 +774,12 @@ void nv_va_surface_pool_fini(nv_va_surface_pool* pool) {
    pthread_mutex_lock(&pool->lock);
    nv_va_pool objects = pool->objects;
    pool->objects = (nv_va_pool){0};
+   nv_va_surface_error_slot* errors = pool->errors;
+   pool->errors = NULL;
    pthread_mutex_unlock(&pool->lock);
 
    nv_va_pool_fini(&objects, destroy_surface);
+   free_error_slots(errors);
    pthread_mutex_destroy(&pool->lock);
 }
 
@@ -743,6 +916,69 @@ nv_surface* nv_va_surface_pool_get(nv_va_surface_pool* pool, VASurfaceID id) {
    return surface;
 }
 
+static VADecodeErrorType va_decode_error_type(nv_decode_error_type type) {
+   switch (type) {
+      case NV_DECODE_ERROR_SLICE_MISSING:
+         return VADecodeSliceMissing;
+      case NV_DECODE_ERROR_MB:
+         return VADecodeMBError;
+      case NV_DECODE_ERROR_RESET:
+      default:
+         return VADecodeReset;
+   }
+}
+
+VAStatus nv_va_surface_query_error(nv_va_surface_pool* pool, VASurfaceID id, VAStatus error_status, void** error_info) {
+   if (!pool || !error_info) {
+      return VA_STATUS_ERROR_INVALID_PARAMETER;
+   }
+   *error_info = NULL;
+   if (error_status == (VAStatus)-1) {
+      /* This historical CRC query has no implementation here. */
+      return VA_STATUS_ERROR_UNIMPLEMENTED;
+   }
+   nv_surface* surface = nv_va_surface_pool_get(pool, id);
+   if (!surface) {
+      return VA_STATUS_ERROR_INVALID_SURFACE;
+   }
+   pthread_mutex_lock(&surface->lock);
+   nv_surface_error error = surface->error;
+   pthread_mutex_unlock(&surface->lock);
+   surface_unref(surface);
+
+   pthread_mutex_lock(&pool->lock);
+   nv_va_surface_error_slot* slot = find_error_slot(pool->errors, id);
+   if (!slot) {
+      slot = calloc(1, sizeof *slot);
+      if (slot) {
+         slot->id = id;
+         slot->next = pool->errors;
+         pool->errors = slot;
+      }
+   }
+   VAStatus status = VA_STATUS_SUCCESS;
+   if (!slot) {
+      status = VA_STATUS_ERROR_ALLOCATION_FAILED;
+   } else {
+      memset(slot->records, 0, sizeof slot->records);
+      if (error.type == NV_DECODE_ERROR_NONE) {
+         slot->records[0].status = -1;
+      } else {
+         slot->records[0] = (VASurfaceDecodeMBErrors){
+             .status = 1,
+             .start_mb = error.start_mb,
+             .end_mb = error.end_mb,
+             .decode_error_type = va_decode_error_type(error.type),
+             .num_mb = error.num_mb,
+         };
+         slot->records[1].status = -1;
+      }
+      *error_info = slot->records;
+   }
+   pthread_mutex_unlock(&pool->lock);
+   return status;
+}
+
 VAStatus nv_va_surface_pool_destroy(nv_va_surface_pool* pool, const VASurfaceID* ids, uint32_t count) {
    if (!pool || (count > 0 && !ids)) {
       return VA_STATUS_ERROR_INVALID_PARAMETER;
@@ -774,6 +1010,7 @@ VAStatus nv_va_surface_pool_destroy(nv_va_surface_pool* pool, const VASurfaceID*
 
    for (uint32_t i = 0; i < count; ++i) {
       surfaces[i] = nv_va_pool_remove(&pool->objects, ids[i]);
+      remove_error_slot(pool, ids[i]);
    }
    pthread_mutex_unlock(&pool->lock);
 
@@ -834,7 +1071,7 @@ VAStatus nv_va_surface_wait(nv_va_surface_pool* pool, VASurfaceID id, uint64_t t
 
    nv_fence fence = {0};
    bool have_fence = nv_fence_valid(&surface->last_write);
-   bool failed = surface->decode_failed;
+   bool failed = nv_surface_decode_failed(surface);
    if (have_fence && nv_fence_copy(&fence, &surface->last_write)) {
       have_fence = false;
       nv_fence_clear(&fence);
