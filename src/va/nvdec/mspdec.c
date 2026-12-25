@@ -48,13 +48,12 @@ int mspdec_plan_nv12(const nv_decoder* dec, const nv_picture* pic, const nv_surf
       return -ENOTSUP;
    }
    if (tiled) {
-      const uint64_t fixed = DRM_FORMAT_MOD_NVIDIA_BLOCK_LINEAR_2D(0, 0, 0, 0, 1);
-      const uint64_t variable = DRM_FORMAT_MOD_NVIDIA_BLOCK_LINEAR_2D(0, 7, 3, 255, 1) ^ fixed;
-      /* Native local output exports directly; system memory carries the
-       * same block-linear layout to another NVIDIA GPU. */
+      uint8_t h = 0;
+      /* MSPPP writes two-GOB blocks and needs a block-aligned plane. */
       bool local_ok = dst->kind == RM_MEMORY_KIND_LOCAL && (dst->memory_flags & RM_MEMORY_BLOCK_LINEAR);
       bool system_ok = dst->kind == RM_MEMORY_KIND_SYSTEM;
-      if ((!local_ok && !system_ok) || (layout->modifier & ~variable) != fixed) {
+      if ((!local_ok && !system_ok) || !nv_nvidia_block_modifier_h(layout->modifier, &h) || h != layout->gob_height || h != 1 ||
+          (layout->planes[0].padded_rows & 15) || (layout->planes[1].padded_rows & 15)) {
          return -ENOTSUP;
       }
    } else if (dst->layout.image_kind != NV_IMAGE_LINEAR || (dst->memory_flags & RM_MEMORY_BLOCK_LINEAR) || layout->modifier != DRM_FORMAT_MOD_LINEAR) {

@@ -1,6 +1,8 @@
 #include "layout.h"
 
 #include "fourcc.h"
+#include "drm/fourcc.h"
+#include <drm_fourcc.h>
 #include <errno.h>
 #include <stdbool.h>
 
@@ -255,6 +257,26 @@ int nv_layout_build(const nv_layout_params* params, uint32_t width, uint32_t hei
 bool nv_layout_valid(const nv_layout* layout) {
    return layout && layout->width && layout->height && layout->object_count == 1 && layout->plane_count && layout->plane_count <= 4 && layout->image_size &&
           layout->image_size <= layout->allocation_size && (unsigned)layout->image_kind <= (unsigned)NV_IMAGE_MSPDEC_FIELDS && layout->gob_height <= 5;
+}
+
+bool nv_nvidia_block_modifier_h(uint64_t modifier, uint8_t* gob_height) {
+   if (!gob_height || !fourcc_mod_is_vendor(modifier, NVIDIA)) {
+      return false;
+   }
+   /* Uncompressed NVIDIA block-linear layout: bits 4..5 encode the format
+    * marker, 12..19 the page kind, 20..21 the page-kind generation,
+    * 22 and 25..27 the sector layout and 0..3 log2 GOBs per block. */
+   const uint64_t fixed = DRM_FORMAT_MOD_NVIDIA_BLOCK_LINEAR_2D(0, 0, 0, 0, 0);
+   const uint64_t variable = (0xffULL << 12) | (0x3ULL << 20) | (0x1ULL << 22) | (0x6ULL << 25) | 0xfULL;
+   if ((modifier & ~variable) != fixed) {
+      return false;
+   }
+   uint32_t h = (uint32_t)(modifier & 0xf);
+   if (h > 5) {
+      return false;
+   }
+   *gob_height = (uint8_t)h;
+   return true;
 }
 
 /* Compare plane geometry independently of tiling for detile copies. */

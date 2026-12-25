@@ -1,21 +1,37 @@
 #include "layout.h"
 
 #include <drm_fourcc.h>
+#include <errno.h>
+
+static uint32_t decode_ceil_div(uint32_t value, uint32_t divisor) {
+   return (uint32_t)(((uint64_t)value + divisor - 1) / divisor);
+}
 
 static bool decode_two_plane_layout(const nv_picture* pic, const nv_surface_alloc* dst, bool yuv_formats) {
    const nv_layout* layout = &dst->layout;
    const nv_plane *y = &layout->planes[0], *uv = &layout->planes[1];
    const nv_format* format = nv_format_find(layout->fourcc);
    bool fourcc_ok = yuv_formats ? format && nv_format_is_yuv_semiplanar(layout->fourcc) : layout->fourcc == DRM_FORMAT_NV12;
-   uint64_t chroma_divisor = format && format->planes[1].y_divisor ? format->planes[1].y_divisor : 2;
    if (!dst->exportable || !fourcc_ok || layout->plane_count != 2 || layout->object_count != 1 || y->object_index || uv->object_index ||
        !pic->coded.width || !pic->coded.height || layout->allocation_size > UINT32_MAX || !nv_layout_covers(layout, pic->coded.width, pic->coded.height) ||
-       y->pitch < layout->width || (y->pitch & 63) || uv->pitch != y->pitch || y->padded_rows < layout->height ||
-       uv->padded_rows < (layout->height + chroma_divisor - 1) / chroma_divisor || y->offset || uv->offset != (uint64_t)y->pitch * y->padded_rows ||
-       uv->offset > layout->image_size || layout->image_size > layout->allocation_size) {
+       !layout->width || !layout->height || y->offset || !y->pitch || uv->pitch != y->pitch) {
       return false;
    }
-   return (uint64_t)uv->pitch * uv->padded_rows <= layout->image_size - uv->offset;
+   const nv_plane_format* yf = &format->planes[0];
+   const nv_plane_format* uvf = &format->planes[1];
+   uint64_t y_row_bytes = (uint64_t)decode_ceil_div(layout->width, yf->x_divisor) * yf->channels * yf->bytes_per_channel;
+   uint64_t uv_row_bytes = (uint64_t)decode_ceil_div(layout->width, uvf->x_divisor) * uvf->channels * uvf->bytes_per_channel;
+   if (y->pitch < y_row_bytes || y->pitch < uv_row_bytes || y->padded_rows < layout->height ||
+       uv->padded_rows < decode_ceil_div(layout->height, uvf->y_divisor)) {
+      return false;
+   }
+   uint64_t y_extent = (uint64_t)y->pitch * y->padded_rows;
+   uint64_t uv_extent = (uint64_t)uv->pitch * uv->padded_rows;
+   if (!y_extent || !uv_extent || y_extent > layout->image_size || uv->offset > layout->image_size || uv_extent > layout->image_size - uv->offset ||
+       uv->offset < y_extent || layout->image_size > layout->allocation_size) {
+      return false;
+   }
+   return true;
 }
 
 /* The two-plane backends use one pitch for a contiguous 4:2:0 or 4:2:2 pair.
@@ -26,6 +42,32 @@ bool nv_decode_nv12_layout(const nv_picture* pic, const nv_surface_alloc* dst) {
 
 bool nv_decode_yuv_layout(const nv_picture* pic, const nv_surface_alloc* dst) {
    return decode_two_plane_layout(pic, dst, true);
+}
+
+int nv_decode_private_layout(uint32_t width, uint32_t height, uint32_t fourcc, nv_surface_alloc* out) {
+   if (!out || !width || !height) {
+      return -EINVAL;
+   }
+   nv_layout_params params = {
+       .pitch_alignment = 64,
+       .row_alignment = 32,
+       .plane_alignment = 256,
+       .allocation_alignment = 65536,
+   };
+   nv_surface_alloc req = {
+       .kind = RM_MEMORY_KIND_LOCAL,
+       .alignment = 65536,
+       .memory_flags = RM_MEMORY_IMAGE | RM_MEMORY_PERSISTENT | RM_MEMORY_CONTIGUOUS | RM_MEMORY_IGNORE_BANK | RM_MEMORY_BLOCK_LINEAR,
+   };
+   int rc = nv_layout_build(&params, width, height, fourcc, &req.layout);
+   if (rc) {
+      return rc;
+   }
+   req.layout.image_kind = NV_IMAGE_BLOCK_LINEAR;
+   req.layout.gob_height = 1;
+   req.layout.modifier = DRM_FORMAT_MOD_INVALID;
+   *out = req;
+   return 0;
 }
 
 nv_surface_alloc nv_decode_private_image(const nv_layout* layout, enum nv_image_kind kind) {

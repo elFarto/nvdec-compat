@@ -35,31 +35,41 @@ int nvdec_plan_semiplanar(const nv_decoder* dec, const nv_picture* pic, const nv
       return -ENOTSUP;
    }
    const nv_layout* layout = &dst->layout;
-   if (!fourcc || !nv_decode_yuv_layout(pic, dst) || layout->fourcc != fourcc || (layout->planes[0].padded_rows & 31) ||
-       (layout->planes[1].padded_rows & 31)) {
+   if (!fourcc || layout->fourcc != fourcc || !nv_decode_yuv_layout(pic, dst)) {
       return -ENOTSUP;
    }
-   if (dst->layout.image_kind == NV_IMAGE_BLOCK_LINEAR) {
-      /* The DRM device supplies sector and page kind. The picture setup
-       * requires uncompressed two-GOB blocks for both planes. */
-      const uint64_t fixed = DRM_FORMAT_MOD_NVIDIA_BLOCK_LINEAR_2D(0, 0, 0, 0, 1);
-      const uint64_t variable = DRM_FORMAT_MOD_NVIDIA_BLOCK_LINEAR_2D(0, 7, 3, 255, 1) ^ fixed;
-      if ((layout->modifier & ~variable) != fixed) {
+   if (layout->image_kind == NV_IMAGE_BLOCK_LINEAR) {
+      uint8_t h = 0;
+      if (!nv_nvidia_block_modifier_h(layout->modifier, &h) || !h || h != layout->gob_height || h > 5) {
          return -ENOTSUP;
       }
-      if (dst->kind == RM_MEMORY_KIND_LOCAL) {
-         if (!(dst->memory_flags & RM_MEMORY_BLOCK_LINEAR)) {
-            return -ENOTSUP;
-         }
+      uint32_t block_rows = 8u << h;
+      if (layout->planes[0].padded_rows % block_rows || layout->planes[1].padded_rows % block_rows) {
+         return -ENOTSUP;
+      }
+      /* The current picture descriptors select two-GOB blocks directly.
+       * Other imported block heights still work when the copy engine can
+       * materialise them from a private reconstruction. */
+      bool direct = dst->kind == RM_MEMORY_KIND_LOCAL && (dst->memory_flags & RM_MEMORY_BLOCK_LINEAR) && h == 1 &&
+                    !(layout->planes[0].offset & 255) && !(layout->planes[1].offset & 255) &&
+                    (pic->part == NV_FRAME || (!(layout->planes[0].padded_rows % (2 * block_rows)) &&
+                                               !(layout->planes[1].padded_rows % (2 * block_rows))));
+      if (direct) {
          *out = (nv_decode_plan){.reconstruction = *dst, .output = NV_OUTPUT_DIRECT};
          return 0;
       }
+   } else if (layout->image_kind != NV_IMAGE_LINEAR || (dst->memory_flags & RM_MEMORY_BLOCK_LINEAR) || layout->modifier != DRM_FORMAT_MOD_LINEAR) {
+      return -ENOTSUP;
    }
    if (fourcc != DRM_FORMAT_NV12 || !nv_copy_supports_nv12(&dec->dev->profile, dst)) {
       return -ENOTSUP;
    }
+   nv_surface_alloc private;
+   if (nv_decode_private_layout(layout->width, layout->height, fourcc, &private)) {
+      return -ENOTSUP;
+   }
    *out = (nv_decode_plan){
-       .reconstruction = nv_decode_private_image(layout, NV_IMAGE_BLOCK_LINEAR),
+       .reconstruction = private,
        .output = NV_OUTPUT_COPY,
    };
    return 0;

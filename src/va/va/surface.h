@@ -21,6 +21,8 @@ void nv_va_surface_pool_fini(nv_va_surface_pool* pool);
 
 VAStatus nv_va_surface_desc_parse(const rm_profile* profile, uint32_t format, uint32_t width, uint32_t height, const VASurfaceAttrib* attribs,
                                   uint32_t num_attribs, uint32_t index, nv_surface_desc* out);
+VAStatus nv_va_surface_import_parse(const rm_profile* profile, uint32_t format, uint32_t width, uint32_t height, const VASurfaceAttrib* attribs,
+                                    uint32_t num_attribs, uint32_t index, nv_surface_import* out);
 VAStatus nv_va_surface_pool_create(nv_va_surface_pool* pool, nv_driver* drv, uint32_t format, uint32_t width, uint32_t height, const VASurfaceAttrib* attribs,
                                    uint32_t num_attribs, uint32_t count, VASurfaceID* ids);
 VAStatus nv_va_surface_pool_destroy(nv_va_surface_pool* pool, const VASurfaceID* ids, uint32_t count);

@@ -2,6 +2,7 @@
 
 #include <errno.h>
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdlib.h>
 #include <time.h>
 
@@ -92,39 +93,330 @@ static bool read_int_attr(const VASurfaceAttrib* attr, uint32_t* value) {
    return true;
 }
 
-VAStatus nv_va_surface_desc_parse(const rm_profile* profile, uint32_t format, uint32_t width, uint32_t height, const VASurfaceAttrib* attribs,
-                                  uint32_t num_attribs, uint32_t index, nv_surface_desc* out) {
-   if (!profile || !out || !width || !height || (num_attribs > 0 && !attribs)) {
+typedef struct nv_import_plane_info {
+   uint32_t object_index;
+   uint32_t offset;
+   uint32_t pitch;
+   uint32_t rows;
+   uint32_t padded_rows;
+   uint64_t extent;
+} nv_import_plane_info;
+
+static uint32_t import_ceil_div(uint32_t value, uint32_t divisor) {
+   return (uint32_t)(((uint64_t)value + divisor - 1) / divisor);
+}
+
+static bool import_align_up(uint64_t value, uint64_t alignment, uint64_t* out) {
+   if (!alignment) {
+      *out = value;
+      return true;
+   }
+   uint64_t rem = value % alignment;
+   if (!rem) {
+      *out = value;
+      return true;
+   }
+   if (value > UINT64_MAX - (alignment - rem)) {
+      return false;
+   }
+   *out = value + alignment - rem;
+   return true;
+}
+
+static bool separate_layer_format_matches(const nv_format* format, uint32_t plane, uint32_t drm_format) {
+   const nv_plane_format* pf = &format->planes[plane];
+   bool wide = pf->bytes_per_channel > 1;
+   if (pf->channels == 1) {
+      return drm_format == (wide ? DRM_FORMAT_R16 : DRM_FORMAT_R8);
+   }
+   if (pf->channels != 2) {
+      return false;
+   }
+   if (wide) {
+      return drm_format == DRM_FORMAT_RG1616 || drm_format == DRM_FORMAT_GR1616;
+   }
+   return drm_format == DRM_FORMAT_RG88 || drm_format == DRM_FORMAT_GR88;
+}
+
+_Static_assert(offsetof(VADRMPRIME3SurfaceDescriptor, fourcc) == offsetof(VADRMPRIMESurfaceDescriptor, fourcc) &&
+                   offsetof(VADRMPRIME3SurfaceDescriptor, width) == offsetof(VADRMPRIMESurfaceDescriptor, width) &&
+                   offsetof(VADRMPRIME3SurfaceDescriptor, height) == offsetof(VADRMPRIMESurfaceDescriptor, height) &&
+                   offsetof(VADRMPRIME3SurfaceDescriptor, num_objects) == offsetof(VADRMPRIMESurfaceDescriptor, num_objects) &&
+                   offsetof(VADRMPRIME3SurfaceDescriptor, objects) == offsetof(VADRMPRIMESurfaceDescriptor, objects) &&
+                   offsetof(VADRMPRIME3SurfaceDescriptor, num_layers) == offsetof(VADRMPRIMESurfaceDescriptor, num_layers) &&
+                   offsetof(VADRMPRIME3SurfaceDescriptor, layers) == offsetof(VADRMPRIMESurfaceDescriptor, layers) &&
+                   sizeof(((const VADRMPRIMESurfaceDescriptor*)0)->objects) == sizeof(((const VADRMPRIME3SurfaceDescriptor*)0)->objects) &&
+                   sizeof(((const VADRMPRIMESurfaceDescriptor*)0)->layers) == sizeof(((const VADRMPRIME3SurfaceDescriptor*)0)->layers),
+               "PRIME2 and PRIME3 descriptor common prefix");
+
+static VAStatus parse_prime_surface(const rm_profile* profile, uint32_t mem_type, const VADRMPRIMESurfaceDescriptor* desc, uint32_t format, uint32_t width,
+                                    uint32_t height, uint32_t usage, nv_surface_import* out) {
+   if (!desc || (mem_type == VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_3 && ((const VADRMPRIME3SurfaceDescriptor*)desc)->flags)) {
+      return VA_STATUS_ERROR_INVALID_PARAMETER;
+   }
+   uint32_t drm_fourcc = 0;
+   if (desc->fourcc == VA_FOURCC_P016) {
+      /* P012 and P016 share the 16-bit MSB-aligned layout. Keep P012 as
+       * the internal decode format and describe it as P016 on export. */
+      drm_fourcc = DRM_FORMAT_P012;
+   } else if (!map_va_fourcc(desc->fourcc, &drm_fourcc)) {
+      return VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT;
+   }
+   const nv_format* fmt = nv_format_find(drm_fourcc);
+   if (!fmt || !rt_format_matches(format, fmt) || !rm_profile_supports_fourcc(profile, drm_fourcc)) {
+      return VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT;
+   }
+   if (desc->width != width || desc->height != height || !desc->num_objects || desc->num_objects > 4 || !desc->num_layers || desc->num_layers > 4 ||
+       (desc->num_layers > 1 && desc->num_layers != fmt->plane_count)) {
       return VA_STATUS_ERROR_INVALID_PARAMETER;
    }
 
-   size_t format_count = 0;
-   const nv_format* formats = nv_format_table(&format_count);
-   uint32_t fourcc = 0;
-   for (size_t i = 0; i < format_count; ++i) {
-      if (rt_format_matches(format, &formats[i]) && rm_profile_supports_fourcc(profile, formats[i].fourcc)) {
-         fourcc = formats[i].fourcc;
-         break;
+   nv_import_plane_info planes[4] = {0};
+   if (desc->num_layers == 1) {
+      if (desc->layers[0].num_planes != fmt->plane_count) {
+         return VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT;
+      }
+      uint32_t layer_format = desc->layers[0].drm_format;
+      bool format_ok = layer_format == drm_fourcc || (drm_fourcc == DRM_FORMAT_P012 && (layer_format == DRM_FORMAT_P016 || layer_format == DRM_FORMAT_P012));
+      if (!format_ok) {
+         return VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT;
+      }
+      for (uint32_t p = 0; p < fmt->plane_count; ++p) {
+         planes[p].object_index = desc->layers[0].object_index[p];
+         planes[p].offset = desc->layers[0].offset[p];
+         planes[p].pitch = desc->layers[0].pitch[p];
+      }
+   } else {
+      if (desc->num_layers != fmt->plane_count) {
+         return VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT;
+      }
+      for (uint32_t p = 0; p < fmt->plane_count; ++p) {
+         if (desc->layers[p].num_planes != 1 || !separate_layer_format_matches(fmt, p, desc->layers[p].drm_format)) {
+            return VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT;
+         }
+         planes[p].object_index = desc->layers[p].object_index[0];
+         planes[p].offset = desc->layers[p].offset[0];
+         planes[p].pitch = desc->layers[p].pitch[0];
       }
    }
-   if (!fourcc) {
-      return VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT;
+
+   uint32_t used_orig[2] = {0};
+   int orig_to_used[4] = {-1, -1, -1, -1};
+   uint32_t used_count = 0;
+   for (uint32_t p = 0; p < fmt->plane_count; ++p) {
+      uint32_t oi = planes[p].object_index;
+      if (oi >= desc->num_objects) {
+         return VA_STATUS_ERROR_INVALID_PARAMETER;
+      }
+      if (orig_to_used[oi] < 0) {
+         if (used_count >= NV_SURFACE_MAX_OBJECTS) {
+            return VA_STATUS_ERROR_UNSUPPORTED_MEMORY_TYPE;
+         }
+         orig_to_used[oi] = (int)used_count;
+         used_orig[used_count++] = oi;
+      }
+   }
+   uint64_t modifier = 0;
+   for (uint32_t i = 0; i < used_count; ++i) {
+      uint32_t oi = used_orig[i];
+      if (desc->objects[oi].fd < 0 || !desc->objects[oi].size) {
+         return VA_STATUS_ERROR_INVALID_PARAMETER;
+      }
+      if (i == 0) {
+         modifier = desc->objects[oi].drm_format_modifier;
+      } else if (desc->objects[oi].drm_format_modifier != modifier) {
+         return VA_STATUS_ERROR_UNSUPPORTED_MEMORY_TYPE;
+      }
    }
 
-   bool have_pixel_format = false;
-   uint32_t pixel_format = 0;
-   const uint64_t* modifiers = NULL;
-   uint32_t modifier_count = 0;
-   uint32_t usage = NV_SURFACE_USAGE_DECODE | NV_SURFACE_USAGE_REFERENCE;
+   enum nv_image_kind image_kind = NV_IMAGE_LINEAR;
+   uint8_t gob_height = 0;
+   if (modifier != DRM_FORMAT_MOD_LINEAR) {
+      if (!nv_nvidia_block_modifier_h(modifier, &gob_height) || gob_height < 1 || gob_height > 4) {
+         return VA_STATUS_ERROR_UNSUPPORTED_MEMORY_TYPE;
+      }
+      image_kind = NV_IMAGE_BLOCK_LINEAR;
+   }
+   uint64_t block_rows = image_kind == NV_IMAGE_BLOCK_LINEAR ? 8ull << gob_height : 1;
 
+   for (uint32_t p = 0; p < fmt->plane_count; ++p) {
+      const nv_plane_format* pf = &fmt->planes[p];
+      uint64_t row_bytes = (uint64_t)import_ceil_div(width, pf->x_divisor) * pf->channels * pf->bytes_per_channel;
+      if (!planes[p].pitch || planes[p].pitch < row_bytes) {
+         return VA_STATUS_ERROR_INVALID_PARAMETER;
+      }
+      planes[p].rows = import_ceil_div(height, pf->y_divisor);
+      planes[p].padded_rows = planes[p].rows;
+      if (image_kind == NV_IMAGE_BLOCK_LINEAR) {
+         if (planes[p].pitch & 63) {
+            return VA_STATUS_ERROR_INVALID_PARAMETER;
+         }
+         uint64_t rows;
+         if (!import_align_up(planes[p].rows, block_rows, &rows) || rows > UINT32_MAX) {
+            return VA_STATUS_ERROR_INVALID_PARAMETER;
+         }
+         planes[p].padded_rows = (uint32_t)rows;
+      }
+   }
+
+   bool inferred_luma = false;
+   if (fmt->plane_count == 2 && planes[0].object_index == planes[1].object_index && planes[1].offset % planes[0].pitch == 0) {
+      uint64_t next_rows = planes[1].offset / planes[0].pitch;
+      if (next_rows >= planes[0].rows && next_rows <= UINT32_MAX &&
+          (image_kind != NV_IMAGE_BLOCK_LINEAR || next_rows % block_rows == 0)) {
+         planes[0].padded_rows = (uint32_t)next_rows;
+         inferred_luma = true;
+      }
+   }
+   if (inferred_luma && fmt->plane_count == 2) {
+      uint32_t padded = import_ceil_div(planes[0].padded_rows, fmt->planes[1].y_divisor);
+      if (image_kind == NV_IMAGE_LINEAR ||
+          (padded >= planes[1].rows && padded % (uint32_t)block_rows == 0)) {
+         planes[1].padded_rows = padded;
+      }
+   }
+
+   for (uint32_t p = 0; p < fmt->plane_count; ++p) {
+      if (image_kind == NV_IMAGE_BLOCK_LINEAR && ((planes[p].offset & 255) || (!p && planes[p].offset))) {
+         return VA_STATUS_ERROR_INVALID_PARAMETER;
+      }
+      uint64_t extent = (uint64_t)planes[p].pitch * planes[p].padded_rows;
+      uint64_t end;
+      if (!extent || extent > UINT64_MAX - planes[p].offset) {
+         return VA_STATUS_ERROR_INVALID_PARAMETER;
+      }
+      end = extent + planes[p].offset;
+      uint32_t oi = planes[p].object_index;
+      if (planes[p].offset > desc->objects[oi].size || end > desc->objects[oi].size) {
+         return VA_STATUS_ERROR_INVALID_PARAMETER;
+      }
+      planes[p].extent = extent;
+   }
+   for (uint32_t a = 0; a < fmt->plane_count; ++a) {
+      for (uint32_t b = a + 1; b < fmt->plane_count; ++b) {
+         if (planes[a].object_index != planes[b].object_index) {
+            continue;
+         }
+         uint64_t a_end = (uint64_t)planes[a].offset + planes[a].extent;
+         uint64_t b_end = (uint64_t)planes[b].offset + planes[b].extent;
+         if (planes[a].offset < b_end && planes[b].offset < a_end) {
+            return VA_STATUS_ERROR_INVALID_PARAMETER;
+         }
+      }
+   }
+
+   nv_surface_import import = {
+       .usage = usage,
+       .layout =
+           {
+               .width = width,
+               .height = height,
+               .fourcc = drm_fourcc,
+               .plane_count = fmt->plane_count,
+               .object_count = 1,
+               .image_kind = image_kind,
+               .gob_height = gob_height,
+               .modifier = modifier,
+           },
+       .object_count = used_count,
+   };
+   if (used_count == 1) {
+      uint32_t oi = used_orig[0];
+      uint64_t image_end = 0;
+      for (uint32_t p = 0; p < fmt->plane_count; ++p) {
+         import.layout.planes[p].pitch = planes[p].pitch;
+         import.layout.planes[p].padded_rows = planes[p].padded_rows;
+         import.layout.planes[p].offset = planes[p].offset;
+         import.layout.planes[p].object_index = 0;
+         uint64_t end = (uint64_t)planes[p].offset + planes[p].extent;
+         if (end > image_end) {
+            image_end = end;
+         }
+      }
+      if (!image_end || image_end > UINT32_MAX) {
+         return VA_STATUS_ERROR_RESOLUTION_NOT_SUPPORTED;
+      }
+      import.layout.image_size = image_end;
+      import.layout.allocation_size = desc->objects[oi].size;
+      import.objects[0] = (nv_surface_import_object){
+          .fd = desc->objects[oi].fd,
+          .size = desc->objects[oi].size,
+          .map_offset = 0,
+          .map_size = image_end,
+      };
+   } else if (used_count == 2) {
+      if (fmt->plane_count != 2 || planes[0].object_index == planes[1].object_index || planes[1].offset) {
+         return VA_STATUS_ERROR_UNSUPPORTED_MEMORY_TYPE;
+      }
+      uint32_t oi0 = used_orig[0];
+      uint32_t oi1 = used_orig[1];
+      uint64_t y_end = (uint64_t)planes[0].offset + planes[0].extent;
+      uint64_t base1;
+      if (!import_align_up(y_end, 0x1000, &base1) || base1 > UINT32_MAX || planes[1].extent > UINT32_MAX - base1) {
+         return VA_STATUS_ERROR_RESOLUTION_NOT_SUPPORTED;
+      }
+      import.layout.planes[0] = (nv_plane){
+          .object_index = 0,
+          .pitch = planes[0].pitch,
+          .padded_rows = planes[0].padded_rows,
+          .offset = planes[0].offset,
+      };
+      import.layout.planes[1] = (nv_plane){
+          .object_index = 0,
+          .pitch = planes[1].pitch,
+          .padded_rows = planes[1].padded_rows,
+          .offset = base1,
+      };
+      import.layout.image_size = base1 + planes[1].extent;
+      import.layout.allocation_size = import.layout.image_size;
+      import.split_planes = true;
+      import.objects[0] = (nv_surface_import_object){
+          .fd = desc->objects[oi0].fd,
+          .size = desc->objects[oi0].size,
+          .map_offset = 0,
+          .map_size = y_end,
+      };
+      import.objects[1] = (nv_surface_import_object){
+          .fd = desc->objects[oi1].fd,
+          .size = desc->objects[oi1].size,
+          .map_offset = base1,
+          .map_size = planes[1].extent,
+      };
+   } else {
+      return VA_STATUS_ERROR_UNSUPPORTED_MEMORY_TYPE;
+   }
+
+   *out = import;
+   return VA_STATUS_SUCCESS;
+}
+
+typedef struct nv_va_surface_attrs {
+   bool have_pixel_format;
+   uint32_t pixel_format;
+   const uint64_t* modifiers;
+   uint32_t modifier_count;
+   uint32_t usage;
+   uint32_t memory_type;
+   const void* external_descriptor;
+   bool have_external_descriptor;
+} nv_va_surface_attrs;
+
+static VAStatus parse_surface_attrs(const VASurfaceAttrib* attribs, uint32_t num_attribs, uint32_t index, nv_va_surface_attrs* out) {
+   if ((num_attribs > 0 && !attribs) || !out) {
+      return VA_STATUS_ERROR_INVALID_PARAMETER;
+   }
+   *out = (nv_va_surface_attrs){
+       .usage = NV_SURFACE_USAGE_DECODE | NV_SURFACE_USAGE_REFERENCE,
+       .memory_type = VA_SURFACE_ATTRIB_MEM_TYPE_VA,
+   };
    for (uint32_t i = 0; i < num_attribs; ++i) {
       const VASurfaceAttrib* attr = &attribs[i];
       switch (attr->type) {
          case VASurfaceAttribPixelFormat:
-            if (!read_int_attr(attr, &pixel_format)) {
+            if (!read_int_attr(attr, &out->pixel_format)) {
                return VA_STATUS_ERROR_INVALID_PARAMETER;
             }
-            have_pixel_format = true;
+            out->have_pixel_format = true;
             break;
          case VASurfaceAttribDRMFormatModifiers: {
             if (attr->value.type != VAGenericValueTypePointer) {
@@ -140,8 +432,8 @@ VAStatus nv_va_surface_desc_parse(const rm_profile* profile, uint32_t format, ui
                if (!list->modifiers) {
                   return VA_STATUS_ERROR_INVALID_PARAMETER;
                }
-               modifiers = list->modifiers;
-               modifier_count = list->num_modifiers;
+               out->modifiers = list->modifiers;
+               out->modifier_count = list->num_modifiers;
             }
             break;
          }
@@ -151,45 +443,123 @@ VAStatus nv_va_surface_desc_parse(const rm_profile* profile, uint32_t format, ui
                return VA_STATUS_ERROR_INVALID_PARAMETER;
             }
             if (hint & (VA_SURFACE_ATTRIB_USAGE_HINT_DISPLAY | VA_SURFACE_ATTRIB_USAGE_HINT_EXPORT)) {
-               usage |= NV_SURFACE_USAGE_EXPORT;
+               out->usage |= NV_SURFACE_USAGE_EXPORT;
             }
             break;
          }
-         case VASurfaceAttribMemoryType: {
-            uint32_t memory_type = 0;
-            if (!read_int_attr(attr, &memory_type)) {
+         case VASurfaceAttribMemoryType:
+            if (!read_int_attr(attr, &out->memory_type) || !out->memory_type) {
                return VA_STATUS_ERROR_INVALID_PARAMETER;
             }
-            if (memory_type & ~VA_SURFACE_ATTRIB_MEM_TYPE_VA) {
-               return VA_STATUS_ERROR_UNSUPPORTED_MEMORY_TYPE;
-            }
             break;
-         }
          case VASurfaceAttribExternalBufferDescriptor:
-            return VA_STATUS_ERROR_UNSUPPORTED_MEMORY_TYPE;
+            if (attr->value.type != VAGenericValueTypePointer) {
+               return VA_STATUS_ERROR_INVALID_PARAMETER;
+            }
+            out->external_descriptor = attr->value.value.p;
+            out->have_external_descriptor = true;
+            break;
          default:
             break;
       }
    }
+   return VA_STATUS_SUCCESS;
+}
 
-   if (have_pixel_format) {
+VAStatus nv_va_surface_desc_parse(const rm_profile* profile, uint32_t format, uint32_t width, uint32_t height, const VASurfaceAttrib* attribs,
+                                  uint32_t num_attribs, uint32_t index, nv_surface_desc* out) {
+   if (!profile || !out || !width || !height) {
+      return VA_STATUS_ERROR_INVALID_PARAMETER;
+   }
+   nv_va_surface_attrs parsed;
+   VAStatus status = parse_surface_attrs(attribs, num_attribs, index, &parsed);
+   if (status != VA_STATUS_SUCCESS) {
+      return status;
+   }
+   if (parsed.memory_type != VA_SURFACE_ATTRIB_MEM_TYPE_VA || parsed.have_external_descriptor) {
+      return VA_STATUS_ERROR_UNSUPPORTED_MEMORY_TYPE;
+   }
+
+   size_t format_count = 0;
+   const nv_format* formats = nv_format_table(&format_count);
+   uint32_t fourcc = 0;
+   for (size_t i = 0; i < format_count; ++i) {
+      if (rt_format_matches(format, &formats[i]) && rm_profile_supports_fourcc(profile, formats[i].fourcc)) {
+         fourcc = formats[i].fourcc;
+         break;
+      }
+   }
+   if (!fourcc) {
+      return VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT;
+   }
+   if (parsed.have_pixel_format) {
       uint32_t drm_fourcc = 0;
-      if (!map_va_fourcc(pixel_format, &drm_fourcc) || !rt_format_matches(format, nv_format_find(drm_fourcc)) ||
+      if (!map_va_fourcc(parsed.pixel_format, &drm_fourcc) || !rt_format_matches(format, nv_format_find(drm_fourcc)) ||
           !rm_profile_supports_fourcc(profile, drm_fourcc)) {
          return VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT;
       }
       fourcc = drm_fourcc;
    }
-
    *out = (nv_surface_desc){
        .width = width,
        .height = height,
        .fourcc = fourcc,
-       .usage = usage,
-       .modifiers = modifiers,
-       .modifier_count = modifier_count,
+       .usage = parsed.usage,
+       .modifiers = parsed.modifiers,
+       .modifier_count = parsed.modifier_count,
    };
    return VA_STATUS_SUCCESS;
+}
+
+VAStatus nv_va_surface_import_parse(const rm_profile* profile, uint32_t format, uint32_t width, uint32_t height, const VASurfaceAttrib* attribs,
+                                    uint32_t num_attribs, uint32_t index, nv_surface_import* out) {
+   if (!profile || !out || !width || !height) {
+      return VA_STATUS_ERROR_INVALID_PARAMETER;
+   }
+   nv_va_surface_attrs parsed;
+   VAStatus status = parse_surface_attrs(attribs, num_attribs, index, &parsed);
+   if (status != VA_STATUS_SUCCESS) {
+      return status;
+   }
+   if (parsed.memory_type != VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2 && parsed.memory_type != VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_3) {
+      return VA_STATUS_ERROR_UNSUPPORTED_MEMORY_TYPE;
+   }
+   if (!parsed.external_descriptor) {
+      return VA_STATUS_ERROR_INVALID_PARAMETER;
+   }
+   const void* descriptor = (const char*)parsed.external_descriptor + (size_t)index * (parsed.memory_type == VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_3 ?
+                                                                                       sizeof(VADRMPRIME3SurfaceDescriptor) :
+                                                                                       sizeof(VADRMPRIMESurfaceDescriptor));
+   status = parse_prime_surface(profile, parsed.memory_type, (const VADRMPRIMESurfaceDescriptor*)descriptor, format, width, height, parsed.usage, out);
+   if (status != VA_STATUS_SUCCESS) {
+      return status;
+   }
+   if (parsed.have_pixel_format) {
+      uint32_t drm_fourcc = 0;
+      if (!map_va_fourcc(parsed.pixel_format, &drm_fourcc) ||
+          (drm_fourcc != out->layout.fourcc &&
+           !(out->layout.fourcc == DRM_FORMAT_P012 && (drm_fourcc == DRM_FORMAT_P016 || drm_fourcc == DRM_FORMAT_P012)))) {
+         return VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT;
+      }
+   }
+   out->modifiers = parsed.modifiers;
+   out->modifier_count = parsed.modifier_count;
+   return VA_STATUS_SUCCESS;
+}
+
+static bool surface_attrs_request_import(const VASurfaceAttrib* attribs, uint32_t num_attribs) {
+   uint32_t memory_type = VA_SURFACE_ATTRIB_MEM_TYPE_VA;
+   for (uint32_t i = 0; i < num_attribs; ++i) {
+      if (attribs[i].type != VASurfaceAttribMemoryType) {
+         continue;
+      }
+      uint32_t value = 0;
+      if (!read_int_attr(&attribs[i], &value)) {
+         return false;
+      }
+      memory_type = value;
+   }
+   return memory_type == VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2 || memory_type == VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_3;
 }
 
 static VAStatus status_from_rc(int rc) {
@@ -298,23 +668,41 @@ VAStatus nv_va_surface_pool_create(nv_va_surface_pool* pool, nv_driver* drv, uin
    if (!created) {
       return VA_STATUS_ERROR_ALLOCATION_FAILED;
    }
+   bool imported = surface_attrs_request_import(attribs, num_attribs);
    for (uint32_t i = 0; i < count; ++i) {
-      nv_surface_desc desc;
-      VAStatus status = nv_va_surface_desc_parse(&dev->profile, format, width, height, attribs, num_attribs, i, &desc);
-      if (status != VA_STATUS_SUCCESS) {
-         destroy_created(created, i);
-         return status;
+      int rc;
+      VAStatus status;
+      if (imported) {
+         nv_surface_import import;
+         status = nv_va_surface_import_parse(&dev->profile, format, width, height, attribs, num_attribs, i, &import);
+         if (status != VA_STATUS_SUCCESS) {
+            destroy_created(created, i);
+            return status;
+         }
+         status = nv_va_profiles_check_surface(&drv->profiles, import.layout.fourcc, import.layout.width, import.layout.height);
+         if (status != VA_STATUS_SUCCESS) {
+            destroy_created(created, i);
+            return status;
+         }
+         rc = surface_import(dev, &import, &created[i]);
+      } else {
+         nv_surface_desc desc;
+         status = nv_va_surface_desc_parse(&dev->profile, format, width, height, attribs, num_attribs, i, &desc);
+         if (status != VA_STATUS_SUCCESS) {
+            destroy_created(created, i);
+            return status;
+         }
+         status = nv_va_profiles_check_surface(&drv->profiles, desc.fourcc, desc.width, desc.height);
+         if (status != VA_STATUS_SUCCESS) {
+            destroy_created(created, i);
+            return status;
+         }
+         nv_presentation_surface_usage(&drv->presentation, &desc);
+         rc = surface_create(dev, &desc, &created[i]);
       }
-      status = nv_va_profiles_check_surface(&drv->profiles, desc.fourcc, desc.width, desc.height);
-      if (status != VA_STATUS_SUCCESS) {
-         destroy_created(created, i);
-         return status;
-      }
-      nv_presentation_surface_usage(&drv->presentation, &desc);
-      int rc = surface_create(dev, &desc, &created[i]);
       if (rc) {
          destroy_created(created, i);
-         return status_from_rc(rc);
+         return imported && rc == -ENOTSUP ? VA_STATUS_ERROR_UNSUPPORTED_MEMORY_TYPE : status_from_rc(rc);
       }
    }
 

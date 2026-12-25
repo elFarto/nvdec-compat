@@ -217,6 +217,27 @@ int rm_memory_alloc(rm_device* dev, enum rm_memory_kind kind, uint64_t size, uin
    return 0;
 }
 
+int rm_memory_wrap_imported(rm_device* dev, enum rm_memory_kind kind, uint64_t size, NvHandle parent, NvHandle handle, rm_memory** out) {
+   if (!dev || !out || !size || !parent || !handle || (kind != RM_MEMORY_KIND_SYSTEM && kind != RM_MEMORY_KIND_LOCAL)) {
+      return -EINVAL;
+   }
+   rm_memory* memory = calloc(1, sizeof *memory);
+   if (!memory) {
+      return -ENOMEM;
+   }
+   memory->dev = dev;
+   memory->kind = kind;
+   memory->size = size;
+   memory->refs = 1;
+   memory->object = (rm_object){
+       .dev = dev,
+       .parent = parent,
+       .handle = handle,
+   };
+   *out = memory;
+   return 0;
+}
+
 int rm_memory_ref(rm_memory* memory) {
    if (!memory || !memory->dev) {
       return -EINVAL;

@@ -147,3 +147,27 @@ For a zero-copy implementation:
   The serial test did not establish implicit DMA-BUF fencing for raw RM
   submissions or Chrome sandbox compatibility. Cache mappings per live
   allocation and track reference and display lifetimes independently.
+## VA-API implementation status
+
+The VA driver accepts `VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2` and
+`DRM_PRIME_3` descriptors through `vaCreateSurfaces`. It supports composed
+and separate layers, one shared object or two per-plane objects, and maps
+the referenced objects through the NVIDIA render-node GEM/NVKMS/RM import
+sequence above. It duplicates the client fds, checks the actual DMA-BUF
+length, plane pitches, offsets, object bounds, GOB-aligned padded rows and
+non-overlap, and checks the full uncompressed NVIDIA modifier against the
+decode GPU's page kind, generation and sector layout. Block heights of
+2, 4, 8 and 16 GOBs (modifier low nibble 1–4) are accepted.
+
+Two-GOB local VRAM storage is promoted to NVDEC reconstruction directly.
+Higher-GOB NV12 and linear NV12 storage is written through the device copy
+context from a private two-GOB reconstruction. P010/P012 imported in the
+two-GOB layout decode directly. Imported storage remains exportable by
+duplicating the retained client fds. Legacy PRIME without modifiers is
+rejected rather than guessing a GOB height.
+
+`tests/check-va-import.sh` verified the local RTX 5070 (GB205, 620.85.02)
+with GBM 16-GOB NV12 H.264/HEVC/AV1 and exported NV12, P010 and P012
+surfaces, including split-plane and separate-layer exports. All checked
+frames matched FFmpeg software through `vaGetImage`/`hwdownload`. Pascal,
+Kepler and foreign-fd client imports still need hardware verification.

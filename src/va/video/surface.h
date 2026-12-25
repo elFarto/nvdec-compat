@@ -11,6 +11,25 @@
 #include "rm/device.h"
 #include "rm/memory.h"
 
+enum { NV_SURFACE_MAX_OBJECTS = 2 };
+
+typedef struct nv_surface_import_object {
+   int fd;              /* borrowed until the storage duplicates it */
+   uint64_t size;       /* client-visible allocation size */
+   uint64_t map_offset; /* offset in the internal contiguous GPU range */
+   uint64_t map_size;   /* bytes mapped from the object */
+} nv_surface_import_object;
+
+typedef struct nv_surface_import {
+   nv_layout layout;
+   uint32_t usage; /* enum nv_surface_usage bitmask */
+   uint32_t modifier_count;
+   const uint64_t* modifiers; /* borrowed only while creating the surface */
+   uint32_t object_count;
+   bool split_planes;
+   nv_surface_import_object objects[NV_SURFACE_MAX_OBJECTS];
+} nv_surface_import;
+
 typedef struct nv_surface_desc {
    uint32_t width;
    uint32_t height;
@@ -30,8 +49,6 @@ typedef struct nv_surface_alloc {
    bool cpu_map;
 } nv_surface_alloc;
 
-enum { NV_SURFACE_MAX_OBJECTS = 2 };
-
 typedef struct nv_surface_object {
    rm_memory* memory;
    rm_gpu_mapping gpu;
@@ -40,6 +57,7 @@ typedef struct nv_surface_object {
 
 typedef struct nv_surface_storage {
    nv_surface_alloc spec; /* immutable layout in the decoder's address space */
+   nv_surface_import spec_import; /* retained only while mapping an imported storage */
    nv_surface_object objects[NV_SURFACE_MAX_OBJECTS];
    rm_va_range range;  /* reserved only for multiple objects */
    rm_cpu_mapping cpu; /* single-object CPU mappings only */
@@ -70,11 +88,14 @@ typedef struct nv_surface {
 } nv_surface;
 
 int surface_create(rm_device* dev, const nv_surface_desc* desc, nv_surface** out);
+/* Create a complete surface and its imported presentation storage together. */
+int surface_import(rm_device* dev, const nv_surface_import* req, nv_surface** out);
 void surface_storage_ref(nv_surface_storage* storage);
 void surface_storage_unref(nv_surface_storage* storage);
 
 bool surface_allows_modifier(const nv_surface* surface, uint64_t modifier);
 int surface_storage_alloc(rm_device* dev, const nv_surface_alloc* req, nv_surface_storage** out);
+int surface_storage_import(rm_device* dev, const nv_surface_import* req, nv_surface_storage** out);
 bool surface_spec_matches(const nv_surface_alloc* spec, const nv_surface_alloc* req);
 void surface_ref(nv_surface* surface);
 void surface_unref(nv_surface* surface);

@@ -190,6 +190,219 @@ static void test_desc_parse(const rm_profile *profile)
           VA_STATUS_ERROR_INVALID_PARAMETER);
 }
 
+static VASurfaceAttrib pointer_attr(VASurfaceAttribType type, const void *p)
+{
+    return (VASurfaceAttrib){
+        .type = type,
+        .flags = VA_SURFACE_ATTRIB_SETTABLE,
+        .value = {
+            .type = VAGenericValueTypePointer,
+            .value.p = (void *)p,
+        },
+    };
+}
+
+static void test_import_desc(rm_device *dev)
+{
+    static const uint32_t formats[] = {
+        DRM_FORMAT_NV12, DRM_FORMAT_P010, DRM_FORMAT_P012,
+        DRM_FORMAT_P016, DRM_FORMAT_NV16, DRM_FORMAT_P210, DRM_FORMAT_P212,
+    };
+    rm_profile profile = {
+        .surface_fourccs = formats,
+        .surface_fourcc_count = sizeof formats / sizeof *formats,
+        .max_surface_width = 4096, .max_surface_height = 4096,
+    };
+    (void)dev;
+    uint64_t block = DRM_FORMAT_MOD_NVIDIA_BLOCK_LINEAR_2D(0, 1, 2, 6, 1);
+    VADRMPRIMESurfaceDescriptor prime = {
+        .fourcc = VA_FOURCC_NV12,
+        .width = 640, .height = 360,
+        .num_objects = 1,
+        .objects = {{ .fd = 7, .size = 393216, .drm_format_modifier = block }},
+        .num_layers = 1,
+        .layers = {{
+            .drm_format = DRM_FORMAT_NV12, .num_planes = 2,
+            .object_index = {0, 0}, .offset = {0, 245760},
+            .pitch = {640, 640},
+        }},
+    };
+    VASurfaceAttrib attrs[2] = {
+        int_attr(VASurfaceAttribMemoryType, VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2),
+        pointer_attr(VASurfaceAttribExternalBufferDescriptor, &prime),
+    };
+    nv_surface_import import = {0};
+    CHECK(nv_va_surface_import_parse(&profile, VA_RT_FORMAT_YUV420, 640, 360,
+                                   attrs, 2, 0, &import) == VA_STATUS_SUCCESS);
+    CHECK(import.layout.fourcc == DRM_FORMAT_NV12);
+    CHECK(import.object_count == 1 && !import.split_planes);
+    CHECK(import.layout.image_kind == NV_IMAGE_BLOCK_LINEAR);
+    CHECK(import.layout.gob_height == 1);
+    CHECK(import.layout.modifier == block);
+    CHECK(import.layout.object_count == 1);
+    CHECK(import.layout.planes[0].offset == 0);
+    CHECK(import.layout.planes[0].pitch == 640);
+    CHECK(import.layout.planes[0].padded_rows == 384);
+    CHECK(import.layout.planes[1].offset == 245760);
+    CHECK(import.layout.planes[1].pitch == 640);
+    CHECK(import.layout.planes[1].padded_rows == 192);
+    CHECK(import.layout.image_size == 368640);
+    CHECK(import.layout.allocation_size == 393216);
+    CHECK(import.objects[0].fd == 7 && import.objects[0].size == 393216);
+    CHECK(import.objects[0].map_offset == 0 && import.objects[0].map_size == 368640);
+
+    /* GBM's 16-GOB rendering modifier at a non-contiguous UV offset. */
+    prime.objects[0].drm_format_modifier =
+        DRM_FORMAT_MOD_NVIDIA_BLOCK_LINEAR_2D(0, 1, 2, 6, 4);
+    prime.objects[0].size = 458752;
+    prime.layers[0].offset[1] = 262144;
+    CHECK(nv_va_surface_import_parse(&profile, VA_RT_FORMAT_YUV420, 640, 360,
+                                   attrs, 2, 0, &import) == VA_STATUS_SUCCESS);
+    CHECK(import.layout.gob_height == 4);
+    CHECK(import.layout.planes[0].padded_rows == 384);
+    CHECK(import.layout.planes[1].padded_rows == 256);
+    CHECK(import.layout.image_size == 425984);
+    CHECK(import.objects[0].map_size == 425984);
+
+    /* P012 is described as P016 on export and maps back to P012. */
+    prime.fourcc = VA_FOURCC_P016;
+    prime.num_objects = 1;
+    prime.objects[0].drm_format_modifier = block;
+    prime.objects[0].size = 786432;
+    prime.layers[0].drm_format = DRM_FORMAT_P016;
+    prime.layers[0].offset[1] = 491520;
+    prime.layers[0].pitch[0] = prime.layers[0].pitch[1] = 1280;
+    CHECK(nv_va_surface_import_parse(&profile, VA_RT_FORMAT_YUV420_12, 640, 360,
+                                   attrs, 2, 0, &import) == VA_STATUS_SUCCESS);
+    CHECK(import.layout.fourcc == DRM_FORMAT_P012);
+    CHECK(import.layout.planes[0].pitch == 1280);
+    CHECK(import.layout.planes[0].padded_rows == 384);
+    CHECK(import.layout.planes[1].padded_rows == 192);
+    CHECK(import.layout.image_size == 737280);
+
+    /* Separate layers carry one plane each. */
+    prime.fourcc = VA_FOURCC_NV12;
+    prime.objects[0].size = 393216;
+    prime.layers[0].drm_format = DRM_FORMAT_R8;
+    prime.layers[0].num_planes = 1;
+    prime.layers[0].offset[0] = 0;
+    prime.layers[0].pitch[0] = 640;
+    prime.layers[0].object_index[0] = 0;
+    prime.layers[0].offset[1] = 0;
+    prime.layers[0].pitch[1] = 0;
+    prime.layers[0].object_index[1] = 0;
+    prime.num_layers = 2;
+    prime.layers[1].drm_format = DRM_FORMAT_RG88;
+    prime.layers[1].num_planes = 1;
+    prime.layers[1].object_index[0] = 0;
+    prime.layers[1].offset[0] = 245760;
+    prime.layers[1].pitch[0] = 640;
+    CHECK(nv_va_surface_import_parse(&profile, VA_RT_FORMAT_YUV420, 640, 360,
+                                   attrs, 2, 0, &import) == VA_STATUS_SUCCESS);
+    CHECK(import.layout.fourcc == DRM_FORMAT_NV12);
+    CHECK(import.layout.planes[1].offset == 245760);
+
+    /* Two objects are placed in one internal VA range for plane addressing. */
+    VADRMPRIMESurfaceDescriptor split = {
+        .fourcc = VA_FOURCC_NV12,
+        .width = 640, .height = 360,
+        .num_objects = 2,
+        .objects = {
+            { .fd = 7, .size = 262144, .drm_format_modifier = block },
+            { .fd = 8, .size = 196608, .drm_format_modifier = block },
+        },
+        .num_layers = 1,
+        .layers = {{
+            .drm_format = DRM_FORMAT_NV12, .num_planes = 2,
+            .object_index = {0, 1}, .offset = {0, 0}, .pitch = {640, 640},
+        }},
+    };
+    attrs[1] = pointer_attr(VASurfaceAttribExternalBufferDescriptor, &split);
+    CHECK(nv_va_surface_import_parse(&profile, VA_RT_FORMAT_YUV420, 640, 360,
+                                   attrs, 2, 0, &import) == VA_STATUS_SUCCESS);
+    CHECK(import.split_planes && import.object_count == 2);
+    CHECK(import.objects[0].map_offset == 0);
+    CHECK(import.objects[0].map_size == 640 * 368);
+    CHECK(import.objects[1].map_offset ==
+          ((640 * 368 + 4095) & ~4095ull));
+    CHECK(import.layout.planes[1].offset ==
+          import.objects[1].map_offset);
+    CHECK(import.layout.image_size ==
+          import.objects[1].map_offset + 640 * 192);
+
+    /* Linear modifier, no forced block alignment. */
+    prime.num_layers = 1;
+    prime.layers[0] = (typeof(prime.layers[0])){
+        .drm_format = DRM_FORMAT_NV12, .num_planes = 2,
+        .object_index = {0, 0}, .offset = {0, 245760},
+        .pitch = {640, 640},
+    };
+    prime.objects[0].drm_format_modifier = DRM_FORMAT_MOD_LINEAR;
+    prime.objects[0].size = 393216;
+    attrs[1] = pointer_attr(VASurfaceAttribExternalBufferDescriptor, &prime);
+    CHECK(nv_va_surface_import_parse(&profile, VA_RT_FORMAT_YUV420, 640, 360,
+                                   attrs, 2, 0, &import) == VA_STATUS_SUCCESS);
+    CHECK(import.layout.image_kind == NV_IMAGE_LINEAR);
+    CHECK(import.layout.gob_height == 0);
+    CHECK(import.layout.planes[0].padded_rows == 384);
+    CHECK(import.layout.planes[1].padded_rows == 192);
+
+    /* Reject malformed descriptors before any allocation. */
+    prime.objects[0].drm_format_modifier = block;
+    CHECK(nv_va_surface_import_parse(&profile, VA_RT_FORMAT_YUV420, 640, 361,
+                                   attrs, 2, 0, &import) ==
+          VA_STATUS_ERROR_INVALID_PARAMETER);
+    prime.width = 640;
+    prime.objects[0].size = 100000;
+    CHECK(nv_va_surface_import_parse(&profile, VA_RT_FORMAT_YUV420, 640, 360,
+                                   attrs, 2, 0, &import) ==
+          VA_STATUS_ERROR_INVALID_PARAMETER);
+    prime.objects[0].size = 393216;
+    prime.layers[0].offset[1] = 640 * 100;
+    CHECK(nv_va_surface_import_parse(&profile, VA_RT_FORMAT_YUV420, 640, 360,
+                                   attrs, 2, 0, &import) ==
+          VA_STATUS_ERROR_INVALID_PARAMETER);
+    prime.layers[0].offset[1] = 245760;
+    prime.layers[0].pitch[0] = 128;
+    CHECK(nv_va_surface_import_parse(&profile, VA_RT_FORMAT_YUV420, 640, 360,
+                                   attrs, 2, 0, &import) ==
+          VA_STATUS_ERROR_INVALID_PARAMETER);
+    prime.layers[0].pitch[0] = 640;
+    prime.layers[0].object_index[1] = 1;
+    CHECK(nv_va_surface_import_parse(&profile, VA_RT_FORMAT_YUV420, 640, 360,
+                                   attrs, 2, 0, &import) ==
+          VA_STATUS_ERROR_INVALID_PARAMETER);
+    prime.layers[0].object_index[1] = 0;
+    prime.objects[0].drm_format_modifier = 0x0100000000000001ull;
+    CHECK(nv_va_surface_import_parse(&profile, VA_RT_FORMAT_YUV420, 640, 360,
+                                   attrs, 2, 0, &import) ==
+          VA_STATUS_ERROR_UNSUPPORTED_MEMORY_TYPE);
+    prime.objects[0].drm_format_modifier = block;
+    prime.layers[0].drm_format = DRM_FORMAT_RG88;
+    CHECK(nv_va_surface_import_parse(&profile, VA_RT_FORMAT_YUV420, 640, 360,
+                                   attrs, 2, 0, &import) ==
+          VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT);
+    prime.layers[0].drm_format = DRM_FORMAT_NV12;
+
+    attrs[0] = int_attr(VASurfaceAttribMemoryType,
+                        VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2);
+    attrs[1] = pointer_attr(VASurfaceAttribExternalBufferDescriptor, NULL);
+    CHECK(nv_va_surface_import_parse(&profile, VA_RT_FORMAT_YUV420, 640, 360,
+                                   attrs, 2, 0, &import) ==
+          VA_STATUS_ERROR_INVALID_PARAMETER);
+    VADRMPRIME3SurfaceDescriptor prime3 = {0};
+    prime3.fourcc = VA_FOURCC_NV12;
+    prime3.width = 640;
+    prime3.height = 360;
+    prime3.flags = 1;
+    attrs[0] = int_attr(VASurfaceAttribMemoryType,
+                        VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_3);
+    attrs[1] = pointer_attr(VASurfaceAttribExternalBufferDescriptor, &prime3);
+    CHECK(nv_va_surface_import_parse(&profile, VA_RT_FORMAT_YUV420, 640, 360,
+                                   attrs, 2, 0, &import) ==
+          VA_STATUS_ERROR_INVALID_PARAMETER);
+}
+
 static VAStatus test_surface_attributes(const nv_decode_codec_caps *caps,
                                         VASurfaceAttrib *attrs,
                                         unsigned *count)
@@ -577,6 +790,7 @@ int main(void)
     rm_device dev = {0};
     init_device(&dev);
     test_desc_parse(&dev.profile);
+    test_import_desc(&dev);
     test_pool(&dev);
     test_policy_usage(&dev);
     test_nv12_presentation(&dev);

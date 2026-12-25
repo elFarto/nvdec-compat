@@ -155,6 +155,7 @@ rm_smoke = executable('rm-smoke', 'tests/rm_smoke.c', rm_sources,
 presentation_sources = files(
   'src/va/video/plan.c',
   'src/va/video/presentation.c',
+  'src/va/drm/device.c',
   'src/va/drm/dmabuf.c',
   'src/va/video/surface.c',
   'src/va/video/fence.c',
@@ -226,7 +227,7 @@ rm_timeout = executable('rm-timeout', 'tests/rm_timeout.c',
   rm_sources, decoder_sources,
   'src/va/va/gpu_select.c',
   'src/va/video/surface.c', 'src/va/video/presentation.c', 'src/va/video/plan.c', 'src/va/video/fence.c',
-  'src/va/drm/dmabuf.c',
+  'src/va/drm/device.c', 'src/va/drm/dmabuf.c',
   include_directories: [include_directories('src/va', 'src/va/va', 'src/common'), headers, nv_headers],
   c_args: ['-D_GNU_SOURCE'],
   dependencies: [
@@ -261,7 +262,7 @@ test('check-rm-profile', profile_check)
 test('rm-abi', abi)
 test('rm-layers', executable('rm-layers',
   'tests/rm_layers.c', rm_sources, decoder_sources,
-  'src/va/video/surface.c', 'src/va/video/presentation.c', 'src/va/video/plan.c', 'src/va/video/fence.c', 'src/va/drm/dmabuf.c',
+  'src/va/video/surface.c', 'src/va/video/presentation.c', 'src/va/video/plan.c', 'src/va/video/fence.c', 'src/va/drm/device.c', 'src/va/drm/dmabuf.c',
   include_directories: [include_directories('src/va', 'src/va/va', 'src/common'), headers, nv_headers],
   c_args: ['-D_GNU_SOURCE'],
   dependencies: [dependency('libdrm'), dependency('threads')],
@@ -420,6 +421,15 @@ foreach fixture : ['mpeg2-ip', 'mpeg2-ipb']
 endforeach
 
 # Optional hardware test, run with tests/check-va-mpeg2.sh.
+gbm_dep = dependency('gbm', required: false)
+if gbm_dep.found()
+  shared_module('va-import-client', 'tests/va_import.c',
+    dependencies: [gbm_dep, dependency('libva'), dependency('libdrm'), dl],
+    c_args: ['-D_GNU_SOURCE'],
+    build_by_default: false,
+  )
+endif
+
 gl = dependency('gl', required: false)
 if gl.found()
   shared_module('va-mpeg2-egl', 'tests/va_mpeg2_egl.c',

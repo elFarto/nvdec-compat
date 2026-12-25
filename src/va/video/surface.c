@@ -1,9 +1,14 @@
 #include "surface.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+
+#include "drm/device.h"
+#include "drm/dmabuf.h"
+#include "drm/fourcc.h"
 
 void surface_storage_ref(nv_surface_storage* storage) {
    atomic_fetch_add_explicit(&storage->refs, 1, memory_order_relaxed);
@@ -110,6 +115,118 @@ int surface_storage_alloc(rm_device* dev, const nv_surface_alloc* req, nv_surfac
    return 0;
 }
 
+static int map_import_object(rm_device* dev, nv_surface_storage* storage, unsigned index, uint32_t flags) {
+   const nv_surface_import* req = &storage->spec_import;
+   nv_surface_object* obj = &storage->objects[index];
+   rm_region region = {
+       .memory = obj->memory,
+       .offset = 0,
+       .size = req->objects[index].map_size,
+   };
+   if (req->split_planes) {
+      return rm_memory_gpu_map_range(dev, &storage->range, req->objects[index].map_offset, region, flags, &obj->gpu);
+   }
+   return rm_memory_gpu_map(dev, region, flags, &obj->gpu);
+}
+
+int surface_storage_import(rm_device* dev, const nv_surface_import* req, nv_surface_storage** out) {
+   if (!dev || !req || !out || !nv_layout_valid(&req->layout) || !req->object_count || req->object_count > NV_SURFACE_MAX_OBJECTS ||
+       req->layout.object_count != 1 || (req->split_planes && req->object_count != 2)) {
+      return -EINVAL;
+   }
+   int drm_fd = -1;
+   int rc = nv_drm_open_render_node(&dev->card.pci, dev->card.gpu_id, dev->driver.major, dev->driver.minor, &drm_fd);
+   if (rc) {
+      return rc;
+   }
+   if (req->layout.image_kind == NV_IMAGE_BLOCK_LINEAR) {
+      nv_drm_device_info info;
+      rc = nv_drm_device_info_query(drm_fd, dev->driver.major, dev->driver.minor, &info);
+      if (!rc) {
+         uint64_t expected = DRM_FORMAT_MOD_NVIDIA_BLOCK_LINEAR_2D(0, info.sector_layout, info.page_kind_generation, info.generic_page_kind,
+                                                                   req->layout.gob_height);
+         if (req->layout.modifier != expected) {
+            rc = -ENOTSUP;
+         }
+      }
+      if (rc) {
+         close(drm_fd);
+         return rc;
+      }
+   }
+   nv_surface_storage* storage = calloc(1, sizeof *storage);
+   if (!storage) {
+      close(drm_fd);
+      return -ENOMEM;
+   }
+   atomic_init(&storage->refs, 1);
+   for (unsigned i = 0; i < NV_SURFACE_MAX_OBJECTS; ++i) {
+      storage->objects[i].prime_fd = -1;
+   }
+   storage->spec = (nv_surface_alloc){
+       .layout = req->layout,
+       .alignment = 0,
+       .exportable = true,
+       .split_planes = req->split_planes,
+       .cpu_map = false,
+   };
+   storage->spec_import = *req;
+   rc = -EINVAL;
+   for (unsigned i = 0; i < req->object_count; ++i) {
+      const nv_surface_import_object* src = &req->objects[i];
+      if (src->fd < 0 || !src->size || !src->map_size || src->map_size > src->size || src->map_offset > UINT64_MAX - src->map_size ||
+          src->map_offset + src->map_size > req->layout.allocation_size) {
+         goto err;
+      }
+      nv_surface_object* obj = &storage->objects[i];
+      int dup = fcntl(src->fd, F_DUPFD_CLOEXEC, 0);
+      if (dup < 0) {
+         rc = -errno;
+         goto err;
+      }
+      obj->prime_fd = dup;
+      rc = nv_drm_import_memory(dev, drm_fd, src->fd, src->size, &obj->memory);
+      if (rc) {
+         goto err;
+      }
+      if (i == 0) {
+         storage->spec.kind = obj->memory->kind;
+      } else if (storage->spec.kind != obj->memory->kind) {
+         rc = -ENOTSUP;
+         goto err;
+      }
+   }
+   storage->spec.memory_flags = storage->spec.layout.image_kind == NV_IMAGE_BLOCK_LINEAR && storage->spec.kind == RM_MEMORY_KIND_LOCAL ? RM_MEMORY_BLOCK_LINEAR : 0;
+   if (req->split_planes) {
+      rc = rm_va_range_alloc(dev, &storage->range, req->layout.allocation_size, 0x1000, dev->client, true);
+      if (rc) {
+         goto err;
+      }
+   }
+   uint32_t flags = RM_GPU_MAP_4KB | RM_GPU_MAP_DEFER_TLB;
+   if (storage->spec.kind != RM_MEMORY_KIND_LOCAL) {
+      flags |= RM_GPU_MAP_COHERENT;
+   }
+   for (unsigned i = 0; i < req->object_count; ++i) {
+      rc = map_import_object(dev, storage, i, flags);
+      if (rc) {
+         goto err;
+      }
+   }
+   if (req->split_planes && storage->objects[1].gpu.va != storage->objects[0].gpu.va + req->objects[1].map_offset) {
+      rc = -EINVAL;
+      goto err;
+   }
+   close(drm_fd);
+   *out = storage;
+   return 0;
+
+err:
+   close(drm_fd);
+   surface_storage_unref(storage);
+   return rc;
+}
+
 bool surface_spec_matches(const nv_surface_alloc* spec, const nv_surface_alloc* req) {
    return spec->split_planes == req->split_planes && spec->layout.image_kind == req->layout.image_kind &&
           spec->layout.gob_height == req->layout.gob_height && spec->kind == req->kind && spec->alignment == req->alignment &&
@@ -164,6 +281,32 @@ int surface_create(rm_device* dev, const nv_surface_desc* desc, nv_surface** out
    }
    surface->generation = 1;
    atomic_init(&surface->refs, 1);
+   *out = surface;
+   return 0;
+}
+
+int surface_import(rm_device* dev, const nv_surface_import* req, nv_surface** out) {
+   if (!dev || !req || !out) {
+      return -EINVAL;
+   }
+   nv_surface_desc desc = {
+       .width = req->layout.width,
+       .height = req->layout.height,
+       .fourcc = req->layout.fourcc,
+       .usage = req->usage,
+       .modifier_count = req->modifier_count,
+       .modifiers = req->modifiers,
+   };
+   nv_surface* surface = NULL;
+   int rc = surface_create(dev, &desc, &surface);
+   if (rc) {
+      return rc;
+   }
+   rc = surface_storage_import(dev, req, &surface->presentation);
+   if (rc) {
+      surface_unref(surface);
+      return rc;
+   }
    *out = surface;
    return 0;
 }

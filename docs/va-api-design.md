@@ -391,6 +391,23 @@ NV12, YV12, P010 and P016, while P012 and P016 share the same two-plane
 advertise P012. Firefox 162 on GB205 kept VP9 Profile 2 12-bit and HEVC Main12
 on the VA-API decoder with this descriptor instead of falling back to software.
 
+Client DMA-BUF import is implemented for `VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2`
+and `DRM_PRIME_3` descriptors with composed or separate layers and one or two
+objects. Each referenced object is converted from its NVIDIA render-node GEM
+handle through NVKMS to an RM object, mapped into the decoder's GPU address
+space and retained until the storage is released. The driver duplicates the
+client fd, validates format, dimensions, pitches, object bounds, non-overlap
+and the complete uncompressed block-linear modifier against the decode GPU's
+page kind, generation and sector layout. Block-linear geometry is derived
+from the modifier's GOB height (2–16 GOBs); two-GOB local VRAM is shared
+directly with NVDEC, while higher-GOB or linear NV12 destinations use the
+copy path and other formats remain direct-only where supported. Legacy
+`VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME` is rejected because its missing
+modifier does not establish a safe layout. `tests/check-va-import.sh` uses a
+test interposer to import GBM 16-GOB allocations and exported NV12/P010/P012
+surfaces through FFmpeg; all checked fixtures matched software after
+`hwdownload` on the RTX 5070.
+
 Set `NVD_SPLIT_PLANES=1` before opening the VA display if a Vulkan client
 shows corrupted colours with a single DMA-BUF. On same-GPU tiled NV12 paths
 with virtual range support, the driver maps two VRAM allocations into one
@@ -723,7 +740,7 @@ specifications, plus the output operation for each client target.
 | Backend | Destination | Reconstruction and output |
 |---|---|---|
 | NVDEC | Two-GOB block-linear local NV12 | Reuse that allocation directly |
-| NVDEC with C1B5/CAB5 | Linear NV12 in local VRAM, RM system memory or shared pages | Private block-linear NV12 with matching plane geometry, followed by a detiling copy |
+| NVDEC with C1B5/CAB5 | Linear NV12 or imported higher-GOB block-linear NV12 in local/system/shared memory | Private two-GOB block-linear NV12, followed by a detiling or block-layout copy |
 | MSPDEC with MSPPP | Two-GOB block-linear NV12 on same-GPU NVIDIA, otherwise linear NV12 | Private 16×16 split fields sized by coded height, followed by a weave into the destination |
 
 The backend checks prediction layouts via `reference_compatible` before
@@ -1314,6 +1331,11 @@ a working VDPAU display. The actual EGL check runs headlessly.
 tests/check-va-mpeg2.sh build /dev/dri/renderD128
 NVD_SPLIT_PLANES=1 tests/check-va-mpeg2.sh build /dev/dri/renderD128
 ```
+
+Client DMA-BUF import is checked with `tests/check-va-import.sh build /dev/dri/renderD128`.
+Its interposer passes GBM allocations (16-GOB block-linear NV12) and freshly
+exported NV12/P010/P012 surfaces through `vaCreateSurfaces` while FFmpeg
+decodes into them and downloads the frames for byte comparison.
 
 The test loads the local driver, uses FFmpeg's `hwmap` filter to export
 each output in display order, and intercepts `vaExportSurfaceHandle` in

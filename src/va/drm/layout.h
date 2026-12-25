@@ -78,6 +78,9 @@ static inline bool nv_layout_covers(const nv_layout* layout, uint32_t width, uin
 /* Physical plane geometry only. Check logical coverage and tiling separately. */
 bool nv_layout_same_geometry(const nv_layout* a, const nv_layout* b);
 bool nv_layout_valid(const nv_layout* layout);
+/* Decode an uncompressed NVIDIA block-linear modifier. Returns the DRM
+ * modifier's log2 GOB-height nibble in *gob_height (0..5). */
+bool nv_nvidia_block_modifier_h(uint64_t modifier, uint8_t* gob_height);
 const nv_layout_params* nv_layout_default_params(void);
 int nv_layout_build(const nv_layout_params* params, uint32_t width, uint32_t height, uint32_t fourcc, nv_layout* out);
 

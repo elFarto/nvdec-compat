@@ -102,6 +102,9 @@ int rm_error_context_create(rm_device* dev, rm_error_context** out);
 void rm_error_context_destroy(rm_error_context* ctx);
 
 int rm_memory_alloc(rm_device* dev, enum rm_memory_kind kind, uint64_t size, uint64_t alignment, uint32_t flags, rm_memory** out);
+/* Wrap an RM memory handle imported from an external DMA-BUF. The caller
+ * owns the handle; the returned wrapper frees it under the given parent. */
+int rm_memory_wrap_imported(rm_device* dev, enum rm_memory_kind kind, uint64_t size, NvHandle parent, NvHandle handle, rm_memory** out);
 int rm_memory_cpu_map(rm_memory* mem, uint64_t offset, uint64_t size, rm_cpu_mapping* out);
 void rm_memory_cpu_unmap(rm_memory* mem, rm_cpu_mapping* map);
 int rm_memory_gpu_map(rm_device* dev, rm_region region, uint32_t flags, rm_gpu_mapping* out);
