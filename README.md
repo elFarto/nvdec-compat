@@ -117,11 +117,13 @@ firefox
 
 `MOZ_DISABLE_RDD_SANDBOX=1` lets the RDD process open the NVIDIA and DRM device nodes it needs for direct submission. Keep it on the Firefox command line rather than disabling the sandbox globally. On X11, add `MOZ_X11_EGL=1` for the first run to check that EGL works before changing `about:config`.
 
+On Wayland, Firefox 162 can fail with `zwp_linux_buffer_params_v1 error 7` when `gfx.color_management.hdr` is set to `true`; the Linux default is `false`. That preference enables Firefox's native compositor and direct NV12 attachment. Mutter imports the chroma plane as `DRM_FORMAT_GR88`, which NVIDIA EGL rejects with `EGL_BAD_MATCH` because it only accepts `DRM_FORMAT_RG88`. Keep `gfx.color_management.hdr` at `false`, or set `gfx.webrender.compositor` to `false` if you need to keep the HDR preference, and restart Firefox. Firefox then uses its RGB WebRender path while still decoding through VA-API, with no Wayland protocol error. The same failure occurs with the distribution `nvidia_drv_video.so`, so it is not a driver regression. Newer Firefox builds contain the [NVIDIA YUV direct-composition workaround](https://bugzilla.mozilla.org/show_bug.cgi?id=2076178).
+
 `NV_LOG=info` prints the selected decode GPU and driver setup to stderr. Use `NV_LOG=debug` for per-picture calls and decoder selection. While a video plays, `nvidia-smi` should show a Firefox process using the decode engine (`C` in the `Type` column). On a multi-GPU system, `NVD_GPU=0` or `NVD_GPU=0x<gpu_id>` selects the decoder explicitly; otherwise the driver follows the NVIDIA DRM fd passed by Firefox. Set `NVD_SPLIT_PLANES=1` only if a Vulkan client displays corrupted colors with the default single DMA-BUF export.
 
 H.264, HEVC, VP8, VP9 and AV1 are the browser playback targets. Legacy VA-API profiles such as MPEG-2, MPEG-4, H.263 and VC-1 are implemented for VA clients and may be rejected by Firefox itself.
 
-### Chrome and Chromium setup on X11
+### Chrome and Chromium setup
 
 Chrome and Chromium on X11 use ANGLE's OpenGL backend by default. That backend cannot import the NV12 and P010 DMA-BUFs the driver exports, so Chrome tries its image processor and falls back to software. Enable ANGLE's Vulkan backend so the driver's native surfaces can be rendered zero-copy on X11. Do not pass `--use-angle=gl`; it overrides the Vulkan backend and returns to software decoding.
 
@@ -137,9 +139,28 @@ google-chrome \
 
 Replace `google-chrome` with `chromium-browser` or `chromium` if that is the installed browser. The three Vulkan features are required on X11; `AcceleratedVideoDecodeLinuxGL` and `AcceleratedVideoDecodeLinuxZeroCopyGL` are kept for older Chrome builds even though current builds enable the first by default. No sandbox-disabling flag is needed when the Vulkan path is selected.
 
+On Wayland, do not use the ANGLE Vulkan flags above. Chrome 159 and Chromium 159 on NVIDIA render a black window with ANGLE Vulkan even though VA-API decoding runs. Use ANGLE's OpenGL backend instead:
+
+```sh
+LIBVA_DRIVER_NAME=nvidia \
+LIBVA_DRIVERS_PATH="$PWD/build" \
+NV_LOG=info \
+google-chrome \
+  --ozone-platform=wayland \
+  --use-gl=angle \
+  --use-angle=gl \
+  --disable-features=Vulkan \
+  --disable-gpu-sandbox \
+  --enable-features=AcceleratedVideoDecodeLinuxGL,AcceleratedVideoDecodeLinuxZeroCopyGL,VaapiOnNvidiaGPUs,VaapiIgnoreDriverChecks
+```
+
+The `--disable-gpu-sandbox` flag is required for this local driver's VAAPI path in the ANGLE GL configuration; renderer sandboxing is unchanged. Chrome may still log `'--ozone-platform=wayland' is not compatible with Vulkan`; the message is harmless with this configuration.
+
 `NV_LOG=debug` prints per-picture `vaBeginPicture`/`vaEndPicture` calls and the selected decoder. While a video plays, `nvidia-smi` should show the browser process using the decode engine (`C` in the `Type` column). On a multi-GPU system, `NVD_GPU` selects the decoder as described for Firefox above. Use the same generated codec test page described below.
 
 On GeForce RTX 5070 with driver 620.85.02 and an X11 session, Chrome 159.0.8154.58 decoded H.264 High 8-bit, HEVC Main 8-bit, VP8 8-bit, VP9 Profile 0 8-bit, VP9 Profile 2 10-bit and AV1 Main 8/10-bit through this driver. Chromium 159.0.8154.58 decoded H.264 High 8-bit through the same setup. H.264 High 10-bit fell back to software, and Chrome reported no supported stream for HEVC Main 10.
+
+On GNOME Wayland with Mutter 50.6 and the same driver, Chrome 159.0.8154.58 and Chromium 159.0.8154.58 both used the driver through the ANGLE GL command above for H.264 High 8-bit, HEVC Main 8-bit, VP8 8-bit, VP9 Profile 0 8-bit, VP9 Profile 2 10-bit and AV1 Main 8/10-bit. A captured H.264 High frame at 2 seconds matched the X11 hardware frame exactly for both browsers. H.264 High 10-bit did not use VA-API, and HEVC Main 10 reported no supported streams.
 
 To exercise the browser path with generated clips, generate the compat fixtures and assemble and serve the test page. `samples/gencodec-test.sh` also needs the sibling `smptebars_*` samples at `../va-api-nvidia/samples` unless `VA_API_NVIDIA_SAMPLES` points to another directory:
 
