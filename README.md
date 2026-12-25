@@ -83,7 +83,7 @@ meson compile -C build
 
 The script shallow-clones NVIDIA's two header repositories and leaves existing checkouts alone. Run `meson setup` once per build directory.
 
-## Use the VA-API driver in Firefox
+## Use the VA-API driver in browsers
 
 The same build directory also contains a direct VA-API driver, `nvidia_drv_video.so`. It submits decoding to NVDEC through the NVIDIA kernel driver and does not need CUDA, CUVID, VDPAU or the existing `nvidia-vaapi-driver` installation. Build it explicitly with:
 
@@ -91,7 +91,7 @@ The same build directory also contains a direct VA-API driver, `nvidia_drv_video
 meson compile -C build va
 ```
 
-The driver requires NVIDIA DRM modesetting (`nvidia-drm.modeset=1`) and access for the Firefox user to the NVIDIA device nodes and DRM render node. It does not need to be installed system-wide; `LIBVA_DRIVERS_PATH` can select the module in the build directory.
+The driver requires NVIDIA DRM modesetting (`nvidia-drm.modeset=1`) and access for the browser user to the NVIDIA device nodes and DRM render node. It does not need to be installed system-wide; `LIBVA_DRIVERS_PATH` can select the module in the build directory.
 
 ### Firefox setup
 
@@ -121,6 +121,26 @@ firefox
 
 H.264, HEVC, VP8, VP9 and AV1 are the browser playback targets. Legacy VA-API profiles such as MPEG-2, MPEG-4, H.263 and VC-1 are implemented for VA clients and may be rejected by Firefox itself.
 
+### Chrome and Chromium setup on X11
+
+Chrome and Chromium on X11 use ANGLE's OpenGL backend by default. That backend cannot import the NV12 and P010 DMA-BUFs the driver exports, so Chrome tries its image processor and falls back to software. Enable ANGLE's Vulkan backend so the driver's native surfaces can be rendered zero-copy on X11. Do not pass `--use-angle=gl`; it overrides the Vulkan backend and returns to software decoding.
+
+Launch Chrome or Chromium from a terminal with the local driver selected:
+
+```sh
+LIBVA_DRIVER_NAME=nvidia \
+LIBVA_DRIVERS_PATH="$PWD/build" \
+NV_LOG=info \
+google-chrome \
+  --enable-features=Vulkan,DefaultANGLEVulkan,VulkanFromANGLE,AcceleratedVideoDecodeLinuxGL,AcceleratedVideoDecodeLinuxZeroCopyGL,VaapiOnNvidiaGPUs,VaapiIgnoreDriverChecks
+```
+
+Replace `google-chrome` with `chromium-browser` or `chromium` if that is the installed browser. The three Vulkan features are required on X11; `AcceleratedVideoDecodeLinuxGL` and `AcceleratedVideoDecodeLinuxZeroCopyGL` are kept for older Chrome builds even though current builds enable the first by default. No sandbox-disabling flag is needed when the Vulkan path is selected.
+
+`NV_LOG=debug` prints per-picture `vaBeginPicture`/`vaEndPicture` calls and the selected decoder. While a video plays, `nvidia-smi` should show the browser process using the decode engine (`C` in the `Type` column). On a multi-GPU system, `NVD_GPU` selects the decoder as described for Firefox above. Use the same generated codec test page described below.
+
+On GeForce RTX 5070 with driver 620.85.02 and an X11 session, Chrome 159.0.8154.58 decoded H.264 High 8-bit, HEVC Main 8-bit, VP8 8-bit, VP9 Profile 0 8-bit, VP9 Profile 2 10-bit and AV1 Main 8/10-bit through this driver. Chromium 159.0.8154.58 decoded H.264 High 8-bit through the same setup. H.264 High 10-bit fell back to software, and Chrome reported no supported stream for HEVC Main 10.
+
 To exercise the browser path with generated clips, generate the compat fixtures and assemble and serve the test page. `samples/gencodec-test.sh` also needs the sibling `smptebars_*` samples at `../va-api-nvidia/samples` unless `VA_API_NVIDIA_SAMPLES` points to another directory:
 
 ```sh
@@ -129,7 +149,7 @@ samples/gencodec-test.sh build/codec-test
 python3 -m http.server -d build/codec-test 8000
 ```
 
-Open `http://localhost:8000/` in the Firefox instance launched above and select a codec profile.
+Open `http://localhost:8000/` in the browser instance launched above and select a codec profile.
 
 ## Run the compatibility tests
 

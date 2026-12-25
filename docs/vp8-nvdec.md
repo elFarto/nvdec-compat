@@ -30,8 +30,10 @@ The [VA frontend](../src/va/va/decode/vp8.c) accepts version 0
 `VAPictureParameterBufferVP8`, optional probability and IQ matrix buffers,
 one `VASliceParameterBufferVP8` and one slice-data buffer. FFmpeg removes the
 10-byte keyframe or 3-byte inter-frame uncompressed header before submission.
-The frontend keeps the supplied compressed partitions in place and appends
-the same number of zero bytes at the end of the buffer, so the descriptor's
+Chromium keeps the full frame size in `slice_data_size` and sets
+`slice_data_offset` to that header length; the frontend accepts both forms.
+It keeps the supplied compressed partitions in place and appends the same
+number of zero bytes at the end of the buffer, so the descriptor's
 `VLDBufferSize` covers the complete frame. It derives `firstPartSize` as
 `partition_size[0] + ceil(macroblock_offset / 8)` and validates the control
 and token partition sizes for one, two, four or eight token partitions. For

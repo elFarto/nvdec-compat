@@ -13,6 +13,7 @@ typedef struct vp8_picture {
    nv_picture_vp8 hw;
    VASliceParameterBufferVP8 slice;
    uint32_t first_part_size;
+   uint32_t slice_size;
    bool have_params, have_slice, have_data, have_prob, have_iq;
 } vp8_picture;
 
@@ -90,11 +91,18 @@ static VAStatus slice_parameter(vp8_picture* pic, const VASliceParameterBufferVP
    for (unsigned i = 1; i < slice->num_of_partitions; ++i) {
       size += slice->partition_size[i];
    }
+   /* Some clients, including Chromium, keep the full frame size in
+    * slice_data_size while pointing slice_data_offset at the first partition.
+    * Accept both that form and a length relative to the offset. */
    if (size != slice->slice_data_size) {
-      return VA_STATUS_ERROR_INVALID_PARAMETER;
+      if (!slice->slice_data_offset || slice->slice_data_size < slice->slice_data_offset ||
+          size != slice->slice_data_size - slice->slice_data_offset) {
+         return VA_STATUS_ERROR_INVALID_PARAMETER;
+      }
    }
    pic->slice = *slice;
    pic->first_part_size = (uint32_t)first;
+   pic->slice_size = (uint32_t)size;
    pic->have_slice = true;
    return VA_STATUS_SUCCESS;
 }
@@ -105,11 +113,11 @@ static VAStatus slice_data(vp8_picture* pic, const uint8_t* data, size_t size) {
       return VA_STATUS_ERROR_INVALID_PARAMETER;
    }
    const VASliceParameterBufferVP8* slice = &pic->slice;
-   if (slice->slice_data_offset > size || slice->slice_data_size > size - slice->slice_data_offset) {
+   if (slice->slice_data_offset > size || pic->slice_size > size - slice->slice_data_offset) {
       return VA_STATUS_ERROR_INVALID_PARAMETER;
    }
    pic->have_data = true;
-   return nv_va_bitstream_slice(stream, data + slice->slice_data_offset, slice->slice_data_size, VA_SLICE_DATA_FLAG_ALL);
+   return nv_va_bitstream_slice(stream, data + slice->slice_data_offset, pic->slice_size, VA_SLICE_DATA_FLAG_ALL);
 }
 
 static VAStatus process_buffer(nv_va_context* ctx, const nv_va_buffer* buffer) {

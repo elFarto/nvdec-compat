@@ -207,6 +207,22 @@ int main(void) {
 
    check_keyframe(&drv, ids[3]);
    check_inter(&drv, ids[3], ids[0], ids[1], ids[2]);
+
+   /* Chromium sends the full frame size as slice_data_size together with a
+    * non-zero slice_data_offset pointing at the first partition. */
+   ctx.picture = calloc(1, ctx.codec->picture_size);
+   CHECK(ctx.picture);
+   ctx.picture->target = nv_va_surface_pool_get(&drv.surfaces, ids[3]);
+   CHECK(ctx.codec->begin(&ctx) == VA_STATUS_SUCCESS);
+   CHECK(send_buffer(&ctx, VAPictureParameterBufferType, &params, sizeof params, 1) == VA_STATUS_SUCCESS);
+   slice = valid_slice(100, 2);
+   slice.slice_data_size += slice.slice_data_offset;
+   CHECK(send_buffer(&ctx, VASliceParameterBufferType, &slice, sizeof slice, 1) == VA_STATUS_SUCCESS);
+   CHECK(send_buffer(&ctx, VASliceDataBufferType, data, 128, 1) == VA_STATUS_SUCCESS);
+   CHECK(ctx.codec->finish(&ctx) == VA_STATUS_SUCCESS);
+   CHECK(ctx.picture->stream.size == 110);
+   ctx.codec->release(&ctx, false);
+   release_picture(ctx.picture);
    nv_va_surface_pool_fini(&drv.surfaces);
    return 0;
 }
