@@ -243,6 +243,7 @@ int nv_decoder_reserve_aux_cpu(nv_decoder* dec, uint64_t bytes) {
 }
 
 void nv_decoder_release(nv_decoder* dec) {
+   nv_fence_clear(&dec->completion);
    nv_decoder_guard guard;
    nv_decoder_detach(dec, &guard);
    nv_decoder_guard_release(&guard);
@@ -252,6 +253,7 @@ void nv_decoder_release(nv_decoder* dec) {
    *dec = (nv_decoder){
        .ops = dec->ops,
        .dev = dec->dev,
+       .copy = dec->copy,
        .coded = dec->coded,
    };
 }

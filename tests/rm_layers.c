@@ -44,7 +44,7 @@
 #include "kepler.h"
 #include "nvdec/nvdec.h"
 #include "nvdec/mspdec.h"
-#include "nvdec/copy_c1b5.h"
+#include "nvdec/copy.h"
 #include "rm/backend.h"
 #include "rm/channel.h"
 #include "rm/device.h"
@@ -463,6 +463,9 @@ static int test_layout(void)
     invalid = layout;
     invalid.plane_count = 0;
     CHECK(!nv_layout_valid(&invalid));
+    invalid = layout;
+    invalid.gob_height = 6;
+    CHECK(!nv_layout_valid(&invalid));
     return 0;
 }
 
@@ -719,6 +722,144 @@ static int test_encoders(void)
     return 0;
 }
 
+static nv_layout copy_test_layout(enum nv_image_kind kind, uint32_t width, uint32_t height, uint32_t pitch, uint32_t y_rows, uint32_t uv_rows, uint32_t uv_offset) {
+    nv_layout layout = {
+        .width = width,
+        .height = height,
+        .fourcc = DRM_FORMAT_NV12,
+        .plane_count = 2,
+        .object_count = 1,
+        .planes = {
+            { .pitch = pitch, .padded_rows = y_rows },
+            { .pitch = pitch, .padded_rows = uv_rows, .offset = uv_offset },
+        },
+        .image_kind = kind,
+        .gob_height = kind == NV_IMAGE_BLOCK_LINEAR ? 1 : 0,
+        .modifier = kind == NV_IMAGE_BLOCK_LINEAR ? DRM_FORMAT_MOD_NVIDIA_BLOCK_LINEAR_2D(0, 1, 2, 6, 1) : DRM_FORMAT_MOD_LINEAR,
+        .image_size = uv_offset + (uint64_t)pitch * uv_rows,
+        .allocation_size = 0x60000,
+    };
+    return layout;
+}
+
+static int test_copy_image_view(void)
+{
+    static const uint32_t nv12_formats[] = {DRM_FORMAT_NV12};
+    rm_profile pascal = {
+        .decoder = NVC2B0_VIDEO_DECODER,
+        .copy_class = PASCAL_DMA_COPY_B,
+        .copy_engine = NV2080_ENGINE_TYPE_COPY0,
+        .surface_fourccs = nv12_formats,
+        .surface_fourcc_count = 1,
+    };
+    rm_profile blackwell = {
+        .decoder = NVCFB0_VIDEO_DECODER,
+        .copy_class = BLACKWELL_DMA_COPY_B,
+        .copy_engine = NV2080_ENGINE_TYPE_COPY0,
+        .surface_fourccs = nv12_formats,
+        .surface_fourcc_count = 1,
+    };
+    rm_profile kepler = {
+        .decoder = GK104_MSVLD,
+        .copy_class = KEPLER_DMA_COPY_A,
+        .copy_engine = NV2080_ENGINE_TYPE_COPY1,
+        .reconstruction_class = GK104_MSPDEC,
+        .presentation_class = GF100_MSPPP,
+        .surface_fourccs = nv12_formats,
+        .surface_fourcc_count = 1,
+    };
+    rm_profile none = { .surface_fourccs = nv12_formats, .surface_fourcc_count = 1 };
+    CHECK(nv_copy_class_supported(KEPLER_DMA_COPY_A));
+    CHECK(nv_copy_class_supported(PASCAL_DMA_COPY_B));
+    CHECK(nv_copy_class_supported(BLACKWELL_DMA_COPY_B));
+    CHECK(!nv_copy_class_supported(0));
+
+    nv_layout src_layout = copy_test_layout(NV_IMAGE_BLOCK_LINEAR, 640, 360, 640, 384, 192, 640 * 384);
+    nv_layout dst_layout = copy_test_layout(NV_IMAGE_LINEAR, 320, 180, 384, 192, 96, 384 * 192);
+    nv_image_view src = { .va = 0x10000000, .size = src_layout.allocation_size, .layout = &src_layout };
+    nv_image_view dst = { .va = 0x20000000, .size = dst_layout.allocation_size, .layout = &dst_layout };
+    nv_rect rect = { .x = 64, .y = 32, .width = 320, .height = 180 };
+    nv_copy_region region = { .src = &src, .dst = &dst, .rect = rect };
+    uint32_t words[256];
+    nv_cmd_writer writer;
+    channel_writer_init(&writer, words, sizeof words / sizeof *words);
+    CHECK_RC(nv_copy_encode_regions(&pascal, &writer, &region, 1, 0x123456780ULL, 9, true));
+    CHECK(writer.count == 44);
+    CHECK(words[0] == pb_inc(4, NVC1B5_SET_SRC_BLOCK_SIZE, 5));
+    CHECK(DRF_VAL(C1B5, _SET_SRC_BLOCK_SIZE, _HEIGHT, words[1]) == 1);
+    CHECK(DRF_VAL(C1B5, _SET_SRC_BLOCK_SIZE, _GOB_HEIGHT, words[1]) == 1);
+    CHECK(words[2] == 640 && words[3] == 360 && words[4] == 1 && words[5] == 0);
+    CHECK(words[6] == pb_inc(4, NVC1B5_SRC_ORIGIN_X, 2));
+    CHECK(words[7] == 64 && words[8] == 32);
+    CHECK(words[9] == pb_inc(4, NVC1B5_OFFSET_IN_UPPER, 8));
+    CHECK(words[10] == 0 && words[11] == 0x10000000);
+    CHECK(words[12] == 0 && words[13] == 0x20000000);
+    CHECK(words[14] == 640 && words[15] == 384 && words[16] == 320 && words[17] == 180);
+    CHECK(words[18] == pb_inc(4, NVC1B5_LAUNCH_DMA, 1));
+    CHECK(DRF_VAL(C1B5, _LAUNCH_DMA, _SRC_MEMORY_LAYOUT, words[19]) ==
+          NVC1B5_LAUNCH_DMA_SRC_MEMORY_LAYOUT_BLOCKLINEAR);
+    CHECK(words[20] == pb_inc(4, NVC1B5_SET_SRC_BLOCK_SIZE, 5));
+    CHECK(words[21] == words[1] && words[22] == 640 && words[23] == 180 &&
+          words[24] == 1 && words[25] == 0);
+    CHECK(words[26] == pb_inc(4, NVC1B5_SRC_ORIGIN_X, 2));
+    CHECK(words[27] == 64 && words[28] == 16);
+    CHECK(words[29] == pb_inc(4, NVC1B5_OFFSET_IN_UPPER, 8));
+    CHECK(words[30] == 0 && words[31] == 0x10000000 + 640 * 384);
+    CHECK(words[32] == 0 && words[33] == 0x20000000 + 384 * 192);
+    CHECK(words[34] == 640 && words[35] == 384 && words[36] == 320 && words[37] == 90);
+    CHECK(words[38] == pb_inc(4, NVC1B5_SET_SEMAPHORE_A, 3));
+    CHECK(words[39] == 1 && words[40] == 0x23456780u && words[41] == 9);
+    CHECK(words[42] == pb_inc(4, NVC1B5_LAUNCH_DMA, 1));
+    CHECK(DRF_VAL(C1B5, _LAUNCH_DMA, _SEMAPHORE_TYPE, words[43]) == 1);
+
+    channel_writer_init(&writer, words, sizeof words / sizeof *words);
+    CHECK_RC(nv_copy_encode_regions(&blackwell, &writer, &region, 1, 0, 1, true));
+    CHECK(DRF_VAL(CAB5, _SET_SRC_BLOCK_SIZE, _KIND_BPP, words[1]) == 1);
+    CHECK(DRF_VAL(CAB5, _SET_SRC_BLOCK_SIZE, _KIND_BPP, words[21]) == 2);
+
+    channel_writer_init(&writer, words, sizeof words / sizeof *words);
+    CHECK_RC(nv_copy_encode_regions(&kepler, &writer, &region, 1, 0, 1, true));
+    CHECK(words[0] == pb_inc(4, NVC1B5_SET_SRC_BLOCK_SIZE, 6));
+    CHECK(words[6] == (64u | (32u << 16)));
+    CHECK(words[18] == pb_inc(4, NVC1B5_SET_SRC_BLOCK_SIZE, 6));
+    CHECK(words[24] == (64u | (16u << 16)));
+
+    /* Linear source uses base-pointer offsets; there is no block setup. */
+    src_layout = copy_test_layout(NV_IMAGE_LINEAR, 640, 360, 640, 384, 192, 640 * 384);
+    dst_layout = copy_test_layout(NV_IMAGE_LINEAR, 320, 180, 384, 192, 96, 384 * 192);
+    src.layout = &src_layout;
+    dst.layout = &dst_layout;
+    channel_writer_init(&writer, words, sizeof words / sizeof *words);
+    CHECK_RC(nv_copy_encode_regions(&pascal, &writer, &region, 1, 0, 1, true));
+    CHECK(writer.count == 26);
+    CHECK(words[0] == pb_inc(4, NVC1B5_OFFSET_IN_UPPER, 8));
+    CHECK(words[1] == 0 && words[2] == 0x10000000 + 32 * 640 + 64);
+    CHECK(words[3] == 0 && words[4] == 0x20000000);
+    CHECK(words[5] == 640 && words[6] == 384 && words[7] == 320 && words[8] == 180);
+    CHECK(words[12] == 0 && words[13] == 0x10000000 + 640 * 384 + 16 * 640 + 64);
+    CHECK(words[14] == 0 && words[15] == 0x20000000 + 384 * 192);
+    CHECK(words[16] == 640 && words[17] == 384 && words[18] == 320 && words[19] == 90);
+
+    /* Border validation. */
+    nv_rect bad = rect;
+    bad.x = 3;
+    region.rect = bad;
+    channel_writer_init(&writer, words, sizeof words / sizeof *words);
+    CHECK(nv_copy_encode_regions(&pascal, &writer, &region, 1, 0, 1, true) == -EINVAL);
+    bad = rect;
+    bad.width = 321;
+    region.rect = bad;
+    CHECK(nv_copy_encode_regions(&pascal, &writer, &region, 1, 0, 1, true) == -EINVAL);
+    bad = rect;
+    bad.x = 400;
+    region.rect = bad;
+    CHECK(nv_copy_encode_regions(&pascal, &writer, &region, 1, 0, 1, true) == -EINVAL);
+    region.rect = rect;
+    CHECK(nv_copy_encode_regions(&none, &writer, &region, 1, 0, 1, true) == -ENOTSUP);
+    dst_layout.image_kind = NV_IMAGE_MSPDEC_FIELDS;
+    CHECK(nv_copy_encode_regions(&pascal, &writer, &region, 1, 0, 1, true) == -EINVAL);
+    return 0;
+}
 static int test_shared_memory(void)
 {
     fake_reset();
@@ -871,6 +1012,29 @@ static int test_memory_and_semaphore(void)
     CHECK(value == 7);
     CHECK_RC(rm_semaphore_wait(semaphore, 3, 7, 5));
     CHECK(rm_semaphore_wait(semaphore, 4, 1, 5) == -ETIMEDOUT);
+    bool complete = false;
+    CHECK_RC(rm_semaphore_complete(semaphore, 3, 7, &complete));
+    CHECK(complete);
+    CHECK_RC(rm_semaphore_complete(semaphore, 4, 1, &complete));
+    CHECK(!complete);
+    nv_fence fence = {0}, copy = {0}, pending = {0};
+    CHECK(!nv_fence_valid(&fence));
+    CHECK_RC(nv_fence_assign(&fence, semaphore, 3, 7));
+    CHECK(nv_fence_valid(&fence));
+    CHECK_RC(nv_fence_complete(&fence, &complete));
+    CHECK(complete);
+    CHECK_RC(nv_fence_copy(&copy, &fence));
+    CHECK(nv_fence_valid(&copy));
+    CHECK_RC(nv_fence_assign(&pending, semaphore, 4, 1));
+    CHECK_RC(nv_fence_wait(&fence, 0));
+    CHECK(nv_fence_wait(&pending, 0) == -ETIMEDOUT);
+    uint64_t fence_address = 0;
+    CHECK_RC(nv_fence_address(&fence, &fence_address));
+    CHECK(fence_address != 0);
+    nv_fence_clear(&pending);
+    nv_fence_clear(&copy);
+    nv_fence_clear(&fence);
+    CHECK(!nv_fence_valid(&fence));
     CHECK(rm_semaphore_read(semaphore, 16, &value) == -EINVAL);
     CHECK(rm_semaphore_write(semaphore, 16, 1) == -EINVAL);
     uint64_t address = 0;
@@ -1228,47 +1392,63 @@ static int test_decode_plans(void)
     CHECK_RC(prepare_and_commit(&policy, &dec, &pic, &bindings));
     CHECK(bindings.output == NV_OUTPUT_COPY && bindings.display.va != bindings.target.va);
     CHECK(bindings.display.va != bindings.presentation.va && bindings.presentation.va != bindings.target.va);
-    CHECK(pic.target->display->spec.image_kind == NV_IMAGE_BLOCK_LINEAR);
-    CHECK(pic.target->presentation == visible && visible->spec.image_kind == NV_IMAGE_LINEAR);
+    CHECK(pic.target->display->spec.layout.image_kind == NV_IMAGE_BLOCK_LINEAR);
+    CHECK(pic.target->presentation == visible && visible->spec.layout.image_kind == NV_IMAGE_LINEAR);
     allocations = fake.alloc_count;
     CHECK_RC(prepare_and_commit(&policy, &dec, &pic, &bindings));
     CHECK(fake.alloc_count == allocations);
     /* C1B5 must read the transformed image, and signal completion
      * only after both copies when two linear targets are requested. */
-    nv_channel copy = { .ops = rm_channel_ops_select(RM_PROFILE_PASCAL) };
-    CHECK(copy.ops);
-    dec.present = &copy;
-    CHECK_RC(rm_semaphore_create(&dec.done, &dev, NVDEC_COPIED + 1));
-    uint32_t words[64];
+    uint32_t words[256];
     nv_cmd_writer writer;
-    channel_writer_init(&writer, words, 64);
-    CHECK_RC(c1b5_prepare_copy(&dec, &writer, &bindings, 1));
-    CHECK(writer.count == 27);
-    CHECK(words[12] == pb_inc(4, NVC1B5_OFFSET_IN_UPPER, 8));
-    CHECK(words[14] == (uint32_t)bindings.display.va);
-    CHECK(words[16] == (uint32_t)bindings.presentation.va);
+    nv_copy_region regions[2];
+    unsigned region_count = 0;
+    CHECK(bindings.clean_output != NV_OUTPUT_COPY && bindings.output == NV_OUTPUT_COPY);
+    regions[region_count++] = (nv_copy_region){
+        .src = &bindings.display,
+        .dst = &bindings.presentation,
+        .rect = { .width = bindings.display.layout->width, .height = bindings.display.layout->height },
+    };
+    channel_writer_init(&writer, words, sizeof words / sizeof *words);
+    CHECK_RC(nv_copy_encode_regions(&dev.profile, &writer, regions, region_count, 0x1000, 1, true));
+    CHECK(writer.count == 44);
+    CHECK(words[0] == pb_inc(4, NVC1B5_SET_SRC_BLOCK_SIZE, 5));
+    CHECK(words[9] == pb_inc(4, NVC1B5_OFFSET_IN_UPPER, 8));
+    CHECK(words[11] == (uint32_t)bindings.display.va);
+    CHECK(words[13] == (uint32_t)bindings.presentation.va);
 
     CHECK_RC(surface_create(&dev, &desc, &pic.display_target));
     pthread_mutex_lock(&pic.display_target->lock);
     CHECK_RC(prepare_and_commit(&policy, &dec, &pic, &bindings));
     CHECK(bindings.clean_output == NV_OUTPUT_COPY && bindings.output == NV_OUTPUT_COPY);
     CHECK(!pic.target->display && !pic.display_target->decode);
-    channel_writer_init(&writer, words, 64);
-    CHECK_RC(c1b5_prepare_copy(&dec, &writer, &bindings, 2));
-    CHECK(writer.count == 45);
-    CHECK(words[14] == (uint32_t)bindings.target.va);
-    CHECK(words[16] == (uint32_t)bindings.clean_presentation.va);
-    CHECK(words[21] == pb_inc(4, NVC1B5_LAUNCH_DMA, 1));
-    CHECK(words[32] == (uint32_t)bindings.display.va);
-    CHECK(words[34] == (uint32_t)bindings.presentation.va);
-    CHECK(words[39] == pb_inc(4, NVC1B5_SET_SEMAPHORE_A, 3) && words[42] == 2);
-    CHECK(words[43] == pb_inc(4, NVC1B5_LAUNCH_DMA, 1));
+    region_count = 0;
+    regions[region_count++] = (nv_copy_region){
+        .src = &bindings.target,
+        .dst = &bindings.clean_presentation,
+        .rect = { .width = bindings.target.layout->width, .height = bindings.target.layout->height },
+    };
+    regions[region_count++] = (nv_copy_region){
+        .src = &bindings.display,
+        .dst = &bindings.presentation,
+        .rect = { .width = bindings.display.layout->width, .height = bindings.display.layout->height },
+    };
+    channel_writer_init(&writer, words, sizeof words / sizeof *words);
+    CHECK_RC(nv_copy_encode_regions(&dev.profile, &writer, regions, region_count, 0x1000, 2, true));
+    CHECK(writer.count == 84);
+    CHECK(words[0] == pb_inc(4, NVC1B5_SET_SRC_BLOCK_SIZE, 5));
+    CHECK(words[9] == pb_inc(4, NVC1B5_OFFSET_IN_UPPER, 8));
+    CHECK(words[11] == (uint32_t)bindings.target.va);
+    CHECK(words[13] == (uint32_t)bindings.clean_presentation.va);
+    CHECK(words[38] == pb_inc(4, NVC1B5_LAUNCH_DMA, 1));
+    CHECK(words[49] == pb_inc(4, NVC1B5_OFFSET_IN_UPPER, 8));
+    CHECK(words[51] == (uint32_t)bindings.display.va);
+    CHECK(words[53] == (uint32_t)bindings.presentation.va);
+    CHECK(words[78] == pb_inc(4, NVC1B5_SET_SEMAPHORE_A, 3) && words[81] == 2);
+    CHECK(words[82] == pb_inc(4, NVC1B5_LAUNCH_DMA, 1));
     pthread_mutex_unlock(&pic.display_target->lock);
     surface_unref(pic.display_target);
     pic.display_target = NULL;
-    rm_semaphore_destroy(dec.done);
-    dec.done = NULL;
-    dec.present = NULL;
     pthread_mutex_unlock(&pic.target->lock);
     surface_unref(pic.target);
     dec.ops = single;
@@ -1321,16 +1501,36 @@ static int test_decode_plans(void)
     fake.fail_allocation = 0;
     CHECK_RC(prepare_and_commit(&policy, &dec, &pic, &bindings));
     CHECK(bindings.output == NV_OUTPUT_COPY && bindings.presentation.va != bindings.target.va);
-    CHECK(pic.target->decode->spec.image_kind == NV_IMAGE_BLOCK_LINEAR);
+    CHECK(pic.target->decode->spec.layout.image_kind == NV_IMAGE_BLOCK_LINEAR);
     CHECK(!pic.target->decode->spec.exportable);
     CHECK(nv_layout_same_geometry(bindings.target.layout, bindings.presentation.layout));
     nv_surface_alloc linear = pic.target->presentation->spec;
     linear.kind = RM_MEMORY_KIND_LOCAL;
     CHECK_RC(dec.ops->plan(&dec, &pic, &linear, NULL, &plan));
     CHECK(plan.output == NV_OUTPUT_COPY);
-    CHECK(plan.reconstruction.image_kind == NV_IMAGE_BLOCK_LINEAR);
+    CHECK(plan.reconstruction.layout.image_kind == NV_IMAGE_BLOCK_LINEAR);
     CHECK(!plan.reconstruction.exportable);
     CHECK(nv_layout_same_geometry(&plan.reconstruction.layout, &linear.layout));
+    pthread_mutex_unlock(&pic.target->lock);
+    surface_unref(pic.target);
+
+    /* Other NVIDIA GPUs share the block-linear modifier. Local VRAM cannot
+     * cross this pair, so presentation uses RM system memory while the copy
+     * engine rewrites the private reconstruction in block-linear layout. */
+    nv_drm_device_info other_info = { .gpu_id = 2, .generic_page_kind = 6, .sector_layout = 1 };
+    nv_presentation_init(&policy, &dev, NV_PRESENTATION_OTHER_NVIDIA, &other_info, false);
+    CHECK(policy.path == NV_PRESENT_TILED_420);
+    CHECK_RC(surface_create(&dev, &desc, &pic.target));
+    pthread_mutex_lock(&pic.target->lock);
+    CHECK_RC(prepare_and_commit(&policy, &dec, &pic, &bindings));
+    CHECK(bindings.output == NV_OUTPUT_COPY && bindings.presentation.va != bindings.target.va);
+    CHECK(pic.target->presentation && pic.target->presentation->spec.kind == RM_MEMORY_KIND_SYSTEM);
+    CHECK(!(pic.target->presentation->spec.memory_flags & RM_MEMORY_BLOCK_LINEAR));
+    CHECK(pic.target->presentation->spec.layout.image_kind == NV_IMAGE_BLOCK_LINEAR);
+    CHECK(pic.target->presentation->spec.layout.modifier == policy.tiled_modifier);
+    CHECK(pic.target->decode->spec.layout.image_kind == NV_IMAGE_BLOCK_LINEAR);
+    CHECK(!pic.target->decode->spec.exportable);
+    CHECK(nv_layout_same_geometry(bindings.target.layout, bindings.presentation.layout));
     pthread_mutex_unlock(&pic.target->lock);
     surface_unref(pic.target);
 
@@ -1364,12 +1564,24 @@ static int test_decode_plans(void)
         pthread_mutex_unlock(&pic.target->lock);
         surface_unref(pic.target);
     }
+    /* The same block-linear system-memory path is produced directly by MSPPP. */
+    nv_presentation_init(&policy, &dev, NV_PRESENTATION_OTHER_NVIDIA, &other_info, false);
+    CHECK_RC(surface_create(&dev, &desc, &pic.target));
+    pthread_mutex_lock(&pic.target->lock);
+    CHECK_RC(prepare_and_commit(&policy, &dec, &pic, &bindings));
+    CHECK(bindings.output == NV_OUTPUT_MSPPP && bindings.presentation.va != bindings.target.va);
+    CHECK(pic.target->presentation->spec.kind == RM_MEMORY_KIND_SYSTEM);
+    CHECK(!(pic.target->presentation->spec.memory_flags & RM_MEMORY_BLOCK_LINEAR));
+    CHECK(pic.target->presentation->spec.layout.image_kind == NV_IMAGE_BLOCK_LINEAR);
+    CHECK(pic.target->presentation->spec.layout.modifier == policy.tiled_modifier);
+    pthread_mutex_unlock(&pic.target->lock);
+    surface_unref(pic.target);
     nv_presentation_init(&policy, &dev, NV_PRESENTATION_SAME_GPU, &info, false);
     CHECK_RC(surface_create(&dev, &desc, &pic.target));
     pthread_mutex_lock(&pic.target->lock);
     CHECK_RC(dec.ops->plan(&dec, &pic, &tiled, NULL, &plan));
     CHECK(plan.output == NV_OUTPUT_MSPPP);
-    CHECK(plan.reconstruction.image_kind == NV_IMAGE_MSPDEC_FIELDS && !plan.reconstruction.exportable);
+    CHECK(plan.reconstruction.layout.image_kind == NV_IMAGE_MSPDEC_FIELDS && !plan.reconstruction.exportable);
     nv_surface_alloc bad_tiled = tiled;
     bad_tiled.layout.modifier ^= 1;
     CHECK(dec.ops->plan(&dec, &pic, &bad_tiled, NULL, &plan) == -ENOTSUP);
@@ -1380,7 +1592,7 @@ static int test_decode_plans(void)
     published = pic.target->presentation;
     CHECK_RC(prepare_and_commit(&policy, &dec, &pic, &bindings));
     CHECK(bindings.output == NV_OUTPUT_MSPPP && bindings.presentation.va != bindings.target.va);
-    CHECK(pic.target->decode->spec.image_kind == NV_IMAGE_MSPDEC_FIELDS);
+    CHECK(pic.target->decode->spec.layout.image_kind == NV_IMAGE_MSPDEC_FIELDS);
     CHECK(bindings.target.layout->planes[1].offset == 704 * 384);
     CHECK(bindings.target.layout->planes[1].padded_rows == 192);
     CHECK(bindings.presentation.layout->planes[1].offset == 704 * 448);
@@ -1923,6 +2135,7 @@ int main(void)
     rc |= test_layout();
     rc |= test_profile_and_backend();
     rc |= test_encoders();
+    rc |= test_copy_image_view();
     rc |= test_shared_memory();
     rc |= test_memory_and_semaphore();
     rc |= test_surface();

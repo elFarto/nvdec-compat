@@ -31,21 +31,26 @@ bool nv_decode_yuv_layout(const nv_picture* pic, const nv_surface_alloc* dst) {
 nv_surface_alloc nv_decode_private_image(const nv_layout* layout, enum nv_image_kind kind) {
    nv_surface_alloc req = {
        .kind = RM_MEMORY_KIND_LOCAL,
-       .image_kind = kind,
        .layout = *layout,
        .alignment = 65536,
        .memory_flags = RM_MEMORY_IMAGE | RM_MEMORY_PERSISTENT | RM_MEMORY_CONTIGUOUS | RM_MEMORY_IGNORE_BANK,
    };
-   req.layout.modifier = DRM_FORMAT_MOD_INVALID;
+   req.layout.image_kind = kind;
    if (kind == NV_IMAGE_BLOCK_LINEAR) {
+      /* NVDEC private reconstruction always writes two-GOB blocks, even when
+       * the destination presentation layout is pitch-linear. */
+      req.layout.gob_height = 1;
       req.memory_flags |= RM_MEMORY_BLOCK_LINEAR;
+   } else {
+      req.layout.gob_height = 0;
    }
+   req.layout.modifier = DRM_FORMAT_MOD_INVALID;
    return req;
 }
 
 /* The NV12 packets program one set of pitches and field offsets for
  * the reconstruction and every prediction slot. */
 bool nv_decode_matching_reference(const nv_surface_alloc* target, const nv_surface_alloc* ref) {
-   return ref->kind == target->kind && ref->image_kind == target->image_kind && ref->layout.modifier == target->layout.modifier &&
-          nv_layout_same_geometry(&ref->layout, &target->layout);
+   return ref->kind == target->kind && ref->layout.image_kind == target->layout.image_kind && ref->layout.gob_height == target->layout.gob_height &&
+          ref->layout.modifier == target->layout.modifier && nv_layout_same_geometry(&ref->layout, &target->layout);
 }

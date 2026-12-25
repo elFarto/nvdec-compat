@@ -7,6 +7,7 @@
 #include <stdint.h>
 
 #include "drm/layout.h"
+#include "video/fence.h"
 #include "rm/device.h"
 #include "rm/memory.h"
 
@@ -19,14 +20,7 @@ typedef struct nv_surface_desc {
    const uint64_t* modifiers;
 } nv_surface_desc;
 
-enum nv_image_kind {
-   NV_IMAGE_LINEAR,
-   NV_IMAGE_BLOCK_LINEAR,
-   NV_IMAGE_MSPDEC_FIELDS,
-};
-
 typedef struct nv_surface_alloc {
-   enum nv_image_kind image_kind;
    nv_layout layout;
    uint64_t alignment;
    enum rm_memory_kind kind;
@@ -70,6 +64,7 @@ typedef struct nv_surface {
    bool decode_failed;
    bool first_field;
    uint32_t writer_sequence;
+   nv_fence last_write; /* completion fence of the latest accepted write */
    atomic_uint refs;
    pthread_mutex_t lock;
 } nv_surface;

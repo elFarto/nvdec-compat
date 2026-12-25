@@ -4,9 +4,11 @@
 #include "rm/channel.h"
 #include "rm/decode_caps.h"
 #include "rm/memory.h"
+#include "video/fence.h"
 #include "video/picture.h"
 
 typedef struct nv_decoder nv_decoder;
+typedef struct nv_copy_context nv_copy_context;
 
 enum nv_output_op {
    NV_OUTPUT_DIRECT,
@@ -27,6 +29,10 @@ typedef struct nv_image_view {
    uint64_t size;
    const nv_layout* layout;
 } nv_image_view;
+
+typedef struct nv_rect {
+   uint32_t x, y, width, height;
+} nv_rect;
 
 typedef struct nv_bindings {
    enum nv_output_op output;       /* display (or reconstruction) to presentation */
@@ -72,9 +78,11 @@ struct nv_decoder {
    nv_dimensions coded; /* last successful picture */
    nv_channel* channel;
    nv_channel* reconstruct; /* MSPDEC */
-   nv_channel* present;     /* MSPPP or copy engine */
+   nv_channel* present;     /* MSPPP */
+   nv_copy_context* copy;   /* device-owned DMA copy channel */
    rm_semaphore* done;
    uint32_t sequence;
+   nv_fence completion;     /* last successful submitted job */
    rm_gpu_mapping aux; /* decoder-owned VRAM, survives input growth */
    rm_cpu_mapping aux_cpu; /* optional CPU view of a coherent system aux */
    rm_memory* memory;

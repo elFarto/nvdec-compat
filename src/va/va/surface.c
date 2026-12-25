@@ -396,7 +396,17 @@ VAStatus nv_va_surface_pool_destroy(nv_va_surface_pool* pool, const VASurfaceID*
    return VA_STATUS_SUCCESS;
 }
 
-/* Synchronous submission holds the surface lock until the GPU release. */
+static uint32_t wait_timeout_ms(uint64_t timeout_ns) {
+   if (timeout_ns == VA_TIMEOUT_INFINITE) {
+      return UINT32_MAX;
+   }
+   uint64_t ms = (timeout_ns + 999999u) / 1000000u;
+   return ms > UINT32_MAX ? UINT32_MAX : (uint32_t)ms;
+}
+
+/* Synchronous submission also holds the surface lock until the GPU release.
+ * The recorded completion fence keeps the operation usable when submission
+ * becomes asynchronous and does not require a monitor thread. */
 VAStatus nv_va_surface_wait(nv_va_surface_pool* pool, VASurfaceID id, uint64_t timeout_ns, VASurfaceStatus* status) {
    nv_surface* surface = nv_va_surface_pool_get(pool, id);
    if (!surface) {
@@ -418,23 +428,53 @@ VAStatus nv_va_surface_wait(nv_va_surface_pool* pool, VASurfaceID id, uint64_t t
       }
       rc = pthread_mutex_clocklock(&surface->lock, CLOCK_MONOTONIC, &deadline);
    }
-   VAStatus result = VA_STATUS_SUCCESS;
-   if (!rc) {
-      if (status) {
-         *status = VASurfaceReady;
-      } else if (surface->decode_failed) {
-         result = VA_STATUS_ERROR_DECODING_ERROR;
-      }
-      pthread_mutex_unlock(&surface->lock);
-   } else if (rc == EBUSY || rc == ETIMEDOUT) {
-      if (status) {
-         *status = VASurfaceRendering;
+   if (rc) {
+      VAStatus result;
+      if (rc == EBUSY || rc == ETIMEDOUT) {
+         if (status) {
+            *status = VASurfaceRendering;
+            result = VA_STATUS_SUCCESS;
+         } else {
+            result = VA_STATUS_ERROR_TIMEDOUT;
+         }
       } else {
-         result = VA_STATUS_ERROR_TIMEDOUT;
+         result = VA_STATUS_ERROR_OPERATION_FAILED;
       }
-   } else {
-      result = VA_STATUS_ERROR_OPERATION_FAILED;
+      surface_unref(surface);
+      return result;
    }
+
+   nv_fence fence = {0};
+   bool have_fence = nv_fence_valid(&surface->last_write);
+   bool failed = surface->decode_failed;
+   if (have_fence && nv_fence_copy(&fence, &surface->last_write)) {
+      have_fence = false;
+      nv_fence_clear(&fence);
+   }
+   if (status) {
+      bool complete = true;
+      if (have_fence) {
+         if (nv_fence_complete(&fence, &complete)) {
+            complete = false;
+         }
+      }
+      *status = complete ? VASurfaceReady : VASurfaceRendering;
+      pthread_mutex_unlock(&surface->lock);
+      nv_fence_clear(&fence);
+      surface_unref(surface);
+      return VA_STATUS_SUCCESS;
+   }
+   pthread_mutex_unlock(&surface->lock);
+
+   int wait_rc = 0;
+   if (have_fence) {
+      wait_rc = nv_fence_wait(&fence, wait_timeout_ms(timeout_ns));
+   }
+   nv_fence_clear(&fence);
    surface_unref(surface);
-   return result;
+
+   if (wait_rc) {
+      return wait_rc == -ETIMEDOUT ? VA_STATUS_ERROR_TIMEDOUT : VA_STATUS_ERROR_OPERATION_FAILED;
+   }
+   return failed ? VA_STATUS_ERROR_DECODING_ERROR : VA_STATUS_SUCCESS;
 }

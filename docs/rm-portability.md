@@ -333,11 +333,11 @@ from NVIDIA headers.
 | Generation | Decoder class | Channel / user mode | Status |
 |---|---|---|---|
 | Fermi GF10x | `A0B0` | None selected | No profile. Headers provide only the decoder class ID and disable GF100 support. |
-| Kepler GK104 | `95B1` + `95B2` | `A06F` | Verified on GTX 760 with R470. `A0B5` copy class and advertised copy engine selected; copy execution untested. |
+| Kepler GK104 | `95B1` + `95B2` | `A06F` | Verified on GTX 760 with R470. `A0B5` copy class and advertised copy engine selected; local/system and padded block-linear round-trip copies verified. |
 | Other Kepler | `B0B0` (unconfirmed) | `B06F`? | No profile; no method definitions or trace mapping the decoder class. |
 | Maxwell | `B0B0` / `B6B0` | `B06F` | No profile. Headers provide decoder IDs and the `NVDEC2` descriptor note, but no method header. |
 | Pascal GP100 / GP10B | `C1B0` | `C06F` | Header-derived profile added; untested, NV12 only. |
-| Pascal GP10x | `C2B0` | `C06F` | Verified on GTX 1060 with R580 and `C1B5`. |
+| Pascal GP10x | `C2B0` | `C06F` | Verified on GTX 1060 with R580 and `C1B5`, including cross-GPU block-linear system-memory presentation to GTX 760 on R470. |
 | Volta GV100 / TV100 | `C3B0` | `C36F` / `C361` | Header-derived profile added; untested, NV12 only. |
 | Turing TU10x / TU11x | `C4B0` | `C46F` / `C361` | Header-derived profile added; untested, NV12 only. |
 | Ampere GA100 | `C6B0` | `C56F` / `C361` | Profile present; direct hardware run still needed. |

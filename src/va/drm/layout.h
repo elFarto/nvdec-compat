@@ -26,6 +26,12 @@ typedef struct nv_format {
    nv_plane_format planes[4];
 } nv_format;
 
+enum nv_image_kind {
+   NV_IMAGE_LINEAR,
+   NV_IMAGE_BLOCK_LINEAR,
+   NV_IMAGE_MSPDEC_FIELDS,
+};
+
 typedef struct nv_plane {
    uint32_t object_index;
    uint32_t pitch;
@@ -41,6 +47,8 @@ typedef struct nv_layout {
    uint32_t object_count;
    nv_plane planes[4];
 
+   enum nv_image_kind image_kind;
+   uint8_t gob_height; /* log2 GOBs per block (DRM modifier h) */
    uint64_t modifier;
    uint64_t image_size;
    uint64_t allocation_size;

@@ -133,7 +133,11 @@ int nv_driver_open(VADriverContextP ctx, nv_driver** out) {
    }
 
    nv_va_profiles profiles = {0};
-   rc = nv_va_profiles_resolve(&profiles, &rm->profile, &decode_caps, selection.presentation != NV_PRESENTATION_SAME_GPU);
+   /* The copies required for foreign linear presentation must be probed up
+    * front. NVIDIA-to-NVIDIA presentation can use the shared block-linear
+    * modifier directly; a linear-only surface still rejects at planning if
+    * this profile has no copy class. */
+   rc = nv_va_profiles_resolve(&profiles, &rm->profile, &decode_caps, selection.presentation == NV_PRESENTATION_FOREIGN);
    if (rc) {
       NV_LOG(NV_LOG_ERROR, "failed to resolve VA profiles: %s", rm_error_string(rc));
       rm_close(rm);
@@ -158,9 +162,15 @@ int nv_driver_open(VADriverContextP ctx, nv_driver** out) {
    drv->export_drm_fd = -1;
    pthread_mutex_init(&drv->lock, NULL);
    pthread_mutex_init(&drv->export_lock, NULL);
-   rc = nv_va_surface_pool_init(&drv->surfaces);
+   rc = nv_copy_init(&drv->copy, rm);
+   if (!rc) {
+      rc = nv_va_surface_pool_init(&drv->surfaces);
+   }
    if (rc) {
       NV_LOG(NV_LOG_ERROR, "failed to initialise surface pool: %s", strerror(-rc));
+      if (drv->copy.dev) {
+         nv_copy_close(&drv->copy);
+      }
       pthread_mutex_destroy(&drv->export_lock);
       pthread_mutex_destroy(&drv->lock);
       rm_close(rm);
@@ -204,12 +214,22 @@ void nv_driver_close(nv_driver* drv) {
    nv_va_pool_fini(&drv->buffers, nv_va_buffer_free);
    nv_va_pool_fini(&drv->configs, free);
    nv_va_surface_pool_fini(&drv->surfaces);
+   bool copy_quarantined = nv_copy_context_quarantined(&drv->copy);
+   if (!copy_quarantined) {
+      nv_copy_close(&drv->copy);
+   }
    if (drv->rm) {
       rm_disconnect(drv->rm);
       nv_quarantine_release_all(drv);
+      if (copy_quarantined) {
+         nv_copy_close(&drv->copy);
+      }
       rm_device_free(drv->rm);
    } else {
       nv_quarantine_release_all(drv);
+      if (copy_quarantined) {
+         nv_copy_close(&drv->copy);
+      }
    }
    pthread_mutex_destroy(&drv->export_lock);
    pthread_mutex_destroy(&drv->lock);

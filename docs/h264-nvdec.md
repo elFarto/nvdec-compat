@@ -349,10 +349,12 @@ NVD_GPU=0 NV_TEST_LINEAR=1 tests/check-va-h264.sh build /dev/dri/renderD128
 NVD_GPU=0 NV_TEST_LINEAR=1 tests/check-va-h264.sh build /dev/dri/renderD130
 ```
 
-The 1060 sampled the original tiled NV12 reconstruction. For cross-GPU
-display the C1B5 copy engine detiled to linear system memory while
-reference pictures stayed in VRAM. `NV_TEST_LINEAR=1` tells the EGL
-probe to require modifier zero and sample the planes through GLES.
+The 1060 sampled the original tiled NV12 reconstruction. For another
+NVIDIA display the C1B5 copy engine writes block-linear system memory while
+reference pictures stay in VRAM; for Intel the output is linear. The
+GTX 1060 cross-NVIDIA row above records the earlier linear presentation run;
+the pair now uses the shared block-linear modifier. `NV_TEST_LINEAR=1`
+tells the EGL probe to require modifier zero for the Intel route.
 The driver chooses the presentation layout from the DRM device.
 
 All 23 fixtures matched FFmpeg software decoding byte for byte in
@@ -403,14 +405,14 @@ decoding in display order across all 23 fixtures per renderer.
 | --- | --- | ---: | ---: | ---: |
 | GTX 760 | Local VRAM, modifier `0x03000000004fe011` | 260/260 | 499/499 | 216/216 |
 | Intel HD Graphics 4600 | Linear shared system memory | 260/260 | 499/499 | 216/216 |
-| GTX 1060 | Linear RM system memory | 260/260 | 499/499 | 216/216 |
+| GTX 1060 | Linear RM system memory in the earlier run; now block-linear RM system memory | 260/260 | 499/499 | 216/216 |
 
-With matching libavutil headers available, run the same-GPU GTX 760 check
-and the cross-GPU linear checks as follows:
+With matching libavutil headers available, run the same-GPU GTX 760 check,
+the cross-NVIDIA block-linear check and the cross-Intel linear check as
+follows:
 
 ```sh
 NVD_GPU=1 tests/check-va-h264.sh build /dev/dri/renderD130 || exit 1
-for node in /dev/dri/renderD{128,129}; do
-    NVD_GPU=1 NV_TEST_LINEAR=1 tests/check-va-h264.sh build "$node" || exit 1
-done
+NVD_GPU=1 tests/check-va-h264.sh build /dev/dri/renderD129 || exit 1
+NVD_GPU=1 NV_TEST_LINEAR=1 tests/check-va-h264.sh build /dev/dri/renderD128 || exit 1
 ```

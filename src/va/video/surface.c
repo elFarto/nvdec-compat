@@ -111,7 +111,8 @@ int surface_storage_alloc(rm_device* dev, const nv_surface_alloc* req, nv_surfac
 }
 
 bool surface_spec_matches(const nv_surface_alloc* spec, const nv_surface_alloc* req) {
-   return spec->split_planes == req->split_planes && spec->image_kind == req->image_kind && spec->kind == req->kind && spec->alignment == req->alignment &&
+   return spec->split_planes == req->split_planes && spec->layout.image_kind == req->layout.image_kind &&
+          spec->layout.gob_height == req->layout.gob_height && spec->kind == req->kind && spec->alignment == req->alignment &&
           spec->memory_flags == req->memory_flags && spec->exportable == req->exportable && (!req->cpu_map || spec->cpu_map) &&
           spec->layout.modifier == req->layout.modifier && nv_layout_covers(&spec->layout, req->layout.width, req->layout.height) &&
           nv_layout_same_geometry(&spec->layout, &req->layout);
@@ -177,6 +178,7 @@ void surface_unref(nv_surface* surface) {
    if (!surface || atomic_fetch_sub_explicit(&surface->refs, 1, memory_order_acq_rel) != 1) {
       return;
    }
+   nv_fence_clear(&surface->last_write);
    surface_storage_unref(surface->decode);
    surface_storage_unref(surface->display);
    surface_storage_unref(surface->presentation);

@@ -42,7 +42,7 @@ int mspdec_plan_nv12(const nv_decoder* dec, const nv_picture* pic, const nv_surf
       return -ENOTSUP;
    }
    const nv_layout* layout = &dst->layout;
-   bool tiled = dst->image_kind == NV_IMAGE_BLOCK_LINEAR;
+   bool tiled = dst->layout.image_kind == NV_IMAGE_BLOCK_LINEAR;
    if (dec->dev->profile.presentation_class != GF100_MSPPP || !nv_decode_nv12_layout(pic, dst) || layout->planes[0].pitch / 16 > 255 ||
        (layout->planes[1].offset & 255)) {
       return -ENOTSUP;
@@ -50,10 +50,14 @@ int mspdec_plan_nv12(const nv_decoder* dec, const nv_picture* pic, const nv_surf
    if (tiled) {
       const uint64_t fixed = DRM_FORMAT_MOD_NVIDIA_BLOCK_LINEAR_2D(0, 0, 0, 0, 1);
       const uint64_t variable = DRM_FORMAT_MOD_NVIDIA_BLOCK_LINEAR_2D(0, 7, 3, 255, 1) ^ fixed;
-      if (dst->kind != RM_MEMORY_KIND_LOCAL || !(dst->memory_flags & RM_MEMORY_BLOCK_LINEAR) || (layout->modifier & ~variable) != fixed) {
+      /* Native local output exports directly; system memory carries the
+       * same block-linear layout to another NVIDIA GPU. */
+      bool local_ok = dst->kind == RM_MEMORY_KIND_LOCAL && (dst->memory_flags & RM_MEMORY_BLOCK_LINEAR);
+      bool system_ok = dst->kind == RM_MEMORY_KIND_SYSTEM;
+      if ((!local_ok && !system_ok) || (layout->modifier & ~variable) != fixed) {
          return -ENOTSUP;
       }
-   } else if (dst->image_kind != NV_IMAGE_LINEAR || (dst->memory_flags & RM_MEMORY_BLOCK_LINEAR) || layout->modifier != DRM_FORMAT_MOD_LINEAR) {
+   } else if (dst->layout.image_kind != NV_IMAGE_LINEAR || (dst->memory_flags & RM_MEMORY_BLOCK_LINEAR) || layout->modifier != DRM_FORMAT_MOD_LINEAR) {
       return -ENOTSUP;
    }
 
@@ -138,6 +142,7 @@ static int mspdec_execute(nv_decoder* dec, nv_channel* channel, enum mspdec_stag
 }
 
 int mspdec_submit(nv_decoder* dec, const mspdec_job* job) {
+   nv_fence_clear(&dec->completion);
    if (job->parse.error) {
       return job->parse.error;
    }
@@ -166,6 +171,9 @@ int mspdec_submit(nv_decoder* dec, const mspdec_job* job) {
    }
    if (!rc) {
       rc = rm_semaphore_wait(dec->done, MSPDEC_PRESENTED, dec->sequence, 2000);
+   }
+   if (!rc) {
+      rc = nv_fence_assign(&dec->completion, dec->done, MSPDEC_PRESENTED, dec->sequence);
    }
    if (rc) {
       /* A partially queued or timed-out job may still own the picture. */

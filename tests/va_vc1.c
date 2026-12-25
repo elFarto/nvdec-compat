@@ -212,10 +212,11 @@ static void check_range_mapping(void)
             .plane_count = 2, .object_count = 1,
             .planes = { { .pitch = 320, .padded_rows = 256 },
                         { .pitch = 320, .padded_rows = 128, .offset = 320 * 256 } },
+            .image_kind = NV_IMAGE_BLOCK_LINEAR, .gob_height = 1,
             .image_size = 320 * 384, .allocation_size = 131072,
             .modifier = DRM_FORMAT_MOD_NVIDIA_BLOCK_LINEAR_2D(0, 1, 2, 6, 1),
         },
-        .image_kind = NV_IMAGE_BLOCK_LINEAR, .kind = RM_MEMORY_KIND_LOCAL,
+        .kind = RM_MEMORY_KIND_LOCAL,
         .memory_flags = RM_MEMORY_BLOCK_LINEAR, .exportable = true,
     };
     nv_picture_vc1 pic = { .base.coded = { 320, 240 } };
@@ -232,13 +233,13 @@ static void check_range_mapping(void)
     /* Kepler can scale UV alone during the field weave. */
     rm_device dev = { .profile.presentation_class = GF100_MSPPP };
     nv_decoder dec = { .dev = &dev };
-    dst.image_kind = NV_IMAGE_LINEAR;
+    dst.layout.image_kind = NV_IMAGE_LINEAR;
     dst.layout.modifier = DRM_FORMAT_MOD_LINEAR;
     dst.memory_flags = 0;
     pic.setup.displayPara.VC1MapYFlag = 0;
     CHECK(!nv_vc1_mspdec_ops.plan(&dec, &pic.base, &dst, NULL, &plan));
     CHECK(plan.output == NV_OUTPUT_MSPPP && !plan.display.layout.fourcc);
-    CHECK(plan.reconstruction.image_kind == NV_IMAGE_MSPDEC_FIELDS);
+    CHECK(plan.reconstruction.layout.image_kind == NV_IMAGE_MSPDEC_FIELDS);
 }
 
 static void check_mspdec(void)

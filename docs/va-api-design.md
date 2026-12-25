@@ -57,7 +57,7 @@ src/
 │   ├── submit.{c,h}         bind images for the decoder
 │   └── presentation.{c,h}   display policy and DMA-BUF export
 ├── nvdec/                   engine-specific setup and submission
-│   ├── nvdec.{c,h}  mspdec.{c,h}  copy_c1b5.{c,h}  layout.{c,h}
+│   ├── nvdec.{c,h}  mspdec.{c,h}  copy.{c,h}  layout.{c,h}
 │   ├── mpeg2_nvdec.{c,h}     single-engine NVDEC
 │   ├── mpeg2_mspdec.{c,h}    split MSVLD/MSPDEC
 │   ├── vc1_nvdec.{c,h}  vc1_mspdec.{c,h}
@@ -516,14 +516,16 @@ The surface owns two allocations. The client modifier constrains presentation
 only. The private decode allocation in VRAM has no DRM layout and stores
 two fields per plane in 16×16 byte tiles. References always use that storage.
 The first decode or export allocates block-linear presentation storage for
-same-GPU NVIDIA display, or pitch-linear presentation storage otherwise.
+NVIDIA display (local VRAM on the same GPU, RM system memory on another
+NVIDIA GPU), or pitch-linear presentation storage otherwise.
 This prototype runs MSPPP on every picture, even before first export.
 An export after decode therefore needs no additional submission. Writable
 exports are unsupported because updates would bypass the reconstruction.
 
-For GP106, the [Pascal copy engine](../src/va/nvdec/copy_c1b5.c)
-provides the same linear presentation when the VA display uses another
-GPU’s DRM fd and RM reports both `PASCAL_DMA_COPY_B` and `COPY0`.
+For GP106, the [Pascal copy engine](../src/va/nvdec/copy.c)
+detiles the private block-linear reconstruction into either block-linear
+system memory for another NVIDIA display or pitch-linear storage for a
+foreign display, when RM reports both `PASCAL_DMA_COPY_B` and `COPY0`.
 Blackwell selects `BLACKWELL_DMA_COPY_B` in the same way when `CAB5` and
 `COPY0` are present; static assertions check that the needed CAB5 methods
 and fields match C1B5, so both use one transfer encoder.
@@ -532,7 +534,9 @@ its two copy engines as `COPY1` and `COPY2` rather than `COPY0`, so profile
 selection records an advertised copy engine and the copy channel uses it.
 The R470 CUVID trace allocates `A0B5` with no allocation parameters. Static
 assertions check that the used A0B5 methods and fields match C1B5. The copy
-path has not yet been exercised on the GTX 760.
+context and generic per-plane encoder were exercised on the GTX 760 with R470
+including a padded linear → block-linear → cropped linear round trip; no
+Kepler decoder path uses the copy engine yet.
 The same copy path also writes pitch-linear local VRAM for a same-GPU
 linear-only request or imported linear presentation surface. Native
 same-GPU presentation continues to export the block-linear reconstruction
@@ -542,31 +546,36 @@ Blackwell cross-GPU presentation still needs a hardware test with a second
 GPU or display.
 
 For cross-GPU presentation, NVDEC writes a private two-GOB NV12 allocation
-in VRAM. The copy channel acquires the decode semaphore before launching
-one non-pipelined C1B5/CAB5 transfer to the shared linear allocation. Both
-planes have equal byte pitches and the same block height. UV begins on
-a whole block row, so the transfer spans all padded Y rows and the
-advertised UV rows. The destination uses the same pitch and UV offset.
-The copy engine flushes its writes and releases a second semaphore.
-`vaEndPicture` waits only for that final release. Every new write refreshes
-presentation, including when a client keeps an earlier export open.
+in VRAM. When the display is another NVIDIA GPU, both cards share the
+consumer's block-linear modifier: presentation is normal `RM_MEMORY_SYSTEM`
+storage described with the block-linear layout and modifier, and the copy
+channel (C1B5/CAB5) or MSPPP (Kepler) writes block-linear output into it.
+The copy channel acquires the decode semaphore before launching one
+non-pipelined transfer per plane and the final plane releases a second
+semaphore. `vaEndPicture` waits only for that final release. Every new write
+refreshes presentation, including when a client keeps an earlier export
+open. The system allocation uses ordinary system-memory flags because RM
+rejects `NVOS32_FORMAT_BLOCK_LINEAR` on system memory; the layout is carried
+by the copy/MSPPP destination setup and the exported modifier.
 
 | Destination | Presentation allocation | Export path | Separate layers |
 |---|---|---|---|
-| Same GTX 760 | Linear VRAM | RM object fd → NVKMS GEM → PRIME | R8, RG88 |
-| Other NVIDIA GPU | Linear RM system memory | RM object fd → NVKMS GEM → PRIME | R8, RG88 |
-| Intel HD 4600 | Shared system pages | NVIDIA DRM userspace GEM → PRIME → i915 | R8, GR88 |
+| Same NVIDIA GPU, native | Block-linear local VRAM | RM object fd → NVKMS GEM → PRIME | R8, RG88 |
+| Other NVIDIA GPU, default | Block-linear RM system memory | RM object fd → NVKMS GEM → PRIME | R8, RG88 |
+| Other NVIDIA GPU, linear-only | Linear RM system memory | RM object fd → NVKMS GEM → PRIME | R8, RG88 |
+| Foreign (Intel) | Linear shared system pages | NVIDIA DRM userspace GEM → PRIME → i915 | R8, GR88 |
 
-All three linear paths use one DMA-BUF with modifier zero.
+Linear exports use one DMA-BUF with modifier zero; block-linear exports use
+the shared NVIDIA modifier.
 
-**Between NVIDIA GPUs**, the source GPU writes directly into coherent
-`RM_MEMORY_SYSTEM` pages. Its DRM node exports the allocation through
-NVKMS. The destination EGL device samples the linear planes. On
-470.256.02, both directions failed with `EGL_BAD_ALLOC` on the first R8
-image when using the userspace GEM path. Exporting linear VRAM through
-NVKMS allowed import but returned incorrect luma bytes in both directions.
-These results establish a system-memory path for this pair of cards.
-Peer-to-peer VRAM access remains unverified.
+**Between NVIDIA GPUs**, the block-linear path writes the same layout into
+system memory for producer and consumer. Local VRAM export through NVKMS
+imported on the other card returned incorrect pixels on 470.256.02, and
+the userspace GEM path failed with `EGL_BAD_ALLOC`; both remain unsuitable
+for this pair. Both block-linear directions between the GTX 1060 and GTX 760
+matched all six 640×360 MPEG-2 I/P and I/P/B fixtures on R470.256.02
+(36 frames each), using C1B5 for NVDEC and MSPPP for Kepler. Peer-to-peer
+VRAM access remains unverified.
 
 **For Intel**, the NVKMS route for
 RM-allocated system memory failed when i915 requested the scatterlist.
@@ -678,10 +687,27 @@ buffers, advances the sequence, dispatches all stages and waits once for
 MSPPP. Adding a codec with the same protocol requires no dispatch branch in
 `mspdec.c`.
 
-The copy path uses the RM class identifier C1B5 on Pascal and CAB5 on
-Blackwell. Keep class differences handled by `rm_profile` in the same
-implementation. Both paths share the hardware-independent VA adapter
+The copy path uses the RM class identifier A0B5 on Kepler, C1B5 on Pascal
+and CAB5 on Blackwell. Keep class differences handled by `rm_profile` in the
+same implementation. Both paths share the hardware-independent VA adapter
 `va/decode/mpeg2.c`.
+
+Layouts carry an explicit `image_kind` and `gob_height` (the modifier's log2
+GOBs per block), so block-linear settings survive modifier invalidation on
+private images. A device-owned `nv_copy_context` owns the copy channel and
+accepts region lists plus optional wait and caller-supplied completion fences
+(the decoder uses slots on its own completion semaphore). It derives
+per-plane pitches, offsets, source origins, block setup and CAB5 `KIND_BPP`
+from the two layouts and emits one transfer per plane, acquiring the wait
+fence before the first launch and releasing completion only on the final
+plane. The decoder records that completion as its job fence; surfaces retain
+the latest write fence. `vaSyncSurface` waits on that surface fence, and a
+future asynchronous `vaGetImage` acquires the same source fence and waits on
+its own destination copy fence. A linear-to-block-to-linear cropped round
+trip with padded rows and chained completion fences was verified on the RTX
+5070, GTX 1060 with C1B5 and GTX 760 with A0B5. The GTX 1060 cross-GPU
+MPEG-2 check also verified NVDEC block-linear → linear detiling through C1B5
+for all six I/P and I/P/B fixtures with byte-exact EGL comparison.
 
 ### Decoder object and operations
 
@@ -1112,9 +1138,14 @@ the last writer and writes after all readers and the last writer, in one
 consistent order. Publish reservations before unlocking and cancel them
 on pre-submit failure. Retire only the matching generation. Keep a durable
 completion record for every waiter before recycling a slot. The
-[RM wait](../src/va/rm/semaphore.c) tests equality, so a waiter can miss
-its value if a newer job overwrites the semaphore. Handle counter wrap.
-The timeline and fence sketches above apply to this stage.
+[RM wait](../src/va/rm/semaphore.c) accepts newer values with wrap-aware
+ordering, but a fence still retains its timeline reference and a written
+value cannot be overwritten while a waiter may still observe it. The
+timeline and fence sketches above apply to this stage. Surfaces already
+record their latest write fence: `vaSyncSurface` waits on it, while
+`vaGetImage` will acquire that same fence before copying and wait on its own
+copy-completion fence before returning CPU-visible pixels. A late conversion
+to presentation storage is itself a write and updates the surface fence.
 
 ## Destruction and failure paths
 
@@ -1317,8 +1348,8 @@ padded pool and early export.
 | GPU | Driver | NVDEC | NV12 modifier |
 |---|---|---|---|
 | GeForce GTX 760 → GTX 760 | 470.256.02 | `95B1` + `95B2` + `90B3` | `0x03000000004fe011` local VRAM |
-| GeForce GTX 760 → GTX 1060 | 470.256.02 | `95B1` + `95B2` + `90B3` | Linear RM system memory |
-| GeForce GTX 1060 → GTX 760 | 470.256.02 | `C2B0` + `C1B5` | Linear RM system memory |
+| GeForce GTX 760 → GTX 1060 | 470.256.02 | `95B1` + `95B2` + `90B3` | Block-linear RM system memory, modifier `0x03000000004fe011` |
+| GeForce GTX 1060 → GTX 760 | 470.256.02 | `C2B0` + `C1B5` | Block-linear RM system memory, modifier `0x03000000004fe011` |
 | GeForce GTX 760 → Intel HD 4600 | 470.256.02 | `95B1` + `95B2` + `90B3` | Linear system memory |
 | GeForce GTX 1060 → Intel HD 4600 | 470.256.02 | `C2B0` + `C1B5` | Linear system memory |
 | GeForce GTX 1060 6GB | 470.256.02 | `C2B0` | `0x03000000004fe011` |

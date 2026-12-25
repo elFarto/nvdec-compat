@@ -8,7 +8,6 @@
 
 #include <classes/video/clc9b0.h>
 
-#include "copy_c1b5.h"
 #include "drm/layout.h"
 #include "layout.h"
 #include "nvdec.h"

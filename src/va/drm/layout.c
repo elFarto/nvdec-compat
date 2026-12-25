@@ -200,6 +200,8 @@ int nv_layout_build(const nv_layout_params* params, uint32_t width, uint32_t hei
    layout.fourcc = fourcc;
    layout.plane_count = format->plane_count;
    layout.object_count = 1;
+   layout.image_kind = NV_IMAGE_LINEAR;
+   layout.gob_height = 0;
 
    uint64_t pitch_align = params->pitch_alignment ? params->pitch_alignment : 1;
    uint64_t row_align = params->row_alignment ? params->row_alignment : 1;
@@ -252,7 +254,7 @@ int nv_layout_build(const nv_layout_params* params, uint32_t width, uint32_t hei
 
 bool nv_layout_valid(const nv_layout* layout) {
    return layout && layout->width && layout->height && layout->object_count == 1 && layout->plane_count && layout->plane_count <= 4 && layout->image_size &&
-          layout->image_size <= layout->allocation_size;
+          layout->image_size <= layout->allocation_size && (unsigned)layout->image_kind <= (unsigned)NV_IMAGE_MSPDEC_FIELDS && layout->gob_height <= 5;
 }
 
 /* Compare plane geometry independently of tiling for detile copies. */

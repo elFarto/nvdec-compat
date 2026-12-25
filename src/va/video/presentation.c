@@ -17,12 +17,16 @@ void nv_presentation_init(nv_presentation_policy* policy, const rm_device* dev, 
        .path = NV_PRESENT_GENERIC,
        .tiled_modifier = DRM_FORMAT_MOD_LINEAR,
    };
-   if (mode != NV_PRESENTATION_SAME_GPU || (profile->kind == RM_PROFILE_KEPLER && profile->presentation_class != GF100_MSPPP)) {
+   bool same_gpu = consumer && mode == NV_PRESENTATION_SAME_GPU && consumer->gpu_id == dev->card.gpu_id;
+   bool other_nvidia = consumer && mode == NV_PRESENTATION_OTHER_NVIDIA && consumer->gpu_id != dev->card.gpu_id;
+   if (mode == NV_PRESENTATION_FOREIGN || (mode == NV_PRESENTATION_OTHER_NVIDIA && !consumer) ||
+       (profile->kind == RM_PROFILE_KEPLER && profile->presentation_class != GF100_MSPPP)) {
       policy->path = NV_PRESENT_LINEAR_420;
-   } else if (consumer && consumer->gpu_id == dev->card.gpu_id && profile->decoder &&
+   } else if ((same_gpu || other_nvidia) && profile->decoder &&
               (!profile->reconstruction_class || profile->presentation_class == GF100_MSPPP)) {
       policy->path = NV_PRESENT_TILED_420;
-      policy->split_planes = split_planes && profile->virtual_ranges;
+      /* Split-plane export is a same-GPU Vulkan import workaround. */
+      policy->split_planes = split_planes && profile->virtual_ranges && same_gpu;
       policy->tiled_modifier = DRM_FORMAT_MOD_NVIDIA_BLOCK_LINEAR_2D(0, consumer->sector_layout, consumer->page_kind_generation, consumer->generic_page_kind, 1);
    }
 }
@@ -62,7 +66,6 @@ int nv_presentation_default(const nv_presentation_policy* policy, const nv_surfa
       rows = (rows + 63u) & ~63u;
    }
    nv_surface_alloc req = {
-       .image_kind = NV_IMAGE_LINEAR,
        .kind = RM_MEMORY_KIND_LOCAL,
        .alignment = params.allocation_alignment,
        .memory_flags = RM_MEMORY_IMAGE | RM_MEMORY_PERSISTENT | RM_MEMORY_CONTIGUOUS | RM_MEMORY_IGNORE_BANK,
@@ -79,19 +82,24 @@ int nv_presentation_default(const nv_presentation_policy* policy, const nv_surfa
    }
    req.layout.allocation_size = (req.layout.allocation_size + 0xffffu) & ~0xffffull;
    if (path == NV_PRESENT_TILED_420) {
-      req.image_kind = NV_IMAGE_BLOCK_LINEAR;
+      req.layout.image_kind = NV_IMAGE_BLOCK_LINEAR;
+      req.layout.gob_height = (uint8_t)(modifier & 0xf);
       req.split_planes = policy->split_planes;
+   }
+   if (policy->mode == NV_PRESENTATION_OTHER_NVIDIA) {
+      /* Both NVIDIA GPUs share the block-linear modifier, but local VRAM
+       * cannot be imported across this pair. The producer writes the
+       * block-linear layout into RM system memory and the consumer's EGL
+       * imports it with the same modifier. RM rejects the block-linear
+       * allocation format on system memory, so use normal system flags. */
+      req.kind = RM_MEMORY_KIND_SYSTEM;
+      req.memory_flags = RM_MEMORY_NONCONTIGUOUS | RM_MEMORY_CACHED;
+   } else if (path == NV_PRESENT_TILED_420) {
       req.memory_flags |= RM_MEMORY_BLOCK_LINEAR;
-   } else if (path == NV_PRESENT_LINEAR_420) {
-      /* R470 NVIDIA EGL imports RM system memory through NVKMS. i915
-       * needs the scatterlist provided by a userspace GEM object. */
-      if (policy->mode == NV_PRESENTATION_OTHER_NVIDIA) {
-         req.kind = RM_MEMORY_KIND_SYSTEM;
-         req.memory_flags = RM_MEMORY_NONCONTIGUOUS | RM_MEMORY_CACHED;
-      } else if (policy->mode == NV_PRESENTATION_FOREIGN) {
-         req.kind = RM_MEMORY_KIND_SHARED;
-         req.memory_flags = 0;
-      }
+   } else if (path == NV_PRESENT_LINEAR_420 && policy->mode == NV_PRESENTATION_FOREIGN) {
+      /* i915 needs the scatterlist provided by a userspace GEM object. */
+      req.kind = RM_MEMORY_KIND_SHARED;
+      req.memory_flags = 0;
    }
    *out = req;
    return 0;
@@ -112,9 +120,9 @@ void nv_presentation_surface_usage(const nv_presentation_policy* policy, nv_surf
    if (nv_presentation_default(policy, &surface, &alloc)) {
       return;
    }
-   if (alloc.kind != RM_MEMORY_KIND_LOCAL || alloc.image_kind != NV_IMAGE_BLOCK_LINEAR) {
-      /* Only local block-linear presentation storage can serve a decoder
-       * directly. System-memory and pitch-linear placement cannot. */
+   if (alloc.kind != RM_MEMORY_KIND_LOCAL || alloc.layout.image_kind != NV_IMAGE_BLOCK_LINEAR) {
+      /* Only local block-linear presentation storage can be shared directly
+       * with the decoder. Other placements require a conversion copy. */
       desc->usage &= ~(NV_SURFACE_USAGE_DECODE | NV_SURFACE_USAGE_REFERENCE);
    }
 }
@@ -151,7 +159,7 @@ int nv_presentation_export_locked(nv_surface_storage* storage, int drm_fd, nv_la
    if (!storage || !storage->spec.exportable) {
       return -EINVAL;
    }
-   bool tiled = storage->spec.image_kind == NV_IMAGE_BLOCK_LINEAR;
+   bool tiled = storage->spec.layout.image_kind == NV_IMAGE_BLOCK_LINEAR;
    uint32_t count = storage->spec.split_planes ? 2 : 1;
    for (uint32_t i = 0; i < count; ++i) {
       nv_surface_object* obj = &storage->objects[i];

@@ -137,6 +137,7 @@ VAStatus nv_va_context_pool_create(nv_driver* drv, VAConfigID config_id, uint32_
    obj->decoder = (nv_decoder){
        .ops = drv->profiles.backend[config.desc.codec],
        .dev = drv->rm,
+       .copy = &drv->copy,
    };
    if (!obj->codec || !obj->decoder.ops) {
       nv_va_context_free(obj);

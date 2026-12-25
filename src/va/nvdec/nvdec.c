@@ -1,5 +1,5 @@
 #include "nvdec.h"
-#include "copy_c1b5.h"
+#include "copy.h"
 #include "layout.h"
 #include "rm/video_classes.h"
 
@@ -7,7 +7,6 @@
 #include <errno.h>
 
 #include <class/cl2080.h>
-#include <classes/dma-copy/clc1b5.h>
 #include <classes/video/clc9b0.h>
 
 bool nvdec_probe_nv12(const rm_profile* profile, bool cross_gpu) {
@@ -40,18 +39,23 @@ int nvdec_plan_semiplanar(const nv_decoder* dec, const nv_picture* pic, const nv
        (layout->planes[1].padded_rows & 31)) {
       return -ENOTSUP;
    }
-   if (dst->image_kind == NV_IMAGE_BLOCK_LINEAR) {
+   if (dst->layout.image_kind == NV_IMAGE_BLOCK_LINEAR) {
       /* The DRM device supplies sector and page kind. The picture setup
        * requires uncompressed two-GOB blocks for both planes. */
       const uint64_t fixed = DRM_FORMAT_MOD_NVIDIA_BLOCK_LINEAR_2D(0, 0, 0, 0, 1);
       const uint64_t variable = DRM_FORMAT_MOD_NVIDIA_BLOCK_LINEAR_2D(0, 7, 3, 255, 1) ^ fixed;
-      if (dst->kind != RM_MEMORY_KIND_LOCAL || !(dst->memory_flags & RM_MEMORY_BLOCK_LINEAR) || (layout->modifier & ~variable) != fixed) {
+      if ((layout->modifier & ~variable) != fixed) {
          return -ENOTSUP;
       }
-      *out = (nv_decode_plan){.reconstruction = *dst, .output = NV_OUTPUT_DIRECT};
-      return 0;
+      if (dst->kind == RM_MEMORY_KIND_LOCAL) {
+         if (!(dst->memory_flags & RM_MEMORY_BLOCK_LINEAR)) {
+            return -ENOTSUP;
+         }
+         *out = (nv_decode_plan){.reconstruction = *dst, .output = NV_OUTPUT_DIRECT};
+         return 0;
+      }
    }
-   if (fourcc != DRM_FORMAT_NV12 || !c1b5_supports_nv12(&dec->dev->profile, dst)) {
+   if (fourcc != DRM_FORMAT_NV12 || !nv_copy_supports_nv12(&dec->dev->profile, dst)) {
       return -ENOTSUP;
    }
    *out = (nv_decode_plan){
@@ -145,40 +149,126 @@ int nvdec_open(nv_decoder* dec, uint32_t application) {
    return nvdec_open_desc(dec, application, NULL);
 }
 
+static int full_copy_rect(const nv_image_view* view, nv_rect* rect) {
+   if (!view->layout) {
+      return -EINVAL;
+   }
+   *rect = (nv_rect){
+       .x = 0,
+       .y = 0,
+       .width = view->layout->width,
+       .height = view->layout->height,
+   };
+   return 0;
+}
+
+static int build_copy_regions(const nv_bindings* bindings, nv_copy_region* regions, unsigned* count) {
+   *count = 0;
+   bool copy_display = bindings->output == NV_OUTPUT_COPY;
+   if (bindings->clean_output == NV_OUTPUT_COPY) {
+      nv_rect rect;
+      int rc = full_copy_rect(&bindings->target, &rect);
+      if (rc) {
+         return rc;
+      }
+      regions[(*count)++] = (nv_copy_region){
+          .src = &bindings->target,
+          .dst = &bindings->clean_presentation,
+          .rect = rect,
+      };
+   }
+   if (copy_display) {
+      const nv_image_view* source = bindings->display.size ? &bindings->display : &bindings->target;
+      nv_rect rect;
+      int rc = full_copy_rect(source, &rect);
+      if (rc) {
+         return rc;
+      }
+      regions[(*count)++] = (nv_copy_region){
+          .src = source,
+          .dst = &bindings->presentation,
+          .rect = rect,
+      };
+   }
+   return 0;
+}
+
 int nvdec_submit(nv_decoder* dec, const nv_cmd_writer* writer, const nv_bindings* bindings) {
    uint32_t value = dec->sequence + 1;
-   uint32_t words[64];
-   nv_cmd_writer copy;
-   channel_writer_init(&copy, words, sizeof words / sizeof *words);
-   if (bindings->output == NV_OUTPUT_COPY || bindings->clean_output == NV_OUTPUT_COPY) {
-      int rc = c1b5_prepare_copy(dec, &copy, bindings, value);
+   nv_fence_clear(&dec->completion);
+
+   bool needs_copy = bindings->output == NV_OUTPUT_COPY || bindings->clean_output == NV_OUTPUT_COPY;
+   nv_copy_region regions[2];
+   unsigned region_count = 0;
+   if (needs_copy) {
+      if (!dec->copy) {
+         return -ENOTSUP;
+      }
+      int rc = build_copy_regions(bindings, regions, &region_count);
       if (rc) {
          return rc;
       }
    }
+
    int rc = channel_submit_with_release(dec->channel, writer->words, writer->count, NVDEC_SUBCHANNEL, NV_SEM_METHOD_VIDEO, dec->done, NVDEC_DECODED, value);
    if (rc) {
       /* Nothing was queued; keep the channel for a later frame. */
       return rc;
    }
    dec->sequence = value;
+
+   nv_fence decoded = {0}, copy_done = {0}, final = {0};
+   rc = nv_fence_assign(&decoded, dec->done, NVDEC_DECODED, value);
    bool copy_queued = false;
-   if (copy.count) {
-      rc = channel_submit(dec->present, copy.words, copy.count);
+   if (rc) {
+      nv_channel* queued[] = {dec->channel};
+      nv_decoder_cancel(dec, queued, 1);
+      return rc;
+   }
+   if (needs_copy) {
+      rc = nv_fence_assign(&copy_done, dec->done, NVDEC_COPIED, value);
+      if (!rc) {
+         rc = nv_copy_submit(dec->copy, regions, region_count, &decoded, &copy_done);
+      }
       if (!rc) {
          copy_queued = true;
-      } else {
-         /* Reconstruction is already running on NVDEC. */
+         rc = nv_fence_copy(&final, &copy_done);
+      }
+      nv_fence_clear(&copy_done);
+   } else {
+      rc = nv_fence_copy(&final, &decoded);
+   }
+   nv_fence_clear(&decoded);
+   if (rc) {
+      if (copy_queued) {
+         int copy_rc = nv_copy_cancel(dec->copy);
          nv_channel* queued[] = {dec->channel};
          nv_decoder_cancel(dec, queued, 1);
-         return rc;
+         if (copy_rc) {
+            dec->quarantined = true;
+         }
+      } else {
+         nv_channel* queued[] = {dec->channel};
+         nv_decoder_cancel(dec, queued, 1);
       }
+      return rc;
    }
-   unsigned slot = copy_queued ? NVDEC_COPIED : NVDEC_DECODED;
-   rc = rm_semaphore_wait(dec->done, slot, value, 2000);
+
+   rc = nv_fence_wait(&final, 2000);
+   if (!rc) {
+      rc = nv_fence_assign(&dec->completion, final.semaphore, final.slot, final.value);
+   }
+   nv_fence_clear(&final);
    if (rc) {
-      nv_channel* queued[] = {dec->channel, copy_queued ? dec->present : NULL};
-      nv_decoder_cancel(dec, queued, copy_queued ? 2 : 1);
+      int copy_rc = 0;
+      if (copy_queued) {
+         copy_rc = nv_copy_cancel(dec->copy);
+      }
+      nv_channel* queued[] = {dec->channel};
+      nv_decoder_cancel(dec, queued, 1);
+      if (copy_rc) {
+         dec->quarantined = true;
+      }
    }
    return rc;
 }

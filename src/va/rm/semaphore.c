@@ -138,6 +138,22 @@ int rm_semaphore_write(rm_semaphore* semaphore, uint32_t slot, uint32_t value) {
    return 0;
 }
 
+static bool reached(uint32_t current, uint32_t value) {
+   return (int32_t)(current - value) >= 0;
+}
+
+int rm_semaphore_complete(const rm_semaphore* semaphore, uint32_t slot, uint32_t value, bool* complete) {
+   if (!complete) {
+      return -EINVAL;
+   }
+   volatile uint32_t* ptr = slot_ptr(semaphore, slot);
+   if (!ptr) {
+      return -EINVAL;
+   }
+   *complete = reached(__atomic_load_n(ptr, __ATOMIC_ACQUIRE), value);
+   return 0;
+}
+
 int rm_semaphore_wait(rm_semaphore* semaphore, uint32_t slot, uint32_t value, uint32_t timeout_ms) {
    volatile uint32_t* ptr = slot_ptr(semaphore, slot);
    if (!ptr) {
@@ -150,7 +166,7 @@ int rm_semaphore_wait(rm_semaphore* semaphore, uint32_t slot, uint32_t value, ui
    clock_gettime(CLOCK_MONOTONIC, &start);
    const struct timespec interval = {.tv_nsec = 1000000};
    for (;;) {
-      if (__atomic_load_n(ptr, __ATOMIC_ACQUIRE) == value) {
+      if (reached(__atomic_load_n(ptr, __ATOMIC_ACQUIRE), value)) {
          return 0;
       }
       struct timespec now = {0};

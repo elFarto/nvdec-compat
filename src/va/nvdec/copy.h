@@ -1,0 +1,40 @@
+#ifndef NV_COPY_H
+#define NV_COPY_H
+
+#include <pthread.h>
+
+#include "video/decoder.h"
+#include "video/fence.h"
+
+enum { NV_COPY_MAX_REGIONS = 4 };
+
+typedef struct nv_copy_region {
+   const nv_image_view* src;
+   const nv_image_view* dst;
+   nv_rect rect;
+} nv_copy_region;
+
+/* Device-owned DMA copy channel. Submissions are serialized on the channel;
+ * wait is acquired before the first transfer and done is released by the
+ * final plane launch. Fence points are owned and allocated by the caller. */
+typedef struct nv_copy_context {
+   rm_device* dev;
+   pthread_mutex_t lock;
+   nv_channel* channel;
+   bool quarantined;
+} nv_copy_context;
+
+bool nv_copy_class_supported(uint32_t copy_class);
+bool nv_copy_supports_nv12(const rm_profile* profile, const nv_surface_alloc* dst);
+int nv_copy_init(nv_copy_context* ctx, rm_device* dev);
+void nv_copy_close(nv_copy_context* ctx);
+int nv_copy_submit(nv_copy_context* ctx, const nv_copy_region* regions, unsigned count, const nv_fence* wait,
+                   const nv_fence* done);
+int nv_copy_cancel(nv_copy_context* ctx);
+bool nv_copy_context_quarantined(const nv_copy_context* ctx);
+
+/* Internal encoder used by the copy context and packet unit tests. */
+int nv_copy_encode_regions(const rm_profile* profile, nv_cmd_writer* writer, const nv_copy_region* regions, unsigned count,
+                           uint64_t done_address, uint32_t done_value, bool release);
+
+#endif

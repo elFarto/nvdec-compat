@@ -10,6 +10,7 @@
 #include "config.h"
 #include "gpu_select.h"
 #include "pool.h"
+#include "nvdec/copy.h"
 #include "rm/decode_caps.h"
 #include "rm/device.h"
 #include "surface.h"
@@ -23,6 +24,7 @@ typedef struct nv_driver {
    const char* gpu_source;
 
    rm_device* rm;
+   nv_copy_context copy;
    nv_va_profiles profiles;
    nv_va_pool configs, contexts, buffers;
    nv_va_surface_pool surfaces;
