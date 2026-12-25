@@ -10,7 +10,11 @@ void nv_va_buffer_free(void* object) {
    if (!buffer) {
       return;
    }
-   free(buffer->data);
+   if (buffer->storage) {
+      surface_storage_unref(buffer->storage);
+   } else {
+      free(buffer->data);
+   }
    pthread_mutex_destroy(&buffer->lock);
    free(buffer);
 }
@@ -63,6 +67,37 @@ VAStatus nv_va_buffer_pool_create(nv_driver* drv, VAContextID context, VABufferT
    if (nv_va_pool_get(&drv->contexts, context)) {
       status = nv_va_pool_insert(drv, &drv->buffers, buffer, buf_id);
    }
+   pthread_mutex_unlock(&drv->lock);
+   if (status != VA_STATUS_SUCCESS) {
+      nv_va_buffer_free(buffer);
+   }
+   return status;
+}
+
+VAStatus nv_va_buffer_pool_create_image(nv_driver* drv, nv_surface_storage* storage, uint32_t size, VABufferID* buf_id) {
+   if (!drv || !storage || !storage->cpu.ptr || !size || !buf_id) {
+      return VA_STATUS_ERROR_INVALID_PARAMETER;
+   }
+   nv_va_buffer* buffer = calloc(1, sizeof *buffer);
+   if (!buffer) {
+      return VA_STATUS_ERROR_ALLOCATION_FAILED;
+   }
+   if (pthread_mutex_init(&buffer->lock, NULL)) {
+      free(buffer);
+      return VA_STATUS_ERROR_ALLOCATION_FAILED;
+   }
+   buffer->context = VA_INVALID_ID;
+   buffer->type = VAImageBufferType;
+   buffer->size = size;
+   buffer->count = 1;
+   buffer->capacity = 1;
+   buffer->data = storage->cpu.ptr;
+   buffer->storage = storage;
+   surface_storage_ref(storage);
+
+   VAStatus status;
+   pthread_mutex_lock(&drv->lock);
+   status = nv_va_pool_insert(drv, &drv->buffers, buffer, buf_id);
    pthread_mutex_unlock(&drv->lock);
    if (status != VA_STATUS_SUCCESS) {
       nv_va_buffer_free(buffer);

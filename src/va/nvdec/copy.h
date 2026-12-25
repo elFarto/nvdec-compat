@@ -21,6 +21,8 @@ typedef struct nv_copy_context {
    rm_device* dev;
    pthread_mutex_t lock;
    nv_channel* channel;
+   rm_semaphore* timeline;
+   uint32_t sequence;
    bool quarantined;
 } nv_copy_context;
 
@@ -28,6 +30,7 @@ bool nv_copy_class_supported(uint32_t copy_class);
 bool nv_copy_supports_nv12(const rm_profile* profile, const nv_surface_alloc* dst);
 int nv_copy_init(nv_copy_context* ctx, rm_device* dev);
 void nv_copy_close(nv_copy_context* ctx);
+int nv_copy_reserve_fence(nv_copy_context* ctx, nv_fence* fence);
 int nv_copy_submit(nv_copy_context* ctx, const nv_copy_region* regions, unsigned count, const nv_fence* wait,
                    const nv_fence* done);
 int nv_copy_cancel(nv_copy_context* ctx);

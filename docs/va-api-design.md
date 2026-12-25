@@ -701,9 +701,9 @@ per-plane pitches, offsets, source origins, block setup and CAB5 `KIND_BPP`
 from the two layouts and emits one transfer per plane, acquiring the wait
 fence before the first launch and releasing completion only on the final
 plane. The decoder records that completion as its job fence; surfaces retain
-the latest write fence. `vaSyncSurface` waits on that surface fence, and a
-future asynchronous `vaGetImage` acquires the same source fence and waits on
-its own destination copy fence. A linear-to-block-to-linear cropped round
+the latest write fence. `vaSyncSurface` waits on that surface fence, and
+`vaGetImage` acquires the same source fence and waits on its own destination
+copy or CPU-copy completion. A linear-to-block-to-linear cropped round
 trip with padded rows and chained completion fences was verified on the RTX
 5070, GTX 1060 with C1B5 and GTX 760 with A0B5. The GTX 1060 cross-GPU
 MPEG-2 check also verified NVDEC block-linear → linear detiling through C1B5
@@ -1074,13 +1074,27 @@ to be non-success; any such result disables direct mapping.
 The older driver's `vaGetImage` is not directly portable: it copies from
 CUDA arrays with `cuMemcpy2D` and assumes matching image/surface formats.
 Its NV12-to-ARGB conversion belongs to the VideoProc path, not the image
-API. Our driver currently advertises only NV12 images, so `vaGetImage`
-needs a plane-preserving NV12 copy, not colour conversion. The copy engine
-already performs block-linear NV12 to pitch-linear NV12 with C1B5 on Pascal
-and CAB5 on Blackwell. Implementation should choose image backing that the
-copy engine can write and map (`RM_MEMORY_KIND_SYSTEM` with CPU mapping),
-validate format/rectangle/layout, and leave `vaPutImage`, `vaDeriveImage`
-and subpictures unsupported.
+API. The implemented image path is plane-preserving and matching-format
+only: NV12, P010, P012, NV16/P208, P210 and P212 are exposed when supported
+by the device; a format mismatch returns `VA_STATUS_ERROR_INVALID_IMAGE_FORMAT`.
+
+A `VAImage` is a tightly packed pitch-linear `RM_MEMORY_KIND_SYSTEM`
+buffer with a CPU mapping, described by its `VAImage` pitches, offsets and
+`data_size`. `vaCreateImage` creates the backing and a `VAImageBufferType`
+buffer sharing that storage. `vaGetImage` waits on the surface's
+`last_write` fence and chooses:
+
+- CPU row copies when presentation is linear system/shared memory,
+- the device copy context when presentation is block-linear or local VRAM,
+  acquiring the source fence and waiting on the copy completion fence.
+
+The destination is always anchored at the image origin and uses the copy
+context's rectangle support for crops; no staging allocation or per-codec
+MSPPP recipe is required. `vaDestroyImage`, `vaMapBuffer`/`vaUnmapBuffer`
+and image buffer info are wired to the image backing. `vaPutImage`,
+`vaDeriveImage` and subpictures remain unsupported. `tests/check-va-image.sh`
+covers FFmpeg `hwdownload` against software references for NV12, P010 and
+P012, including split-plane NV12, and matched on the RTX 5070.
 
 ## One picture, from submission to reuse
 
@@ -1138,14 +1152,16 @@ the last writer and writes after all readers and the last writer, in one
 consistent order. Publish reservations before unlocking and cancel them
 on pre-submit failure. Retire only the matching generation. Keep a durable
 completion record for every waiter before recycling a slot. The
-[RM wait](../src/va/rm/semaphore.c) accepts newer values with wrap-aware
-ordering, but a fence still retains its timeline reference and a written
+[RM wait](../src/va/rm/semaphore.c) and GPU semaphore acquires use
+greater-or-equal comparisons (wrap-aware on CA6F/C56F), but a fence still
+retains its timeline reference and a written
 value cannot be overwritten while a waiter may still observe it. The
-timeline and fence sketches above apply to this stage. Surfaces already
-record their latest write fence: `vaSyncSurface` waits on it, while
-`vaGetImage` will acquire that same fence before copying and wait on its own
-copy-completion fence before returning CPU-visible pixels. A late conversion
-to presentation storage is itself a write and updates the surface fence.
+timeline and fence sketches above apply to this stage. Surface and image
+objects already record their latest write fence: `vaSyncSurface` waits on
+the surface fence, while `vaGetImage` acquires it before copying and waits
+on its own image/copy completion fence before returning CPU-visible pixels.
+A late conversion to presentation storage is itself a write and updates the
+surface fence.
 
 ## Destruction and failure paths
 

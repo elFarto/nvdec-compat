@@ -123,7 +123,9 @@ int channel_encode_semaphore(nv_channel* ch, nv_cmd_writer* writer, uint32_t sub
             control = DRF_DEF(C06F, _SEMAPHORED, _OPERATION, _RELEASE) | DRF_DEF(C06F, _SEMAPHORED, _RELEASE_SIZE, _4BYTE) |
                       DRF_DEF(C06F, _SEMAPHORED, _RELEASE_WFI, _DIS);
          } else {
-            control = DRF_DEF(C06F, _SEMAPHORED, _OPERATION, _ACQUIRE) | DRF_DEF(C06F, _SEMAPHORED, _ACQUIRE_SWITCH, _ENABLED);
+            /* Timeline waits must pass when the semaphore already moved past
+             * the requested value, not only when it equals it. */
+            control = DRF_DEF(C06F, _SEMAPHORED, _OPERATION, _ACQ_GEQ) | DRF_DEF(C06F, _SEMAPHORED, _ACQUIRE_SWITCH, _ENABLED);
          }
          const uint32_t data[] = {
              (uint32_t)(address >> 32),
@@ -137,7 +139,8 @@ int channel_encode_semaphore(nv_channel* ch, nv_cmd_writer* writer, uint32_t sub
          /* CA6F shares this field layout with C56F; its stripped header omits
           * ACQUIRE_SWITCH_TSG. Enable it for acquires as vendor submissions do. */
          uint32_t execute = op == NV_SEM_RELEASE ? DRF_DEF(CA6F, _SEM_EXECUTE, _OPERATION, _RELEASE)
-                                                 : DRF_DEF(CA6F, _SEM_EXECUTE, _OPERATION, _ACQUIRE) | DRF_DEF(C56F, _SEM_EXECUTE, _ACQUIRE_SWITCH_TSG, _EN);
+                                                 : DRF_DEF(C56F, _SEM_EXECUTE, _OPERATION, _ACQ_CIRC_GEQ) |
+                                                       DRF_DEF(C56F, _SEM_EXECUTE, _ACQUIRE_SWITCH_TSG, _EN);
          const uint32_t data[] = {
              (uint32_t)address, (uint32_t)(address >> 32), value, 0, execute,
          };

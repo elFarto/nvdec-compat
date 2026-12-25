@@ -10,6 +10,7 @@
 #include "drm/fourcc.h"
 #include "export.h"
 #include "fourcc.h"
+#include "image.h"
 #include "log.h"
 
 static inline nv_driver* driver_from_context(VADriverContextP ctx) {
@@ -274,38 +275,12 @@ static VAStatus nv_va_put_surface(VADriverContextP ctx, VASurfaceID surface, voi
 
 static VAStatus nv_va_query_image_formats(VADriverContextP ctx, VAImageFormat* format_list, int* num_formats) {
    NV_VA_GET_DRIVER(ctx, drv);
-   if (!format_list || !num_formats) {
-      return VA_STATUS_ERROR_INVALID_PARAMETER;
-   }
-   /* FFmpeg also uses this list to select its hardware frame format. */
-   static const struct {
-      uint32_t drm_fourcc;
-      VAImageFormat format;
-   } image_formats[] = {
-       {DRM_FORMAT_NV12, {.fourcc = VA_FOURCC_NV12, .byte_order = VA_LSB_FIRST, .bits_per_pixel = 12}},
-       {DRM_FORMAT_P010, {.fourcc = VA_FOURCC_P010, .byte_order = VA_LSB_FIRST, .bits_per_pixel = 24, .depth = 10}},
-       {DRM_FORMAT_P012, {.fourcc = VA_FOURCC_P012, .byte_order = VA_LSB_FIRST, .bits_per_pixel = 24, .depth = 12}},
-       {DRM_FORMAT_NV16, {.fourcc = VA_FOURCC_P208, .byte_order = VA_LSB_FIRST, .bits_per_pixel = 16, .depth = 8}},
-       {DRM_FORMAT_P210, {.fourcc = VA_FOURCC_P210, .byte_order = VA_LSB_FIRST, .bits_per_pixel = 24, .depth = 10}},
-       {DRM_FORMAT_P212, {.fourcc = VA_FOURCC_P212, .byte_order = VA_LSB_FIRST, .bits_per_pixel = 24, .depth = 12}},
-   };
-   int count = 0;
-   for (size_t i = 0; i < sizeof image_formats / sizeof *image_formats; ++i) {
-      if (rm_profile_supports_fourcc(&drv->rm->profile, image_formats[i].drm_fourcc)) {
-         format_list[count++] = image_formats[i].format;
-      }
-   }
-   *num_formats = count;
-   return VA_STATUS_SUCCESS;
+   return nv_va_image_query_formats(&drv->rm->profile, format_list, num_formats);
 }
 
 static VAStatus nv_va_create_image(VADriverContextP ctx, VAImageFormat* format, int width, int height, VAImage* image) {
    NV_VA_GET_DRIVER(ctx, drv);
-   (void)format;
-   (void)width;
-   (void)height;
-   (void)image;
-   NV_VA_STUB();
+   return nv_va_image_create(drv, format, width, height, image);
 }
 
 static VAStatus nv_va_derive_image(VADriverContextP ctx, VASurfaceID surface, VAImage* image) {
@@ -317,8 +292,7 @@ static VAStatus nv_va_derive_image(VADriverContextP ctx, VASurfaceID surface, VA
 
 static VAStatus nv_va_destroy_image(VADriverContextP ctx, VAImageID image) {
    NV_VA_GET_DRIVER(ctx, drv);
-   (void)image;
-   NV_VA_STUB();
+   return nv_va_image_destroy(drv, image);
 }
 
 static VAStatus nv_va_set_image_palette(VADriverContextP ctx, VAImageID image, unsigned char* palette) {
@@ -330,13 +304,7 @@ static VAStatus nv_va_set_image_palette(VADriverContextP ctx, VAImageID image, u
 
 static VAStatus nv_va_get_image(VADriverContextP ctx, VASurfaceID surface, int x, int y, unsigned int width, unsigned int height, VAImageID image) {
    NV_VA_GET_DRIVER(ctx, drv);
-   (void)surface;
-   (void)x;
-   (void)y;
-   (void)width;
-   (void)height;
-   (void)image;
-   NV_VA_STUB();
+   return nv_va_image_get(drv, surface, x, y, width, height, image);
 }
 
 static VAStatus nv_va_put_image(VADriverContextP ctx, VASurfaceID surface, VAImageID image, int src_x, int src_y, unsigned int src_width,

@@ -26,7 +26,7 @@ typedef struct nv_driver {
    rm_device* rm;
    nv_copy_context copy;
    nv_va_profiles profiles;
-   nv_va_pool configs, contexts, buffers;
+   nv_va_pool configs, contexts, buffers, images;
    nv_va_surface_pool surfaces;
    struct nv_quarantine_node* quarantine; /* released after RM teardown */
    pthread_mutex_t export_lock;

@@ -84,6 +84,34 @@ bool nv_quarantine_add(nv_driver* drv, const nv_picture* pic, const nv_surface_u
    return true;
 }
 
+bool nv_quarantine_add_storages(nv_driver* drv, nv_surface_storage* const* storages, unsigned count) {
+   if (!drv || !storages || !count || count > 6) {
+      return false;
+   }
+   for (unsigned i = 0; i < count; ++i) {
+      if (!storages[i]) {
+         return false;
+      }
+   }
+   nv_quarantine_node* node = calloc(1, sizeof *node);
+   if (!node) {
+      NV_LOG(NV_LOG_ERROR, "failed to track quarantined copy storage; retaining until teardown");
+      return false;
+   }
+   for (unsigned i = 0; i < count; ++i) {
+      surface_storage_ref(storages[i]);
+   }
+   node->storage_count = count;
+   memcpy(node->storages, storages, count * sizeof *storages);
+
+   pthread_mutex_lock(&drv->lock);
+   node->next = drv->quarantine;
+   drv->quarantine = node;
+   pthread_mutex_unlock(&drv->lock);
+   NV_LOG(NV_LOG_ERROR, "quarantined failed copy until teardown (%u storage(s))", count);
+   return true;
+}
+
 void nv_quarantine_release_all(nv_driver* drv) {
    if (!drv) {
       return;

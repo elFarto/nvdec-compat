@@ -670,7 +670,7 @@ static int test_encoders(void)
                                       NV_SEM_METHOD_C06F, NV_SEM_ACQUIRE,
                                       address, 7));
     CHECK(writer.count == 5);
-    CHECK(words[4] == (DRF_DEF(C06F, _SEMAPHORED, _OPERATION, _ACQUIRE) |
+    CHECK(words[4] == (DRF_DEF(C06F, _SEMAPHORED, _OPERATION, _ACQ_GEQ) |
                        DRF_DEF(C06F, _SEMAPHORED, _ACQUIRE_SWITCH, _ENABLED)));
 
     channel_writer_init(&writer, words, sizeof words / sizeof *words);
@@ -682,7 +682,7 @@ static int test_encoders(void)
     CHECK(words[1] == (uint32_t)address);
     CHECK(words[2] == (uint32_t)(address >> 32));
     CHECK(words[3] == 5 && words[4] == 0);
-    CHECK(words[5] == (DRF_DEF(CA6F, _SEM_EXECUTE, _OPERATION, _ACQUIRE) |
+    CHECK(words[5] == (DRF_DEF(C56F, _SEM_EXECUTE, _OPERATION, _ACQ_CIRC_GEQ) |
                        DRF_DEF(C56F, _SEM_EXECUTE, _ACQUIRE_SWITCH_TSG, _EN)));
 
     channel_writer_init(&writer, words, sizeof words / sizeof *words);
@@ -788,7 +788,7 @@ static int test_copy_image_view(void)
     CHECK(words[0] == pb_inc(4, NVC1B5_SET_SRC_BLOCK_SIZE, 5));
     CHECK(DRF_VAL(C1B5, _SET_SRC_BLOCK_SIZE, _HEIGHT, words[1]) == 1);
     CHECK(DRF_VAL(C1B5, _SET_SRC_BLOCK_SIZE, _GOB_HEIGHT, words[1]) == 1);
-    CHECK(words[2] == 640 && words[3] == 360 && words[4] == 1 && words[5] == 0);
+    CHECK(words[2] == 640 && words[3] == 384 && words[4] == 1 && words[5] == 0);
     CHECK(words[6] == pb_inc(4, NVC1B5_SRC_ORIGIN_X, 2));
     CHECK(words[7] == 64 && words[8] == 32);
     CHECK(words[9] == pb_inc(4, NVC1B5_OFFSET_IN_UPPER, 8));
@@ -799,7 +799,7 @@ static int test_copy_image_view(void)
     CHECK(DRF_VAL(C1B5, _LAUNCH_DMA, _SRC_MEMORY_LAYOUT, words[19]) ==
           NVC1B5_LAUNCH_DMA_SRC_MEMORY_LAYOUT_BLOCKLINEAR);
     CHECK(words[20] == pb_inc(4, NVC1B5_SET_SRC_BLOCK_SIZE, 5));
-    CHECK(words[21] == words[1] && words[22] == 640 && words[23] == 180 &&
+    CHECK(words[21] == words[1] && words[22] == 640 && words[23] == 192 &&
           words[24] == 1 && words[25] == 0);
     CHECK(words[26] == pb_inc(4, NVC1B5_SRC_ORIGIN_X, 2));
     CHECK(words[27] == 64 && words[28] == 16);
@@ -2090,7 +2090,7 @@ static int test_mspdec_batches(void)
             CHECK(words[1] == (uint32_t)(slots[b - 1] >> 32));
             CHECK(words[2] == (uint32_t)slots[b - 1]);
             CHECK(words[3] == dec.sequence + 1);
-            CHECK(words[4] == (DRF_DEF(C06F, _SEMAPHORED, _OPERATION, _ACQUIRE) |
+            CHECK(words[4] == (DRF_DEF(C06F, _SEMAPHORED, _OPERATION, _ACQ_GEQ) |
                                DRF_DEF(C06F, _SEMAPHORED, _ACQUIRE_SWITCH,
                                        _ENABLED)));
             i += 5;

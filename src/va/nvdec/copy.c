@@ -170,8 +170,6 @@ static int copy_plane(const rm_profile* profile, nv_cmd_writer* writer, const nv
    uint32_t rows = ceil_div(rect.height, pf->y_divisor);
    uint32_t sx = rect.x / pf->x_divisor;
    uint32_t sy = rect.y / pf->y_divisor;
-   uint32_t src_height = ceil_div(src->layout->height, pf->y_divisor);
-   uint32_t dst_height = ceil_div(dst->layout->height, pf->y_divisor);
    if (!row_bytes || !rows || row_bytes > src_plane->pitch || row_bytes > dst_plane->pitch || sy + rows > src_plane->padded_rows ||
        rows > dst_plane->padded_rows) {
       return -EINVAL;
@@ -202,11 +200,13 @@ static int copy_plane(const rm_profile* profile, nv_cmd_writer* writer, const nv
    }
 
    int rc = 0;
+   /* SET_SRC/DST_WIDTH/HEIGHT describe the block-linear surface extent;
+    * LINE_LENGTH_IN/LINE_COUNT below describe the actual copied rectangle. */
    if (src_block) {
-      rc = write_block(profile, writer, false, src->layout, src_plane, src_height, origin_x, origin_y, bpp);
+      rc = write_block(profile, writer, false, src->layout, src_plane, src_plane->padded_rows, origin_x, origin_y, bpp);
    }
    if (!rc && dst_block) {
-      rc = write_block(profile, writer, true, dst->layout, dst_plane, dst_height, 0, 0, bpp);
+      rc = write_block(profile, writer, true, dst->layout, dst_plane, dst_plane->padded_rows, 0, 0, bpp);
    }
    if (rc) {
       return rc;
@@ -324,10 +324,17 @@ static int copy_open(nv_copy_context* ctx) {
       };
       rc = channel_set_engine(ctx->channel, COPY_SUBCHANNEL, profile->copy_class, &params, sizeof params, NULL);
    }
+   if (!rc) {
+      rc = rm_semaphore_create(&ctx->timeline, ctx->dev, 1);
+   }
    if (rc) {
       if (ctx->channel) {
          channel_destroy(ctx->channel);
          ctx->channel = NULL;
+      }
+      if (ctx->timeline) {
+         rm_semaphore_destroy(ctx->timeline);
+         ctx->timeline = NULL;
       }
    }
    return rc;
@@ -342,9 +349,42 @@ void nv_copy_close(nv_copy_context* ctx) {
       channel_destroy(ctx->channel);
       ctx->channel = NULL;
    }
+   if (ctx->timeline) {
+      rm_semaphore_destroy(ctx->timeline);
+      ctx->timeline = NULL;
+   }
+   ctx->sequence = 0;
    pthread_mutex_unlock(&ctx->lock);
    pthread_mutex_destroy(&ctx->lock);
    ctx->dev = NULL;
+}
+
+int nv_copy_reserve_fence(nv_copy_context* ctx, nv_fence* fence) {
+   if (!ctx || !ctx->dev || !fence) {
+      return -EINVAL;
+   }
+   pthread_mutex_lock(&ctx->lock);
+   int rc = 0;
+   if (ctx->quarantined) {
+      rc = -EIO;
+   } else if (!ctx->channel) {
+      rc = copy_open(ctx);
+   }
+   if (!rc && !nv_copy_class_supported(ctx->dev->profile.copy_class)) {
+      rc = -ENOTSUP;
+   }
+   if (!rc) {
+      uint32_t next = ctx->sequence + 1;
+      if (!next) {
+         next = 1;
+      }
+      rc = nv_fence_assign(fence, ctx->timeline, 0, next);
+      if (!rc) {
+         ctx->sequence = next;
+      }
+   }
+   pthread_mutex_unlock(&ctx->lock);
+   return rc;
 }
 
 int nv_copy_submit(nv_copy_context* ctx, const nv_copy_region* regions, unsigned count, const nv_fence* wait,
@@ -402,6 +442,11 @@ int nv_copy_cancel(nv_copy_context* ctx) {
       } else {
          channel_destroy(ctx->channel);
          ctx->channel = NULL;
+         if (ctx->timeline) {
+            rm_semaphore_destroy(ctx->timeline);
+            ctx->timeline = NULL;
+         }
+         ctx->sequence = 0;
       }
    }
    pthread_mutex_unlock(&ctx->lock);

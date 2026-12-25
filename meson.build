@@ -209,6 +209,7 @@ va_sources = files(
   'src/va/va/driver.c',
   'src/va/va/export.c',
   'src/va/va/export_desc.c',
+  'src/va/va/image.c',
   'src/va/va/gpu_select.c',
   'src/va/va/log.c',
   'src/va/va/quarantine.c',
