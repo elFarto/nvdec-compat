@@ -91,7 +91,7 @@ The same build directory also contains a direct VA-API driver, `nvidia_drv_video
 meson compile -C build va
 ```
 
-The driver requires NVIDIA DRM modesetting (`nvidia-drm.modeset=1`) and access for the browser user to the NVIDIA device nodes and DRM render node. It does not need to be installed system-wide; `LIBVA_DRIVERS_PATH` can select the module in the build directory.
+The driver requires NVIDIA DRM modesetting (`nvidia-drm.modeset=1`) and access for the browser user to the NVIDIA device nodes and DRM render node. It does not need to be installed system-wide; `LIBVA_DRIVERS_PATH` can select the module in the build directory. Firefox's RDD sandbox cannot read a module from the build tree, so either install it under the system VA driver directory or disable the RDD sandbox as described below.
 
 ### Firefox setup
 
@@ -105,7 +105,7 @@ Use a distribution Firefox package rather than a Snap or Flatpak build, which ma
 | `gfx.x11-egl.force-enabled` | `true` | Ensures Firefox uses EGL on X11. Test with `MOZ_X11_EGL=1` before setting it permanently. |
 | `widget.dmabuf.force-enabled` | `true` | Required on NVIDIA 470 series drivers for DMA-BUF display. |
 
-Launch Firefox from a terminal with the local driver selected. `LIBVA_DRIVERS_PATH` must be an absolute path:
+To load the driver straight from the build directory, launch Firefox from a terminal with an absolute `LIBVA_DRIVERS_PATH`:
 
 ```sh
 LIBVA_DRIVER_NAME=nvidia \
@@ -115,7 +115,17 @@ NV_LOG=info \
 firefox
 ```
 
-`MOZ_DISABLE_RDD_SANDBOX=1` lets the RDD process open the NVIDIA and DRM device nodes it needs for direct submission. Keep it on the Firefox command line rather than disabling the sandbox globally. On X11, add `MOZ_X11_EGL=1` for the first run to check that EGL works before changing `about:config`.
+`MOZ_DISABLE_RDD_SANDBOX=1` is needed for that local path only because the RDD process's sandbox broker denies opening `nvidia_drv_video.so` from a home or build directory. The sandbox already permits the `/dev/dri` and `/dev/nvidia*` device nodes needed for direct submission. To keep the RDD sandbox enabled, put the module in a system VA driver directory, for example:
+
+```sh
+driverdir=$(pkg-config --variable=driverdir libva)
+sudo install -Dm755 build/backend/nvidia_drv_video.so "$driverdir/nvidia_drv_video.so"
+LIBVA_DRIVER_NAME=nvidia NV_LOG=info firefox
+```
+
+This replaces the distribution's `nvidia_drv_video.so` in `driverdir`; back up the old file first. Paths under `/usr/lib` and `/usr/lib64` are readable by the RDD sandbox. On X11, add `MOZ_X11_EGL=1` for the first run to check that EGL works before changing `about:config`.
+
+To diagnose a sandbox failure, add `MOZ_SANDBOX_LOGGING=1` and `NV_LOG=debug`. Firefox prints denied opens from the broker, for example `SandboxBroker: denied op=open ... path=/home/.../build/backend/nvidia_drv_video.so`, followed by `libva info: va_openDriver() returns -1`; no `nv-va:` lines appear because the driver never loaded. The log is very verbose, so redirect stderr and grep for `SandboxBroker: denied`, `libva info:` and `nv-va:`.
 
 On Wayland, Firefox 162 can fail with `zwp_linux_buffer_params_v1 error 7` when `gfx.color_management.hdr` is set to `true`; the Linux default is `false`. That preference enables Firefox's native compositor and direct NV12 attachment. Mutter imports the chroma plane as `DRM_FORMAT_GR88`, which NVIDIA EGL rejects with `EGL_BAD_MATCH` because it only accepts `DRM_FORMAT_RG88`. Keep `gfx.color_management.hdr` at `false`, or set `gfx.webrender.compositor` to `false` if you need to keep the HDR preference, and restart Firefox. Firefox then uses its RGB WebRender path while still decoding through VA-API, with no Wayland protocol error. The same failure occurs with the distribution `nvidia_drv_video.so`, so it is not a driver regression. Newer Firefox builds contain the [NVIDIA YUV direct-composition workaround](https://bugzilla.mozilla.org/show_bug.cgi?id=2076178).
 
