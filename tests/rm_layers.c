@@ -1139,19 +1139,21 @@ static int test_surface(void)
                              desc.height, desc.fourcc, &layout));
     layout.modifier = 0x1234;
     nv_surface_alloc req = {
-        .kind = RM_MEMORY_KIND_LOCAL,
         .layout = layout,
-        .alignment = NV_LAYOUT_DEFAULT_ALLOCATION_ALIGNMENT,
-        .memory_flags = RM_MEMORY_IMAGE | RM_MEMORY_WRITE_COMBINE,
-        .exportable = true,
-        .cpu_map = true,
+        .placement = {
+            .kind = RM_MEMORY_KIND_LOCAL,
+            .alignment = NV_LAYOUT_DEFAULT_ALLOCATION_ALIGNMENT,
+            .memory_flags = RM_MEMORY_IMAGE | RM_MEMORY_WRITE_COMBINE,
+            .exportable = true,
+            .cpu_map = true,
+        },
     };
     pthread_mutex_lock(&surface->lock);
     CHECK_RC(surface_storage_alloc(&dev, &req, &surface->decode));
     nv_surface_storage *decode = surface->decode;
     CHECK(decode && decode->objects[0].memory && decode->objects[0].gpu.region.size == layout.allocation_size);
     CHECK(decode->objects[0].gpu.va && decode->cpu.ptr);
-    CHECK(decode->spec.layout.modifier == layout.modifier && decode->spec.exportable);
+    CHECK(decode->spec.layout.modifier == layout.modifier && decode->spec.placement.exportable);
     CHECK(surface->presentation == NULL);
     CHECK(fake.alloc_count == allocations + 1);
     CHECK((fake.last_local_params.flags &
@@ -1168,7 +1170,7 @@ static int test_surface(void)
     other.layout.allocation_size += 0x1000;
     CHECK(!surface_spec_matches(&decode->spec, &other));
     other = req;
-    other.kind = RM_MEMORY_KIND_SYSTEM;
+    other.placement.kind = RM_MEMORY_KIND_SYSTEM;
     CHECK(!surface_spec_matches(&decode->spec, &other));
     other = req;
     other.layout.modifier = 0x9999;
@@ -1178,7 +1180,7 @@ static int test_surface(void)
     CHECK(!surface_spec_matches(&decode->spec, &other));
     CHECK(decode->spec.layout.planes[1].offset == layout.planes[1].offset);
 
-    other.cpu_map = false;
+    other.placement.cpu_map = false;
     CHECK_RC(surface_storage_alloc(&dev, &other, &surface->presentation));
     CHECK(surface->presentation != decode && surface->decode == decode);
     CHECK(surface->presentation->objects[0].gpu.va && surface->presentation->objects[0].gpu.va != decode->objects[0].gpu.va);
@@ -1288,6 +1290,8 @@ static int test_decode_plans(void)
     nv_picture pic = { .coded = { 640, 360 } };
     nv_presentation_policy policy;
     nv_drm_device_info info = { .gpu_id = dev.card.gpu_id };
+    dec.drm_info = info;
+    dec.have_drm_info = true;
     nv_presentation_init(&policy, &dev, NV_PRESENTATION_SAME_GPU, &info, false);
     nv_bindings bindings;
     nv_decode_plan plan;
@@ -1359,6 +1363,78 @@ static int test_decode_plans(void)
     CHECK(pic.target->decode == pic.target->presentation && fake.alloc_count == allocations + 1);
     pthread_mutex_unlock(&pic.target->lock);
     surface_unref(pic.target);
+    pic.target = NULL;
+
+    /* A linear-only modifier list falls back to a copy destination rather
+     * than rejecting the surface. */
+    uint64_t linear_only[] = { DRM_FORMAT_MOD_LINEAR };
+    nv_surface_desc linear_desc = desc;
+    linear_desc.modifiers = linear_only;
+    linear_desc.modifier_count = 1;
+    CHECK_RC(surface_create(&dev, &linear_desc, &pic.target));
+    pthread_mutex_lock(&pic.target->lock);
+    CHECK_RC(nv_surface_plan_decode(&policy, &dec, &pic, &picture_plan));
+    CHECK(picture_plan.output == NV_OUTPUT_COPY);
+    CHECK(picture_plan.target.presentation.layout.modifier == DRM_FORMAT_MOD_LINEAR);
+    CHECK(picture_plan.target.presentation.layout.image_kind == NV_IMAGE_LINEAR);
+    CHECK(picture_plan.target.presentation.placement.kind == RM_MEMORY_KIND_LOCAL);
+    CHECK(picture_plan.target.reconstruction.layout.image_kind == NV_IMAGE_BLOCK_LINEAR);
+    CHECK(!picture_plan.target.reconstruction.placement.exportable);
+    pthread_mutex_unlock(&pic.target->lock);
+    surface_unref(pic.target);
+    pic.target = NULL;
+
+    /* Modern NVDEC accepts a range of block-linear GOB heights, so a client
+     * modifier list with a taller block can share decode and presentation. */
+    uint64_t h2_modifier = DRM_FORMAT_MOD_NVIDIA_BLOCK_LINEAR_2D(0, info.sector_layout, info.page_kind_generation,
+                                                                 info.generic_page_kind, 2);
+    uint64_t h2_modifiers[] = { h2_modifier };
+    nv_surface_desc h2_desc = desc;
+    h2_desc.modifiers = h2_modifiers;
+    h2_desc.modifier_count = 1;
+    CHECK_RC(surface_create(&dev, &h2_desc, &pic.target));
+    pthread_mutex_lock(&pic.target->lock);
+    CHECK_RC(nv_surface_plan_decode(&policy, &dec, &pic, &picture_plan));
+    CHECK(picture_plan.output == NV_OUTPUT_DIRECT);
+    CHECK(picture_plan.target.presentation.layout.gob_height == 2);
+    CHECK(picture_plan.target.presentation.layout.modifier == h2_modifier);
+    CHECK(picture_plan.target.decode_action == NV_STORAGE_SHARE);
+    /* A reference with a different block height forces a private
+     * reconstruction and copy into the taller presentation layout. */
+    nv_surface_storage h1_storage = { .spec = tiled };
+    nv_surface h1_ref = { .decode = &h1_storage };
+    pic.refs[0] = &h1_ref;
+    CHECK_RC(nv_surface_plan_decode(&policy, &dec, &pic, &picture_plan));
+    CHECK(picture_plan.output == NV_OUTPUT_COPY);
+    CHECK(picture_plan.target.presentation.layout.gob_height == 2);
+    CHECK(picture_plan.target.reconstruction.layout.gob_height == 1);
+    CHECK(picture_plan.target.reconstruction.layout.modifier == tiled.layout.modifier);
+    pic.refs[0] = NULL;
+    pthread_mutex_unlock(&pic.target->lock);
+    surface_unref(pic.target);
+    pic.target = NULL;
+
+    /* Different logical sizes with the same padded presentation geometry
+     * share reference geometry through the copy path. */
+    nv_presentation_init(&policy, &dev, NV_PRESENTATION_OTHER_NVIDIA, NULL, false);
+    nv_surface_desc mixed_desc = desc;
+    mixed_desc.width = 672;
+    mixed_desc.height = 416;
+    CHECK_RC(surface_create(&dev, &mixed_desc, &pic.target));
+    pthread_mutex_lock(&pic.target->lock);
+    CHECK_RC(prepare_export(&policy, pic.target));
+    nv_surface_storage *mixed_presentation = pic.target->presentation;
+    nv_surface mixed_ref = { .decode = &h1_storage };
+    pic.refs[0] = &mixed_ref;
+    CHECK_RC(nv_surface_plan_decode(&policy, &dec, &pic, &picture_plan));
+    CHECK(picture_plan.output == NV_OUTPUT_COPY);
+    CHECK(picture_plan.target.reconstruction.layout.height == mixed_desc.height);
+    CHECK(nv_layout_same_geometry(&picture_plan.target.reconstruction.layout, &mixed_presentation->spec.layout));
+    pic.refs[0] = NULL;
+    pthread_mutex_unlock(&pic.target->lock);
+    surface_unref(pic.target);
+    pic.target = NULL;
+    nv_presentation_init(&policy, &dev, NV_PRESENTATION_SAME_GPU, &info, false);
 
     /* Simulate a two-output decoder with two client-owned surfaces. */
     const nv_decoder_ops *single = dec.ops;
@@ -1488,7 +1564,7 @@ static int test_decode_plans(void)
     pthread_mutex_lock(&pic.target->lock);
     nv_surface_alloc split;
     CHECK_RC(nv_presentation_default(&policy, pic.target, &split));
-    CHECK(split.split_planes && !surface_spec_matches(&tiled, &split));
+    CHECK(split.placement.split_planes && !surface_spec_matches(&tiled, &split));
     uint32_t split_frees = fake.free_count;
     uint32_t split_unmaps = fake.unmap_dma_count;
     fake.fail_allocation = fake.alloc_count + 3; /* UV after reservation and luma */
@@ -1531,14 +1607,14 @@ static int test_decode_plans(void)
     CHECK_RC(prepare_and_commit(&policy, &dec, &pic, &bindings));
     CHECK(bindings.output == NV_OUTPUT_COPY && bindings.presentation.va != bindings.target.va);
     CHECK(pic.target->decode->spec.layout.image_kind == NV_IMAGE_BLOCK_LINEAR);
-    CHECK(!pic.target->decode->spec.exportable);
+    CHECK(!pic.target->decode->spec.placement.exportable);
     CHECK(nv_layout_same_geometry(bindings.target.layout, bindings.presentation.layout));
     nv_surface_alloc linear = pic.target->presentation->spec;
-    linear.kind = RM_MEMORY_KIND_LOCAL;
+    linear.placement.kind = RM_MEMORY_KIND_LOCAL;
     CHECK_RC(dec.ops->plan(&dec, &pic, &linear, NULL, &plan));
     CHECK(plan.output == NV_OUTPUT_COPY);
     CHECK(plan.reconstruction.layout.image_kind == NV_IMAGE_BLOCK_LINEAR);
-    CHECK(!plan.reconstruction.exportable);
+    CHECK(!plan.reconstruction.placement.exportable);
     CHECK(nv_layout_same_geometry(&plan.reconstruction.layout, &linear.layout));
     pthread_mutex_unlock(&pic.target->lock);
     surface_unref(pic.target);
@@ -1548,17 +1624,17 @@ static int test_decode_plans(void)
      * engine rewrites the private reconstruction in block-linear layout. */
     nv_drm_device_info other_info = { .gpu_id = 2, .generic_page_kind = 6, .sector_layout = 1 };
     nv_presentation_init(&policy, &dev, NV_PRESENTATION_OTHER_NVIDIA, &other_info, false);
-    CHECK(policy.path == NV_PRESENT_TILED_420);
+    CHECK(policy.default_modifier != DRM_FORMAT_MOD_LINEAR);
     CHECK_RC(surface_create(&dev, &desc, &pic.target));
     pthread_mutex_lock(&pic.target->lock);
     CHECK_RC(prepare_and_commit(&policy, &dec, &pic, &bindings));
     CHECK(bindings.output == NV_OUTPUT_COPY && bindings.presentation.va != bindings.target.va);
-    CHECK(pic.target->presentation && pic.target->presentation->spec.kind == RM_MEMORY_KIND_SYSTEM);
-    CHECK(!(pic.target->presentation->spec.memory_flags & RM_MEMORY_BLOCK_LINEAR));
+    CHECK(pic.target->presentation && pic.target->presentation->spec.placement.kind == RM_MEMORY_KIND_SYSTEM);
+    CHECK(!(pic.target->presentation->spec.placement.memory_flags & RM_MEMORY_BLOCK_LINEAR));
     CHECK(pic.target->presentation->spec.layout.image_kind == NV_IMAGE_BLOCK_LINEAR);
-    CHECK(pic.target->presentation->spec.layout.modifier == policy.tiled_modifier);
+    CHECK(pic.target->presentation->spec.layout.modifier == policy.default_modifier);
     CHECK(pic.target->decode->spec.layout.image_kind == NV_IMAGE_BLOCK_LINEAR);
-    CHECK(!pic.target->decode->spec.exportable);
+    CHECK(!pic.target->decode->spec.placement.exportable);
     CHECK(nv_layout_same_geometry(bindings.target.layout, bindings.presentation.layout));
     pthread_mutex_unlock(&pic.target->lock);
     surface_unref(pic.target);
@@ -1588,7 +1664,7 @@ static int test_decode_plans(void)
         pthread_mutex_lock(&pic.target->lock);
         CHECK_RC(prepare_and_commit(&policy, &dec, &pic, &bindings));
         CHECK(bindings.output == NV_OUTPUT_MSPPP && bindings.presentation.va != bindings.target.va);
-        CHECK(pic.target->presentation->spec.kind == (consumers[i] == NV_PRESENTATION_FOREIGN ?
+        CHECK(pic.target->presentation->spec.placement.kind == (consumers[i] == NV_PRESENTATION_FOREIGN ?
               RM_MEMORY_KIND_SHARED : RM_MEMORY_KIND_SYSTEM));
         pthread_mutex_unlock(&pic.target->lock);
         surface_unref(pic.target);
@@ -1599,10 +1675,10 @@ static int test_decode_plans(void)
     pthread_mutex_lock(&pic.target->lock);
     CHECK_RC(prepare_and_commit(&policy, &dec, &pic, &bindings));
     CHECK(bindings.output == NV_OUTPUT_MSPPP && bindings.presentation.va != bindings.target.va);
-    CHECK(pic.target->presentation->spec.kind == RM_MEMORY_KIND_SYSTEM);
-    CHECK(!(pic.target->presentation->spec.memory_flags & RM_MEMORY_BLOCK_LINEAR));
+    CHECK(pic.target->presentation->spec.placement.kind == RM_MEMORY_KIND_SYSTEM);
+    CHECK(!(pic.target->presentation->spec.placement.memory_flags & RM_MEMORY_BLOCK_LINEAR));
     CHECK(pic.target->presentation->spec.layout.image_kind == NV_IMAGE_BLOCK_LINEAR);
-    CHECK(pic.target->presentation->spec.layout.modifier == policy.tiled_modifier);
+    CHECK(pic.target->presentation->spec.layout.modifier == policy.default_modifier);
     pthread_mutex_unlock(&pic.target->lock);
     surface_unref(pic.target);
     nv_presentation_init(&policy, &dev, NV_PRESENTATION_SAME_GPU, &info, false);
@@ -1610,7 +1686,7 @@ static int test_decode_plans(void)
     pthread_mutex_lock(&pic.target->lock);
     CHECK_RC(dec.ops->plan(&dec, &pic, &tiled, NULL, &plan));
     CHECK(plan.output == NV_OUTPUT_MSPPP);
-    CHECK(plan.reconstruction.layout.image_kind == NV_IMAGE_MSPDEC_FIELDS && !plan.reconstruction.exportable);
+    CHECK(plan.reconstruction.layout.image_kind == NV_IMAGE_MSPDEC_FIELDS && !plan.reconstruction.placement.exportable);
     nv_surface_alloc bad_tiled = tiled;
     bad_tiled.layout.modifier ^= 1;
     CHECK(dec.ops->plan(&dec, &pic, &bad_tiled, NULL, &plan) == -ENOTSUP);
@@ -1668,9 +1744,11 @@ static int test_444_plans(void)
     };
     CHECK(dec.ops);
     nv_drm_device_info info = { .gpu_id = dev.card.gpu_id };
+    dec.drm_info = info;
+    dec.have_drm_info = true;
     nv_presentation_policy policy;
     nv_presentation_init(&policy, &dev, NV_PRESENTATION_SAME_GPU, &info, false);
-    CHECK(policy.path == NV_PRESENT_TILED_420);
+    CHECK(policy.default_modifier != DRM_FORMAT_MOD_LINEAR);
 
     const struct {
         uint32_t semiplanar;

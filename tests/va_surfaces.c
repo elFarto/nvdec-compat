@@ -689,27 +689,30 @@ static void test_policy_usage(rm_device *dev)
     surface_unref(surface);
     CHECK(nv_va_surface_pool_destroy(&pool, &id, 1) == VA_STATUS_SUCCESS);
 
-    /* Linear/system presentation storage cannot serve the decoder directly. */
+    /* Usage is a client hint. The planner decides whether the decoder can
+     * write directly or needs separate presentation storage. */
     nv_presentation_init(&drv.presentation, dev,
                          NV_PRESENTATION_FOREIGN, NULL, false);
     CHECK(nv_va_surface_pool_create(&pool, &drv, VA_RT_FORMAT_YUV420,
                                     640, 360, &hint, 1, 1, &id) ==
           VA_STATUS_SUCCESS);
     surface = nv_va_surface_pool_get(&pool, id);
-    CHECK(surface && surface->usage == NV_SURFACE_USAGE_EXPORT);
+    CHECK(surface && surface->usage ==
+          (NV_SURFACE_USAGE_DECODE | NV_SURFACE_USAGE_REFERENCE |
+           NV_SURFACE_USAGE_EXPORT));
     surface_unref(surface);
     CHECK(nv_va_surface_pool_destroy(&pool, &id, 1) == VA_STATUS_SUCCESS);
 
-    /* Without a hint, a presentation-only surface still allows zero usage. */
     CHECK(nv_va_surface_pool_create(&pool, &drv, VA_RT_FORMAT_YUV420,
                                     640, 360, NULL, 0, 1, &id) ==
           VA_STATUS_SUCCESS);
     surface = nv_va_surface_pool_get(&pool, id);
-    CHECK(surface && surface->usage == 0);
+    CHECK(surface && surface->usage ==
+          (NV_SURFACE_USAGE_DECODE | NV_SURFACE_USAGE_REFERENCE));
     surface_unref(surface);
     CHECK(nv_va_surface_pool_destroy(&pool, &id, 1) == VA_STATUS_SUCCESS);
 
-    /* A modifier list excluding the native modifier selects generic linear. */
+    /* A modifier list excluding the native modifier selects linear. */
     nv_presentation_init(&drv.presentation, dev,
                          NV_PRESENTATION_SAME_GPU, &info, false);
     uint64_t modifiers[] = { DRM_FORMAT_MOD_LINEAR };
@@ -727,10 +730,11 @@ static void test_policy_usage(rm_device *dev)
                                     640, 360, &attr, 1, 1, &id) ==
           VA_STATUS_SUCCESS);
     surface = nv_va_surface_pool_get(&pool, id);
-    CHECK(surface && surface->usage == 0);
+    CHECK(surface && surface->usage ==
+          (NV_SURFACE_USAGE_DECODE | NV_SURFACE_USAGE_REFERENCE));
     nv_surface_alloc linear_spec;
     CHECK(nv_presentation_default(&drv.presentation, surface, &linear_spec) == 0);
-    CHECK(linear_spec.kind == RM_MEMORY_KIND_LOCAL);
+    CHECK(linear_spec.placement.kind == RM_MEMORY_KIND_LOCAL);
     CHECK(linear_spec.layout.image_kind == NV_IMAGE_LINEAR);
     CHECK(linear_spec.layout.modifier == DRM_FORMAT_MOD_LINEAR);
     CHECK(linear_spec.layout.planes[0].pitch == 640);
@@ -774,23 +778,23 @@ static void test_nv12_presentation(rm_device *dev)
         nv_presentation_init(&policy, dev, mode,
                              mode == NV_PRESENTATION_FOREIGN ? NULL : &info, false);
         CHECK(nv_presentation_default(&policy, &surface, &spec) == 0);
-        CHECK(spec.kind == cases[i].memory && spec.exportable);
+        CHECK(spec.placement.kind == cases[i].memory && spec.placement.exportable);
         CHECK(spec.layout.width == 284 && spec.layout.height == 160);
         CHECK(spec.layout.planes[0].pitch == 320 && spec.layout.planes[1].offset == 320 * 192);
         CHECK(spec.layout.allocation_size == 131072);
         CHECK(nv_presentation_chroma(&policy, &spec.layout) ==
               (mode == NV_PRESENTATION_FOREIGN ? DRM_FORMAT_GR88 : DRM_FORMAT_RG88));
         if (cases[i].tiled) {
-            CHECK(policy.path == NV_PRESENT_TILED_420);
+            CHECK(policy.default_modifier == DRM_FORMAT_MOD_NVIDIA_BLOCK_LINEAR_2D(0, 1, 0, 6, 1));
             CHECK(spec.layout.image_kind == NV_IMAGE_BLOCK_LINEAR);
             CHECK(spec.layout.gob_height == 1);
-            CHECK((spec.memory_flags & RM_MEMORY_BLOCK_LINEAR) ==
+            CHECK((spec.placement.memory_flags & RM_MEMORY_BLOCK_LINEAR) ==
                   (mode == NV_PRESENTATION_SAME_GPU ? RM_MEMORY_BLOCK_LINEAR : 0));
             CHECK(spec.layout.modifier == DRM_FORMAT_MOD_NVIDIA_BLOCK_LINEAR_2D(0, 1, 0, 6, 1));
             nv_surface_plan plan;
             CHECK(nv_surface_plan_export(&policy, &surface, true, &plan) == -ENOTSUP);
         } else {
-            CHECK(policy.path == NV_PRESENT_LINEAR_420);
+            CHECK(policy.default_modifier == DRM_FORMAT_MOD_LINEAR);
             CHECK(spec.layout.image_kind == NV_IMAGE_LINEAR);
             CHECK(spec.layout.gob_height == 0);
             CHECK(spec.layout.modifier == DRM_FORMAT_MOD_LINEAR);
@@ -804,39 +808,42 @@ static void test_nv12_presentation(rm_device *dev)
     dev->profile.reconstruction_class = GK104_MSPDEC;
     dev->profile.presentation_class = 0;
     nv_presentation_init(&policy, dev, NV_PRESENTATION_SAME_GPU, &info, false);
-    CHECK(policy.path == NV_PRESENT_LINEAR_420);
+    CHECK(policy.default_modifier == DRM_FORMAT_MOD_LINEAR);
     dev->profile.kind = RM_PROFILE_PASCAL;
     dev->profile.reconstruction_class = 0;
     dev->profile.copy_class = 0;
     nv_presentation_init(&policy, dev, NV_PRESENTATION_FOREIGN, NULL, false);
-    CHECK(policy.path == NV_PRESENT_LINEAR_420);
+    CHECK(policy.default_modifier == DRM_FORMAT_MOD_LINEAR);
     info.gpu_id = 2;
     nv_presentation_init(&policy, dev, NV_PRESENTATION_OTHER_NVIDIA, &info, false);
-    CHECK(policy.path == NV_PRESENT_TILED_420);
+    CHECK(policy.default_modifier != DRM_FORMAT_MOD_LINEAR);
     uint64_t cross_modifiers[] = {DRM_FORMAT_MOD_LINEAR};
     surface.modifiers = cross_modifiers;
     surface.modifier_count = 1;
     surface.usage = NV_SURFACE_USAGE_EXPORT;
     CHECK(nv_presentation_default(&policy, &surface, &spec) == 0);
-    CHECK(spec.kind == RM_MEMORY_KIND_SYSTEM);
+    CHECK(spec.placement.kind == RM_MEMORY_KIND_SYSTEM);
     CHECK(spec.layout.image_kind == NV_IMAGE_LINEAR);
     CHECK(spec.layout.modifier == DRM_FORMAT_MOD_LINEAR);
     surface.modifiers = NULL;
     surface.modifier_count = 0;
     surface.usage = 0;
     nv_presentation_init(&policy, dev, NV_PRESENTATION_SAME_GPU, &info, false);
-    CHECK(policy.path == NV_PRESENT_GENERIC);
+    CHECK(policy.default_modifier == DRM_FORMAT_MOD_LINEAR);
     info.gpu_id = 1;
     nv_presentation_init(&policy, dev, NV_PRESENTATION_SAME_GPU, &info, false);
-    uint64_t modifiers[] = {0x1234, DRM_FORMAT_MOD_LINEAR, policy.tiled_modifier};
+    uint64_t tiled_modifier = policy.default_modifier;
+    uint64_t modifiers[] = {0x1234, DRM_FORMAT_MOD_LINEAR, tiled_modifier};
     surface.modifiers = modifiers;
     surface.modifier_count = 3;
     CHECK(nv_presentation_default(&policy, &surface, &spec) == 0);
-    CHECK(spec.layout.modifier == policy.tiled_modifier);
+    CHECK(spec.layout.modifier == tiled_modifier);
     surface.modifier_count = 2;
     surface.usage = NV_SURFACE_USAGE_DECODE | NV_SURFACE_USAGE_EXPORT;
     nv_surface_plan plan;
-    CHECK(nv_surface_plan_export(&policy, &surface, false, &plan) == -ENOTSUP);
+    CHECK(nv_surface_plan_export(&policy, &surface, false, &plan) == 0);
+    CHECK(plan.presentation.layout.modifier == DRM_FORMAT_MOD_LINEAR);
+    CHECK(plan.presentation_action == NV_STORAGE_ALLOCATE);
     surface.usage = NV_SURFACE_USAGE_EXPORT;
     CHECK(nv_presentation_default(&policy, &surface, &spec) == 0);
     CHECK(spec.layout.image_kind == NV_IMAGE_LINEAR);
@@ -846,7 +853,7 @@ static void test_nv12_presentation(rm_device *dev)
     surface.fourcc = DRM_FORMAT_P010;
     CHECK(nv_presentation_default(&policy, &surface, &spec) == 0);
     CHECK(spec.layout.fourcc == DRM_FORMAT_P010 && spec.layout.image_kind == NV_IMAGE_BLOCK_LINEAR);
-    CHECK(spec.layout.modifier == policy.tiled_modifier);
+    CHECK(spec.layout.modifier == tiled_modifier);
     CHECK(spec.layout.planes[0].pitch == 576 && spec.layout.planes[0].padded_rows == 192);
     CHECK(spec.layout.planes[1].offset == 576 * 192);
     CHECK(!surface.presentation);
@@ -865,7 +872,7 @@ static void test_nv12_presentation(rm_device *dev)
     surface.fourcc = DRM_FORMAT_P212;
     CHECK(nv_presentation_default(&policy, &surface, &spec) == 0);
     CHECK(spec.layout.fourcc == DRM_FORMAT_P212 && spec.layout.image_kind == NV_IMAGE_BLOCK_LINEAR);
-    CHECK(spec.layout.modifier == policy.tiled_modifier);
+    CHECK(spec.layout.modifier == tiled_modifier);
     CHECK(spec.layout.planes[0].pitch == 576 && spec.layout.planes[0].padded_rows == 192);
     CHECK(spec.layout.planes[1].pitch == 576 && spec.layout.planes[1].padded_rows == 192);
     CHECK(spec.layout.planes[1].offset == 576 * 192);
@@ -883,7 +890,7 @@ static void test_nv12_presentation(rm_device *dev)
     surface.width = 640;
     surface.height = 360;
     CHECK(nv_presentation_default(&policy, &surface, &spec) == 0);
-    CHECK(spec.kind == RM_MEMORY_KIND_LOCAL && spec.exportable);
+    CHECK(spec.placement.kind == RM_MEMORY_KIND_LOCAL && spec.placement.exportable);
     CHECK(spec.layout.fourcc == DRM_FORMAT_S416 && spec.layout.plane_count == 3);
     CHECK(spec.layout.image_kind == NV_IMAGE_LINEAR && spec.layout.modifier == DRM_FORMAT_MOD_LINEAR);
     CHECK(spec.layout.planes[0].pitch == 1280 && spec.layout.planes[0].padded_rows == 360);
@@ -901,7 +908,7 @@ static void test_nv12_presentation(rm_device *dev)
     CHECK(nv_presentation_default(&policy, &surface, &spec) == 0);
     CHECK(spec.layout.fourcc == DRM_FORMAT_NV24 && spec.layout.plane_count == 2);
     CHECK(spec.layout.image_kind == NV_IMAGE_BLOCK_LINEAR && spec.layout.gob_height == 1);
-    CHECK(spec.layout.modifier == policy.tiled_modifier);
+    CHECK(spec.layout.modifier == tiled_modifier);
     CHECK(spec.layout.planes[0].pitch == 640 && spec.layout.planes[0].padded_rows == 384);
     CHECK(spec.layout.planes[1].pitch == 1280 && spec.layout.planes[1].padded_rows == 384);
     CHECK(spec.layout.planes[1].offset == 640 * 384);

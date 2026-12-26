@@ -211,7 +211,10 @@ The High 4:2:2 setup follows the CUVID 620.85.02 trace: the low format byte at
 `0x1ce` uses a depth code one higher than 4:2:0 (`0x0c` for 8-bit and `0x24`
 for 10-bit), and `0x1db` stores `chroma_format_idc << 60` (`0x10` for 4:2:0,
 `0x20` for 4:2:2). The syntax word at `0x1de` stores `pic_init_qp_minus26`
-without the High 10 `6 * (bit_depth - 8)` subtraction for 4:2:2. The 4:2:2
+without the High 10 `6 * (bit_depth - 8)` subtraction for 4:2:2. The compact
+setup is currently used with two-GOB blocks; taller client or imported
+presentation layouts use the copy path until its GOB-height field is
+established. The 4:2:2
 chroma plane retains the full coded height. The display script skips its High 10 and High 4:2:2 fixtures when `vainfo`
 does not report `VAProfileH264High10` or `VAProfileH264High422`; set
 `NV_TEST_HIGH_DEPTH=1` or `NV_TEST_HIGH_422=1` to force them. FFmpeg 8.1 does

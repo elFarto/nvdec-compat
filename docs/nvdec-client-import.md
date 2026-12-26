@@ -159,10 +159,12 @@ non-overlap, and checks the full uncompressed NVIDIA modifier against the
 decode GPU's page kind, generation and sector layout. Block heights of
 2, 4, 8 and 16 GOBs (modifier low nibble 1–4) are accepted.
 
-Two-GOB local VRAM storage is promoted to NVDEC reconstruction directly.
-Higher-GOB NV12 and linear NV12 storage is written through the device copy
-context from a private two-GOB reconstruction. P010/P012 imported in the
-two-GOB layout decode directly. Imported storage remains exportable by
+Local block-linear VRAM whose modifier matches the decode device and whose
+GOB height is within the backend's accepted range is promoted to NVDEC
+reconstruction directly. Other block heights and linear NV12 storage use the
+device copy context from a private two-GOB reconstruction; the compact H.264
+application-8 setup currently uses the copy path above two GOBs until its
+GOB-height field is established. Imported storage remains exportable by
 duplicating the retained client fds. Legacy PRIME without modifiers is
 rejected rather than guessing a GOB height.
 

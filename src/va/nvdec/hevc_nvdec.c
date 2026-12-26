@@ -240,6 +240,7 @@ static int hevc_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const n
 
    p.stream_len = (uint32_t)stream->size;
    p.tileformat = 1;
+   p.gob_height = (uint8_t)(layout->gob_height - 1);
    p.sw_start_code_e = 1;
    p.disp_output_mode = 0;
    p.framestride[0] = (uint32_t)stride_samples;

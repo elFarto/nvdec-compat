@@ -340,6 +340,26 @@ bool nv_nvidia_block_modifier_h(uint64_t modifier, uint8_t* gob_height) {
    return true;
 }
 
+int nv_layout_apply_modifier(nv_layout* layout, uint64_t modifier) {
+   if (!layout) {
+      return -EINVAL;
+   }
+   if (modifier == DRM_FORMAT_MOD_LINEAR) {
+      layout->image_kind = NV_IMAGE_LINEAR;
+      layout->gob_height = 0;
+      layout->modifier = modifier;
+      return 0;
+   }
+   uint8_t h = 0;
+   if (!nv_nvidia_block_modifier_h(modifier, &h) || !h || !nv_format_is_yuv_semiplanar(layout->fourcc)) {
+      return -ENOTSUP;
+   }
+   layout->image_kind = NV_IMAGE_BLOCK_LINEAR;
+   layout->gob_height = h;
+   layout->modifier = modifier;
+   return 0;
+}
+
 /* Compare plane geometry independently of tiling for detile copies. */
 bool nv_layout_same_geometry(const nv_layout* a, const nv_layout* b) {
    if (a->fourcc != b->fourcc || a->object_count != b->object_count || a->plane_count != b->plane_count || a->image_size != b->image_size ||

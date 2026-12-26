@@ -14,15 +14,22 @@ external client may still be holding.
 The decoder interface and [surface ownership](../src/va/video/surface.c)
 are in place. Each binding now borrows its own storage layout. Direct
 presentation aliases the reconstruction, and conversion paths keep two
-allocations. [Presentation policy](../src/va/video/presentation.c) now
-selects the default allocation for both submission and export.
-The [common planner](../src/va/video/plan.c) selects storage for both
-operations, considers the full modifier list and asks the backend to check
-the destination and references. Staging defers slot changes until success.
+allocations. [Presentation policy](../src/va/video/presentation.c) is a
+consumer hint: placement, preferred default modifier and export flavor, not a
+display capability table.
+The [common planner](../src/va/video/plan.c) takes an exact imported or
+published allocation, or builds candidates from the surface's client modifier
+list (falling back to the hint default and linear), then asks the backend to
+accept a direct destination or choose a conversion and checks the references.
+Staging defers slot changes until success.
 Static GPU-family surface formats and maximum surface dimensions live in the
 profile paths and are exposed through `rm_profile` as hardware capabilities.
-`drm/layout.c` computes plane geometry from explicit alignment parameters, and
-the presentation policy owns placement, modifier and NV12 padding rules.
+`drm/layout.c` derives tiling metadata from the modifier and computes plane
+geometry from explicit alignment parameters. Storage separates layout from
+placement, and the storage owns the completion fence. Modern NVDEC records
+its exact device modifier and negotiates a range of GOB heights; Kepler's
+private field layout is not DRM-representable and always uses a separate
+presentation surface.
 `surface_create` validates the surface request without computing a discarded
 layout, and `surface_storage_alloc` validates the immutable layout it is about
 to allocate. Standalone conversion after decode and external imports remain

@@ -29,9 +29,22 @@ bool nvdec_probe_nv12(const rm_profile* profile, bool cross_gpu) {
    }
 }
 
-int nvdec_plan_semiplanar(const nv_decoder* dec, const nv_picture* pic, const nv_surface_alloc* dst, const nv_surface_alloc* display_dst,
-                          uint32_t fourcc, nv_decode_plan* out) {
-   if (display_dst) {
+static bool direct_references_compatible(const nv_decoder* dec, const nv_picture* pic, const nv_surface_alloc* dst) {
+   if (!dec || !dec->ops || !dec->ops->reference_compatible) {
+      return true;
+   }
+   for (unsigned i = 0; i < NV_MAX_REFERENCES; ++i) {
+      const nv_surface* ref = pic->refs[i];
+      if (ref && ref->decode && !dec->ops->reference_compatible(dst, &ref->decode->spec)) {
+         return false;
+      }
+   }
+   return true;
+}
+
+int nvdec_plan_semiplanar_max(const nv_decoder* dec, const nv_picture* pic, const nv_surface_alloc* dst, const nv_surface_alloc* display_dst,
+                              uint32_t fourcc, uint8_t max_gob_height, nv_decode_plan* out) {
+   if (!pic || !dst || !out || display_dst) {
       return -ENOTSUP;
    }
    const nv_layout* layout = &dst->layout;
@@ -43,29 +56,34 @@ int nvdec_plan_semiplanar(const nv_decoder* dec, const nv_picture* pic, const nv
       if (!nv_nvidia_block_modifier_h(layout->modifier, &h) || !h || h != layout->gob_height || h > 5) {
          return -ENOTSUP;
       }
+      if (dst->placement.kind == RM_MEMORY_KIND_LOCAL && !nv_decode_local_modifier_matches(dec, layout)) {
+         return -ENOTSUP;
+      }
       uint32_t block_rows = 8u << h;
       if (layout->planes[0].padded_rows % block_rows || layout->planes[1].padded_rows % block_rows) {
          return -ENOTSUP;
       }
-      /* The current picture descriptors select two-GOB blocks directly.
-       * Other imported block heights still work when the copy engine can
-       * materialise them from a private reconstruction. */
-      bool direct = dst->kind == RM_MEMORY_KIND_LOCAL && (dst->memory_flags & RM_MEMORY_BLOCK_LINEAR) && h == 1 &&
-                    !(layout->planes[0].offset & 255) && !(layout->planes[1].offset & 255) &&
+      /* Modern NVDEC can program a range of GOB heights in its picture
+       * descriptor. Direct sharing also requires matching reference layouts. */
+      bool direct = dst->placement.kind == RM_MEMORY_KIND_LOCAL && (dst->placement.memory_flags & RM_MEMORY_BLOCK_LINEAR) &&
+                    h <= max_gob_height && !(layout->planes[0].offset & 255) && !(layout->planes[1].offset & 255) &&
                     (pic->part == NV_FRAME || (!(layout->planes[0].padded_rows % (2 * block_rows)) &&
-                                               !(layout->planes[1].padded_rows % (2 * block_rows))));
+                                               !(layout->planes[1].padded_rows % (2 * block_rows)))) &&
+                    direct_references_compatible(dec, pic, dst);
       if (direct) {
          *out = (nv_decode_plan){.reconstruction = *dst, .output = NV_OUTPUT_DIRECT};
          return 0;
       }
-   } else if (layout->image_kind != NV_IMAGE_LINEAR || (dst->memory_flags & RM_MEMORY_BLOCK_LINEAR) || layout->modifier != DRM_FORMAT_MOD_LINEAR) {
+   } else if (layout->image_kind != NV_IMAGE_LINEAR || (dst->placement.memory_flags & RM_MEMORY_BLOCK_LINEAR) ||
+              layout->modifier != DRM_FORMAT_MOD_LINEAR) {
       return -ENOTSUP;
    }
-   if (!(fourcc == DRM_FORMAT_NV12 || nv_format_is_444_semiplanar(fourcc)) || !nv_copy_supports_semiplanar(&dec->dev->profile, dst)) {
+   if (!(fourcc == DRM_FORMAT_NV12 || nv_format_is_444_semiplanar(fourcc)) || !dec || !dec->dev ||
+       !nv_copy_supports_semiplanar(&dec->dev->profile, dst)) {
       return -ENOTSUP;
    }
    nv_surface_alloc private;
-   if (nv_decode_private_layout(layout->width, layout->height, fourcc, &private)) {
+   if (nv_decode_private_layout_from(dec, layout, fourcc, &private)) {
       return -ENOTSUP;
    }
    *out = (nv_decode_plan){
@@ -73,6 +91,11 @@ int nvdec_plan_semiplanar(const nv_decoder* dec, const nv_picture* pic, const nv
        .output = NV_OUTPUT_COPY,
    };
    return 0;
+}
+
+int nvdec_plan_semiplanar(const nv_decoder* dec, const nv_picture* pic, const nv_surface_alloc* dst, const nv_surface_alloc* display_dst,
+                          uint32_t fourcc, nv_decode_plan* out) {
+   return nvdec_plan_semiplanar_max(dec, pic, dst, display_dst, fourcc, 5, out);
 }
 
 int nvdec_plan_444(const nv_decoder* dec, const nv_picture* pic, const nv_surface_alloc* dst, const nv_surface_alloc* display_dst,
@@ -87,7 +110,7 @@ int nvdec_plan_444(const nv_decoder* dec, const nv_picture* pic, const nv_surfac
       return -ENOTSUP;
    }
    nv_surface_alloc private;
-   if (nv_decode_private_layout(dst->layout.width, dst->layout.height, decode_fourcc, &private)) {
+   if (nv_decode_private_layout_from(dec, &dst->layout, decode_fourcc, &private)) {
       return -ENOTSUP;
    }
    *out = (nv_decode_plan){
@@ -110,7 +133,7 @@ int nvdec_plan_display(const nv_decoder* dec, const nv_picture* pic, const nv_su
    out->display = out->reconstruction;
    if (!display_dst) {
       /* One client image. Only the transformed pixels are exported. */
-      out->reconstruction = nv_decode_private_image(&dst->layout, NV_IMAGE_BLOCK_LINEAR);
+      out->reconstruction = nv_decode_private_image(dec, &dst->layout, NV_IMAGE_BLOCK_LINEAR);
       return 0;
    }
 

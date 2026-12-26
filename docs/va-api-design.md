@@ -330,16 +330,45 @@ presentation allocation on the same GPU. Planar 4:4:4 surfaces keep a private
 semiplanar reconstruction and use the copy engine to split UV into planar
 presentation planes.
 
+Each surface owns its requested FourCC, dimensions, usage and client modifier
+list, plus three storage slots (`decode`, `display` and `presentation`).
+Storage separates an immutable layout from placement. The layout carries the
+exact plane pitches, offsets, padded rows, image kind, GOB height and DRM
+modifier. Placement carries the memory kind, RM flags, alignment, exportability
+and split-plane option. A storage also owns its completion fence. Private
+layouts that cannot be described by a DRM modifier carry
+`DRM_FORMAT_MOD_INVALID`; linear is the real modifier value zero.
+
 The driver initialises a [presentation policy](../src/va/video/presentation.c)
-once per display from the RM profile and the selected consumer. The
-[common planner](../src/va/video/plan.c) uses that policy for decode and
-export. Each surface copies its full modifier list at creation. A missing
-list leaves the choice open. A same-GPU NVDEC target prefers the native
-modifier anywhere in the list. A linear-only request uses copy-compatible
-padded linear storage in local VRAM when a verified copy engine is
-available; system-memory and shared linear destinations use the same
-layout. Profiles without a verified copy engine reject that decode route
-before publication. Generic export-only storage can also be linear.
+once per display from the RM profile and the selected consumer. It is a hint,
+not a complete list of the consumer's import capabilities: placement (local
+VRAM, system memory or shared pages), NVIDIA layer naming, the preferred
+default modifier for unconstrained or export-first surfaces, and the same-GPU
+split-plane workaround. The eventual importer can be EGL, Vulkan or a display
+plane with different format/modifier support, so the driver does not try to
+enumerate it.
+
+Modern NVDEC owns the exact block-linear modifier it writes, derived from the
+decode device's DRM page kind, generation and sector layout. Its picture
+descriptor can negotiate the GOB height over the supported range, so a client
+or imported layout with a different height can still be written directly when
+its references match. Kepler/MSPDEC uses private split-field storage that is
+not DRM-representable and always needs a separate presentation allocation.
+The decoder layout also records the exact modifier for representable private
+reconstructions.
+
+The [common planner](../src/va/video/plan.c) treats a fixed imported or
+published presentation allocation as exact. Otherwise it builds candidates
+from the surface's client modifier list, or from the hint default and linear
+fallback when the list is empty. It asks the backend to plan each candidate:
+direct decode/reference sharing requires the exact layout and placement to
+match and references to remain compatible; otherwise the copy or MSPPP path
+must support the source-to-destination layout pair. Reference storage stays in
+local GPU memory unless the presentation allocation is directly compatible.
+The layout layer derives tiling metadata from the modifier and padding from
+the format and block height. Private copy reconstructions keep the
+destination's padded plane geometry while preserving its logical height, so
+surfaces with different logical sizes can still share reference layouts.
 
 ### Reconstruction, display and presentation
 

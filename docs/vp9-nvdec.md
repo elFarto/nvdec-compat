@@ -346,9 +346,11 @@ modifier `0x0300000000606011` on the RTX 5070. NV12 exports as R8/RG88
 layers; P010 and P012 export as R16/RG1616 layers on NVIDIA. P010 keeps its
 composed format, while a P012 surface is described as P016 in the export
 descriptor and composed layer so Firefox accepts it; surface attributes and
-`vaQueryImageFormats` still advertise P012. The presentation policy now selects
-the native tiled path for P010 and P012 as well as NV12 on the same GPU; other
-placements remain generic linear export-only storage.
+`vaQueryImageFormats` still advertise P012. The presentation hint prefers
+the native block-linear layout for P010 and P012 as well as NV12 on the same
+GPU; the planner lets the decoder accept that exact destination directly or
+fall back to a conversion destination from the client modifier list and memory
+placement.
 `vaQueryImageFormats` advertises NV12, P010 and P012 when the device supports
 those formats.
 

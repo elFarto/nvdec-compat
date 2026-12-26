@@ -61,16 +61,16 @@ bool nv_copy_class_supported(uint32_t copy_class) {
 
 bool nv_copy_supports_semiplanar(const rm_profile* profile, const nv_surface_alloc* dst) {
    if (!profile || !dst || !nv_copy_class_supported(profile->copy_class) || !nv_format_is_yuv_semiplanar(dst->layout.fourcc) ||
-       (dst->kind != RM_MEMORY_KIND_LOCAL && dst->kind != RM_MEMORY_KIND_SYSTEM && dst->kind != RM_MEMORY_KIND_SHARED)) {
+       (dst->placement.kind != RM_MEMORY_KIND_LOCAL && dst->placement.kind != RM_MEMORY_KIND_SYSTEM && dst->placement.kind != RM_MEMORY_KIND_SHARED)) {
       return false;
    }
    if (dst->layout.image_kind == NV_IMAGE_BLOCK_LINEAR) {
-      if (dst->kind == RM_MEMORY_KIND_SYSTEM) {
+      if (dst->placement.kind == RM_MEMORY_KIND_SYSTEM) {
          return true;
       }
-      return dst->kind == RM_MEMORY_KIND_LOCAL && (dst->memory_flags & RM_MEMORY_BLOCK_LINEAR);
+      return dst->placement.kind == RM_MEMORY_KIND_LOCAL && (dst->placement.memory_flags & RM_MEMORY_BLOCK_LINEAR);
    }
-   return dst->layout.image_kind == NV_IMAGE_LINEAR && !(dst->memory_flags & RM_MEMORY_BLOCK_LINEAR) && dst->layout.modifier == DRM_FORMAT_MOD_LINEAR;
+   return dst->layout.image_kind == NV_IMAGE_LINEAR && !(dst->placement.memory_flags & RM_MEMORY_BLOCK_LINEAR) && dst->layout.modifier == DRM_FORMAT_MOD_LINEAR;
 }
 
 bool nv_copy_supports_nv12(const rm_profile* profile, const nv_surface_alloc* dst) {
@@ -81,11 +81,11 @@ bool nv_copy_supports_444_planar(const rm_profile* profile, const nv_surface_all
    if (!profile || !dst || !nv_copy_class_supported(profile->copy_class) || !nv_format_is_444_planar(dst->layout.fourcc)) {
       return false;
    }
-   if (dst->layout.image_kind != NV_IMAGE_LINEAR || (dst->memory_flags & RM_MEMORY_BLOCK_LINEAR) ||
+   if (dst->layout.image_kind != NV_IMAGE_LINEAR || (dst->placement.memory_flags & RM_MEMORY_BLOCK_LINEAR) ||
        dst->layout.modifier != DRM_FORMAT_MOD_LINEAR) {
       return false;
    }
-   return dst->kind == RM_MEMORY_KIND_LOCAL || dst->kind == RM_MEMORY_KIND_SYSTEM || dst->kind == RM_MEMORY_KIND_SHARED;
+   return dst->placement.kind == RM_MEMORY_KIND_LOCAL || dst->placement.kind == RM_MEMORY_KIND_SYSTEM || dst->placement.kind == RM_MEMORY_KIND_SHARED;
 }
 
 static uint32_t ceil_div(uint32_t value, uint32_t divisor) {

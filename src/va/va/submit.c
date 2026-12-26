@@ -117,9 +117,7 @@ VAStatus nv_va_submit_picture(nv_va_context* ctx, const nv_picture* pic) {
             target->error = (nv_surface_error){0};
          }
          if (nv_fence_valid(&dec->completion)) {
-            if (nv_fence_copy(&target->last_write, &dec->completion)) {
-               nv_fence_clear(&target->last_write);
-            }
+            surface_set_write_fence(target, &dec->completion);
          }
          ++target->generation;
       }

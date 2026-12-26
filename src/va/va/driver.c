@@ -132,6 +132,23 @@ int nv_driver_open(VADriverContextP ctx, nv_driver** out) {
       return rc;
    }
 
+   nv_drm_device_info decode_info = {0};
+   bool have_decode_info = false;
+   int decode_fd = -1;
+   int drm_rc = nv_drm_open_render_node(&selection.card->pci, selection.card->gpu_id, inventory.driver.major, inventory.driver.minor, &decode_fd);
+   if (!drm_rc) {
+      drm_rc = nv_drm_device_info_query(decode_fd, inventory.driver.major, inventory.driver.minor, &decode_info);
+      close(decode_fd);
+      have_decode_info = drm_rc == 0;
+   }
+   if (!have_decode_info && nvidia_fd && selection.presentation == NV_PRESENTATION_SAME_GPU) {
+      decode_info = info;
+      have_decode_info = true;
+   }
+   if (!have_decode_info) {
+      NV_LOG(NV_LOG_WARN, "failed to query decode DRM device metadata; native modifier unavailable");
+   }
+
    nv_decode_caps decode_caps = {0};
    rc = rm_decode_caps_query(rm, &decode_caps);
    if (rc) {
@@ -158,6 +175,8 @@ int nv_driver_open(VADriverContextP ctx, nv_driver** out) {
       return -ENOMEM;
    }
    drv->drm_fd = drm->fd;
+   drv->decode_info = decode_info;
+   drv->have_decode_info = have_decode_info;
    const char* split = getenv("NVD_SPLIT_PLANES");
    nv_presentation_init(&drv->presentation, rm, selection.presentation, nvidia_fd ? &info : NULL, split && !strcmp(split, "1"));
    if (drv->presentation.split_planes) {
@@ -186,9 +205,7 @@ int nv_driver_open(VADriverContextP ctx, nv_driver** out) {
       return rc;
    }
 
-   NV_LOG(NV_LOG_INFO,
-          "opened gpu_id 0x%x: profile %s, decoder 0x%x, VP%u, driver %u; "
-          "presentation %s",
+   NV_LOG(NV_LOG_INFO, "opened gpu_id 0x%x: profile %s, decoder 0x%x, VP%u, driver %u; presentation %s",
           selection.card->gpu_id, profile_name(rm->profile.kind), rm->profile.decoder, decode_caps.version, rm->driver.major,
           nv_presentation_mode_name(selection.presentation));
    NV_LOG(NV_LOG_DEBUG, "resolved %u VA profile(s)", profiles.count);

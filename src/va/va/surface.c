@@ -874,7 +874,6 @@ VAStatus nv_va_surface_pool_create(nv_va_surface_pool* pool, nv_driver* drv, uin
             destroy_created(created, i);
             return status;
          }
-         nv_presentation_surface_usage(&drv->presentation, &desc);
          rc = surface_create(dev, &desc, &created[i]);
       }
       if (rc) {
@@ -1074,9 +1073,10 @@ VAStatus nv_va_surface_wait(nv_va_surface_pool* pool, VASurfaceID id, uint64_t t
    }
 
    nv_fence fence = {0};
-   bool have_fence = nv_fence_valid(&surface->last_write);
+   nv_surface_storage* output = surface_output_storage(surface);
+   bool have_fence = output && nv_fence_valid(&output->last_write);
    bool failed = nv_surface_decode_failed(surface);
-   if (have_fence && nv_fence_copy(&fence, &surface->last_write)) {
+   if (have_fence && nv_fence_copy(&fence, &output->last_write)) {
       have_fence = false;
       nv_fence_clear(&fence);
    }

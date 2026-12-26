@@ -4,6 +4,7 @@
 #include "rm/channel.h"
 #include "rm/decode_caps.h"
 #include "rm/memory.h"
+#include "drm/device.h"
 #include "video/fence.h"
 #include "video/picture.h"
 
@@ -75,6 +76,8 @@ struct nv_decoder {
    bool opened;
    void* private_data; /* backend state, owned between open and close */
    rm_device* dev;
+   nv_drm_device_info drm_info; /* decode device metadata for native modifiers */
+   bool have_drm_info;
    nv_dimensions coded; /* last successful picture */
    nv_channel* channel;
    nv_channel* reconstruct; /* MSPDEC */

@@ -71,9 +71,11 @@ static int h264_decode(nv_decoder *dec, const nv_picture *picture,
         ((base + input + stream->size - 1) | (aux + w.bytes - 1)) >> 40) {
         return -EOVERFLOW;
     }
-    const nv_plane *y = &bindings->target.layout->planes[0];
-    const nv_plane *uv = &bindings->target.layout->planes[1];
+    const nv_layout *layout = bindings->target.layout;
+    const nv_plane *y = &layout->planes[0];
+    const nv_plane *uv = &layout->planes[1];
     p->tileFormat = 1;
+    p->gob_height = (uint8_t)(layout->gob_height - 1);
     p->pitch_luma = y->pitch;
     p->pitch_chroma = uv->pitch;
     p->luma_bot_offset = y->pitch * y->padded_rows / (2 * UNIT);

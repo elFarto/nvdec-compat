@@ -407,7 +407,9 @@ static int h264_new_nvdec_plan(const nv_decoder* dec, const nv_picture* picture,
                                const nv_surface_alloc* display_dst, nv_decode_plan* out)
 {
    const nv_picture_h264* pic = (const nv_picture_h264*)picture;
-   return nvdec_plan_semiplanar(dec, picture, dst, display_dst, h264_new_fourcc(pic), out);
+   /* The compact application-8 setup has not been observed to carry a
+    * GOB-height field; use the copy path for other destination heights. */
+   return nvdec_plan_semiplanar_max(dec, picture, dst, display_dst, h264_new_fourcc(pic), 1, out);
 }
 
 static int h264_new_decode(nv_decoder* dec, const nv_picture* picture, const nv_bindings* bindings)

@@ -352,7 +352,7 @@ static int vp9_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
    desc.v1.Vp9FltAboveOffset = (unsigned int)(13ull * ws.h64 * f1);
    desc.v1.bit_depth = pic->bit_depth;
    desc.tileformat = 1;
-   desc.gob_height = 0;
+   desc.gob_height = (uint8_t)(layout->gob_height - 1);
    desc.gptimer_timeout_value = GPTIMER_CYCLES;
    desc.reserved1[2] = profile->video.extended_setup ? (unsigned char)(3u * ((pic->bit_depth - 8) / 2)) : 0;
    desc.reserved5 = pic->bit_depth == 8 ? profile->video.native_nv12 : (profile->video.extended_setup ? 2 : 0);

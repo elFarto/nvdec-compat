@@ -87,5 +87,8 @@ bool nv_layout_valid(const nv_layout* layout);
 bool nv_nvidia_block_modifier_h(uint64_t modifier, uint8_t* gob_height);
 const nv_layout_params* nv_layout_default_params(void);
 int nv_layout_build(const nv_layout_params* params, uint32_t width, uint32_t height, uint32_t fourcc, nv_layout* out);
+/* Derive tiling metadata from a DRM modifier. Linear keeps pitch geometry;
+ * block-linear sets image_kind/gob_height for supported semiplanar formats. */
+int nv_layout_apply_modifier(nv_layout* layout, uint64_t modifier);
 
 #endif

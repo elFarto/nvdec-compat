@@ -10,24 +10,25 @@ typedef enum nv_presentation_mode {
    NV_PRESENTATION_FOREIGN,
 } nv_presentation_mode;
 
-enum nv_presentation_layout {
-   NV_PRESENT_GENERIC,
-   NV_PRESENT_TILED_420,
-   NV_PRESENT_LINEAR_420,
-};
-
-/* Fixed at display creation. The consumer can differ from the RM device. */
+/* Fixed at display creation. This is a consumer hint, not a complete list of
+ * what the eventual importer supports. The decoder owns its output layouts;
+ * a fixed presentation allocation or the client modifier list constrains
+ * the planner. */
 typedef struct nv_presentation_policy {
-   nv_presentation_mode mode;
-   enum nv_presentation_layout path;
-   uint64_t tiled_modifier;
-   bool split_planes;
+   enum rm_memory_kind kind;   /* placement for allocated presentation storage */
+   uint64_t default_modifier;  /* preferred layout when the surface is unconstrained */
+   bool nvidia;                /* NVIDIA EGL layer naming for linear 8-bit chroma */
+   bool split_planes;          /* same-GPU Vulkan import workaround */
 } nv_presentation_policy;
 
 void nv_presentation_init(nv_presentation_policy* policy, const rm_device* dev, nv_presentation_mode mode, const nv_drm_device_info* consumer,
                           bool split_planes);
+/* Build the candidate at index. A non-empty surface modifier list is used
+ * directly in client order; otherwise the hint's default modifier and then
+ * linear are tried. Returns -ENOENT past the end, or another negative error
+ * when that entry is not representable. */
+int nv_presentation_candidate(const nv_presentation_policy* policy, const nv_surface* surface, uint32_t index, nv_surface_alloc* out);
 int nv_presentation_default(const nv_presentation_policy* policy, const nv_surface* surface, nv_surface_alloc* out);
-void nv_presentation_surface_usage(const nv_presentation_policy* policy, nv_surface_desc* desc);
 uint32_t nv_presentation_chroma(const nv_presentation_policy* policy, const nv_layout* layout);
 
 typedef struct nv_export_object {

@@ -41,7 +41,7 @@ static int mpeg2_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const 
    nvdec_mpeg2_pic_s* p = dec->cpu.ptr;
    *p = pic->setup;
    p->tileFormat = 1; /* KBL */
-   p->gob_height = 0; /* two GOBs */
+   p->gob_height = (uint8_t)(layout->gob_height - 1);
    p->PicWidthInMbs = (picture->coded.width + 15) / 16;
    p->FrameHeightInMbs = (picture->coded.height + 15) / 16;
    p->pitch_luma = y->pitch;

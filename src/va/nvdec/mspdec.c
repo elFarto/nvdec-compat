@@ -50,19 +50,19 @@ int mspdec_plan_nv12(const nv_decoder* dec, const nv_picture* pic, const nv_surf
    if (tiled) {
       uint8_t h = 0;
       /* MSPPP writes two-GOB blocks and needs a block-aligned plane. */
-      bool local_ok = dst->kind == RM_MEMORY_KIND_LOCAL && (dst->memory_flags & RM_MEMORY_BLOCK_LINEAR);
-      bool system_ok = dst->kind == RM_MEMORY_KIND_SYSTEM;
+      bool local_ok = dst->placement.kind == RM_MEMORY_KIND_LOCAL && (dst->placement.memory_flags & RM_MEMORY_BLOCK_LINEAR);
+      bool system_ok = dst->placement.kind == RM_MEMORY_KIND_SYSTEM;
       if ((!local_ok && !system_ok) || !nv_nvidia_block_modifier_h(layout->modifier, &h) || h != layout->gob_height || h != 1 ||
           (layout->planes[0].padded_rows & 15) || (layout->planes[1].padded_rows & 15)) {
          return -ENOTSUP;
       }
-   } else if (dst->layout.image_kind != NV_IMAGE_LINEAR || (dst->memory_flags & RM_MEMORY_BLOCK_LINEAR) || layout->modifier != DRM_FORMAT_MOD_LINEAR) {
+   } else if (dst->layout.image_kind != NV_IMAGE_LINEAR || (dst->placement.memory_flags & RM_MEMORY_BLOCK_LINEAR) || layout->modifier != DRM_FORMAT_MOD_LINEAR) {
       return -ENOTSUP;
    }
 
    /* Each plane contains two independently aligned fields of 16x16 tiles.
     * MSPPP uses the same pitch, but its UV plane can start further down. */
-   nv_surface_alloc fields = nv_decode_private_image(layout, NV_IMAGE_MSPDEC_FIELDS);
+   nv_surface_alloc fields = nv_decode_private_image(dec, layout, NV_IMAGE_MSPDEC_FIELDS);
    fields.layout.width = pic->coded.width;
    fields.layout.height = pic->coded.height;
    nv_plane *y = &fields.layout.planes[0], *uv = &fields.layout.planes[1];

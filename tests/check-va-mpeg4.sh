@@ -74,10 +74,10 @@ encode custom -mpeg_quant 1 -intra_matrix "$(seq -s, 8 71)" -inter_matrix "$(seq
 encode combined -flags +qpel+mv4 -mpeg_quant 1 -ps 1400
 encode alternate -flags +ildct+ilme -alternate_scan 1 -bf 0
 # Weave consecutive source frames so the fields differ in time.
-encode tff-ip -vf tinterlace=interleave_top -flags +ildct+ilme -top 1 -bf 0
-encode bff-ip -vf tinterlace=interleave_bottom -flags +ildct+ilme -top 0 -bf 0
-encode tff-ipb -vf tinterlace=interleave_top -flags +ildct -top 1
-encode bff-ipb -vf tinterlace=interleave_bottom -flags +ildct -top 0
+encode tff-ip -vf tinterlace=interleave_top -flags +ildct+ilme -field_order tt -bf 0
+encode bff-ip -vf tinterlace=interleave_bottom -flags +ildct+ilme -field_order bb -bf 0
+encode tff-ipb -vf tinterlace=interleave_top -flags +ildct -field_order tt
+encode bff-ipb -vf tinterlace=interleave_bottom -flags +ildct -field_order bb
 
 # MPEG-4 data partitions with and without resynchronization packets.
 for ps in 0 240; do
@@ -99,11 +99,11 @@ done
 # Keep both checks reproducible without widening the software tolerance.
 if [[ -n ${NV_TEST_MPEG4_FIELD_B:-} ]]; then
     for order in top bottom; do
-        top=0
-        if [[ $order == top ]]; then top=1; fi
+        field_order=bb
+        if [[ $order == top ]]; then field_order=tt; fi
         ffmpeg -nostdin -v error -f lavfi -i testsrc2=size=640x360:rate=30 \
             -vf "tinterlace=interleave_$order" -frames:v 16 -c:v mpeg4 -threads 1 \
-            -profile:v 15 -bf 2 -g 12 -q:v 3 -flags +ildct+ilme -top "$top" "$tmp/$order.m4v"
+            -profile:v 15 -bf 2 -g 12 -q:v 3 -flags +ildct+ilme -field_order "$field_order" "$tmp/$order.m4v"
         compare "$tmp/$order.m4v" 640x360 16 "$NV_TEST_MPEG4_FIELD_B"
     done
 fi

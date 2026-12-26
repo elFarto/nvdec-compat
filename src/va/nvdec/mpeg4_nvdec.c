@@ -52,7 +52,7 @@ static int mpeg4_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const 
    nvdec_mpeg4_pic_s* p = dec->cpu.ptr;
    *p = pic->setup;
    p->tileFormat = 1; /* KBL */
-   p->gob_height = 0; /* two GOBs */
+   p->gob_height = (uint8_t)(layout->gob_height - 1);
    bool b_vop = pic->setup.ptype == MPEG4_B;
    p->scratch_pic_buffer_size = scratch;
    p->HistBufferSize = history_units;

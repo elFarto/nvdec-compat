@@ -94,7 +94,8 @@ static int vc1_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
    uint8_t* mem = dec->cpu.ptr;
    nvdec_vc1_pic_s* p = dec->cpu.ptr;
    *p = pic->setup;
-   p->tileFormat = 1; /* KBL, two GOBs per block */
+   p->tileFormat = 1; /* KBL */
+   p->gob_height = (uint8_t)(bindings->target.layout->gob_height - 1);
    p->scratch_pic_buffer_size = workspace.scratch_bytes;
    p->HistBufferSize = workspace.history_units;
    p->FrameStride[0] = y->pitch;

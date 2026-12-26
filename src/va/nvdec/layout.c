@@ -3,6 +3,8 @@
 #include <drm_fourcc.h>
 #include <errno.h>
 
+#include "drm/layout.h"
+
 static uint32_t decode_ceil_div(uint32_t value, uint32_t divisor) {
    return (uint32_t)(((uint64_t)value + divisor - 1) / divisor);
 }
@@ -13,7 +15,7 @@ static bool decode_two_plane_layout(const nv_picture* pic, const nv_surface_allo
    const nv_format* format = nv_format_find(layout->fourcc);
    bool fourcc_ok = yuv_formats ? format && nv_format_is_yuv_semiplanar(layout->fourcc) : layout->fourcc == DRM_FORMAT_NV12;
    bool is_444 = nv_format_is_444_semiplanar(layout->fourcc);
-   if (!dst->exportable || !fourcc_ok || layout->plane_count != 2 || layout->object_count != 1 || y->object_index || uv->object_index ||
+   if (!dst->placement.exportable || !fourcc_ok || layout->plane_count != 2 || layout->object_count != 1 || y->object_index || uv->object_index ||
        !pic->coded.width || !pic->coded.height || layout->allocation_size > UINT32_MAX || !nv_layout_covers(layout, pic->coded.width, pic->coded.height) ||
        !layout->width || !layout->height || y->offset || !y->pitch || (!is_444 && uv->pitch != y->pitch)) {
       return false;
@@ -46,7 +48,26 @@ bool nv_decode_yuv_layout(const nv_picture* pic, const nv_surface_alloc* dst) {
    return decode_two_plane_layout(pic, dst, true);
 }
 
-int nv_decode_private_layout(uint32_t width, uint32_t height, uint32_t fourcc, nv_surface_alloc* out) {
+uint64_t nv_decode_modifier(const nv_decoder* dec, uint8_t gob_height) {
+   if (!dec || !dec->have_drm_info || !gob_height) {
+      return DRM_FORMAT_MOD_INVALID;
+   }
+   return DRM_FORMAT_MOD_NVIDIA_BLOCK_LINEAR_2D(0, dec->drm_info.sector_layout, dec->drm_info.page_kind_generation,
+                                                dec->drm_info.generic_page_kind, gob_height);
+}
+
+bool nv_decode_local_modifier_matches(const nv_decoder* dec, const nv_layout* layout) {
+   if (!dec || !dec->have_drm_info || layout->image_kind != NV_IMAGE_BLOCK_LINEAR || layout->modifier == DRM_FORMAT_MOD_INVALID) {
+      return true;
+   }
+   uint8_t h = 0;
+   if (!nv_nvidia_block_modifier_h(layout->modifier, &h)) {
+      return false;
+   }
+   return layout->modifier == nv_decode_modifier(dec, h);
+}
+
+int nv_decode_private_layout(const nv_decoder* dec, uint32_t width, uint32_t height, uint32_t fourcc, nv_surface_alloc* out) {
    if (!out || !width || !height) {
       return -EINVAL;
    }
@@ -66,9 +87,11 @@ int nv_decode_private_layout(uint32_t width, uint32_t height, uint32_t fourcc, n
        .allocation_alignment = 65536,
    };
    nv_surface_alloc req = {
-       .kind = RM_MEMORY_KIND_LOCAL,
-       .alignment = 65536,
-       .memory_flags = RM_MEMORY_IMAGE | RM_MEMORY_PERSISTENT | RM_MEMORY_CONTIGUOUS | RM_MEMORY_IGNORE_BANK | RM_MEMORY_BLOCK_LINEAR,
+       .placement = {
+           .kind = RM_MEMORY_KIND_LOCAL,
+           .alignment = 65536,
+           .memory_flags = RM_MEMORY_IMAGE | RM_MEMORY_PERSISTENT | RM_MEMORY_CONTIGUOUS | RM_MEMORY_IGNORE_BANK | RM_MEMORY_BLOCK_LINEAR,
+       },
    };
    int rc = nv_layout_build(&params, width, build_height, fourcc, &req.layout);
    if (rc) {
@@ -77,28 +100,40 @@ int nv_decode_private_layout(uint32_t width, uint32_t height, uint32_t fourcc, n
    req.layout.height = height;
    req.layout.image_kind = NV_IMAGE_BLOCK_LINEAR;
    req.layout.gob_height = 1;
-   req.layout.modifier = DRM_FORMAT_MOD_INVALID;
+   req.layout.modifier = nv_decode_modifier(dec, 1);
    *out = req;
    return 0;
 }
 
-nv_surface_alloc nv_decode_private_image(const nv_layout* layout, enum nv_image_kind kind) {
+int nv_decode_private_layout_from(const nv_decoder* dec, const nv_layout* dst, uint32_t fourcc, nv_surface_alloc* out) {
+   uint32_t build_height = dst->planes[0].padded_rows ? dst->planes[0].padded_rows : dst->height;
+   int rc = nv_decode_private_layout(dec, dst->width, build_height, fourcc, out);
+   if (!rc) {
+      out->layout.height = dst->height;
+   }
+   return rc;
+}
+
+nv_surface_alloc nv_decode_private_image(const nv_decoder* dec, const nv_layout* layout, enum nv_image_kind kind) {
    nv_surface_alloc req = {
-       .kind = RM_MEMORY_KIND_LOCAL,
        .layout = *layout,
-       .alignment = 65536,
-       .memory_flags = RM_MEMORY_IMAGE | RM_MEMORY_PERSISTENT | RM_MEMORY_CONTIGUOUS | RM_MEMORY_IGNORE_BANK,
+       .placement = {
+           .kind = RM_MEMORY_KIND_LOCAL,
+           .alignment = 65536,
+           .memory_flags = RM_MEMORY_IMAGE | RM_MEMORY_PERSISTENT | RM_MEMORY_CONTIGUOUS | RM_MEMORY_IGNORE_BANK,
+       },
    };
    req.layout.image_kind = kind;
    if (kind == NV_IMAGE_BLOCK_LINEAR) {
       /* NVDEC private reconstruction always writes two-GOB blocks, even when
        * the destination presentation layout is pitch-linear. */
       req.layout.gob_height = 1;
-      req.memory_flags |= RM_MEMORY_BLOCK_LINEAR;
+      req.placement.memory_flags |= RM_MEMORY_BLOCK_LINEAR;
+      req.layout.modifier = nv_decode_modifier(dec, 1);
    } else {
       req.layout.gob_height = 0;
+      req.layout.modifier = DRM_FORMAT_MOD_INVALID;
    }
-   req.layout.modifier = DRM_FORMAT_MOD_INVALID;
    return req;
 }
 
@@ -110,6 +145,6 @@ nv_surface_alloc nv_decode_private_image(const nv_layout* layout, enum nv_image_
 bool nv_decode_matching_reference(const nv_surface_alloc* target, const nv_surface_alloc* ref) {
    bool modifiers_match = ref->layout.modifier == target->layout.modifier || ref->layout.modifier == DRM_FORMAT_MOD_INVALID ||
                           target->layout.modifier == DRM_FORMAT_MOD_INVALID;
-   return ref->kind == target->kind && ref->layout.image_kind == target->layout.image_kind && ref->layout.gob_height == target->layout.gob_height &&
+   return ref->placement.kind == target->placement.kind && ref->layout.image_kind == target->layout.image_kind && ref->layout.gob_height == target->layout.gob_height &&
           modifiers_match && nv_layout_same_geometry(&ref->layout, &target->layout);
 }

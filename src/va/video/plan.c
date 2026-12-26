@@ -8,30 +8,53 @@ static nv_surface_storage* visible_image(const nv_surface* surface) {
    return surface->display ? surface->display : surface->decode;
 }
 
+static int fixed_presentation(const nv_surface* surface, nv_surface_alloc* out) {
+   const nv_surface_alloc* spec = &surface->presentation->spec;
+   if (!spec->placement.exportable || spec->layout.fourcc != surface->fourcc ||
+       !nv_layout_covers(&spec->layout, surface->width, surface->height) ||
+       !surface_allows_modifier(surface, spec->layout.modifier)) {
+      return -ENOTSUP;
+   }
+   /* Export the VA surface extent even if the backing image is larger. */
+   *out = *spec;
+   out->layout.width = surface->width;
+   out->layout.height = surface->height;
+   return 0;
+}
+
+static int presentation_option(const nv_presentation_policy* policy, const nv_surface* surface, uint32_t index, nv_surface_alloc* out) {
+   if (surface->presentation) {
+      if (index) {
+         return -ENOENT;
+      }
+      return fixed_presentation(surface, out);
+   }
+   return nv_presentation_candidate(policy, surface, index, out);
+}
+
+static enum nv_storage_action presentation_action(const nv_surface* surface, const nv_surface_alloc* alloc) {
+   if (surface->presentation) {
+      return NV_STORAGE_KEEP;
+   }
+   const nv_surface_storage* visible = visible_image(surface);
+   return visible && surface_spec_matches(&visible->spec, alloc) ? NV_STORAGE_SHARE : NV_STORAGE_ALLOCATE;
+}
+
 static int plan_presentation(const nv_presentation_policy* policy, const nv_surface* surface, nv_surface_plan* plan) {
    *plan = (nv_surface_plan){0};
-   if (surface->presentation) {
-      const nv_surface_alloc* spec = &surface->presentation->spec;
-      if (!spec->exportable || spec->layout.fourcc != surface->fourcc || !nv_layout_covers(&spec->layout, surface->width, surface->height) ||
-          !surface_allows_modifier(surface, spec->layout.modifier)) {
-         return -ENOTSUP;
+   int rc = -ENOTSUP;
+   for (uint32_t i = 0;; ++i) {
+      int candidate_rc = presentation_option(policy, surface, i, &plan->presentation);
+      if (!candidate_rc) {
+         rc = 0;
+         break;
       }
-      /* Export the VA surface extent even if the backing image is larger. */
-      plan->presentation = *spec;
-      plan->presentation.layout.width = surface->width;
-      plan->presentation.layout.height = surface->height;
-      return 0;
+      if (candidate_rc == -ENOENT) {
+         return rc;
+      }
+      rc = candidate_rc;
    }
-   int rc = nv_presentation_default(policy, surface, &plan->presentation);
-   if (rc) {
-      return rc;
-   }
-   nv_surface_storage* visible = visible_image(surface);
-   if (visible && surface_spec_matches(&visible->spec, &plan->presentation)) {
-      plan->presentation_action = NV_STORAGE_SHARE;
-   } else {
-      plan->presentation_action = NV_STORAGE_ALLOCATE;
-   }
+   plan->presentation_action = presentation_action(surface, &plan->presentation);
    return 0;
 }
 
@@ -88,53 +111,94 @@ static int plan_outputs(const nv_picture* pic, const nv_surface* surface, nv_sur
    return plan_slot(pic, surface, plan, surface->display, &plan->display, direct && display, &plan->display_action);
 }
 
-int nv_surface_plan_decode(const nv_presentation_policy* policy, const nv_decoder* dec, const nv_picture* pic, nv_picture_plan* plan) {
-   const nv_surface *target = pic->target, *display = pic->display_target;
-   if (!target || target == display || (display && display->dev != target->dev)) {
-      return -EINVAL;
-   }
-   int rc = plan_presentation(policy, target, &plan->target);
-   if (rc) {
-      return rc;
-   }
+static int try_decode_candidate(const nv_decoder* dec, const nv_picture* pic, const nv_surface* target, const nv_surface* display,
+                                const nv_surface_alloc* target_presentation, const nv_surface_alloc* display_presentation,
+                                nv_picture_plan* plan) {
+   nv_picture_plan candidate = {0};
+   candidate.target.presentation = *target_presentation;
+   candidate.target.presentation_action = presentation_action(target, target_presentation);
    if (display) {
-      rc = plan_presentation(policy, display, &plan->display_target);
-      if (rc) {
-         return rc;
-      }
+      candidate.display_target.presentation = *display_presentation;
+      candidate.display_target.presentation_action = presentation_action(display, display_presentation);
    }
    nv_decode_plan decode = {0};
-   rc = dec->ops->plan(dec, pic, &plan->target.presentation, display ? &plan->display_target.presentation : NULL, &decode);
+   int rc = dec->ops->plan(dec, pic, &candidate.target.presentation, display ? &candidate.display_target.presentation : NULL, &decode);
    if (rc) {
       return rc;
    }
    if (!decode.reconstruction.layout.fourcc || (display && !decode.display.layout.fourcc)) {
       return -EINVAL;
    }
-   plan->output = decode.output;
-   plan->clean_output = decode.clean_output;
-   plan->target.reconstruction = decode.reconstruction;
+   candidate.output = decode.output;
+   candidate.clean_output = decode.clean_output;
+   candidate.target.reconstruction = decode.reconstruction;
    if (display) {
-      plan->display_target.display = decode.display;
-      rc = plan_outputs(pic, display, &plan->display_target, decode.output);
+      candidate.display_target.display = decode.display;
+      rc = plan_outputs(pic, display, &candidate.display_target, decode.output);
       if (rc) {
          return rc;
       }
    } else {
-      plan->target.display = decode.display;
+      candidate.target.display = decode.display;
    }
-   rc = plan_outputs(pic, target, &plan->target, display ? decode.clean_output : decode.output);
+   rc = plan_outputs(pic, target, &candidate.target, display ? decode.clean_output : decode.output);
    if (rc) {
       return rc;
    }
    for (unsigned i = 0; i < NV_MAX_REFERENCES; ++i) {
       const nv_surface* ref = pic->refs[i];
-      if (ref && (ref == target || ref == display || !ref->decode || !nv_layout_covers(&ref->decode->spec.layout, pic->coded.width, pic->coded.height) ||
+      if (ref && (ref == target || ref == display || !ref->decode ||
+                  !nv_layout_covers(&ref->decode->spec.layout, pic->coded.width, pic->coded.height) ||
                   !dec->ops->reference_compatible(&decode.reconstruction, &ref->decode->spec))) {
          return -EINVAL;
       }
    }
+   *plan = candidate;
    return 0;
+}
+
+int nv_surface_plan_decode(const nv_presentation_policy* policy, const nv_decoder* dec, const nv_picture* pic, nv_picture_plan* plan) {
+   const nv_surface *target = pic->target, *display = pic->display_target;
+   if (!target || target == display || (display && display->dev != target->dev)) {
+      return -EINVAL;
+   }
+   int last = -ENOTSUP;
+   for (uint32_t ti = 0;; ++ti) {
+      nv_surface_alloc target_alloc;
+      int rc = presentation_option(policy, target, ti, &target_alloc);
+      if (rc == -ENOENT) {
+         break;
+      }
+      if (rc) {
+         last = rc;
+         continue;
+      }
+      if (!display) {
+         rc = try_decode_candidate(dec, pic, target, NULL, &target_alloc, NULL, plan);
+         if (!rc) {
+            return 0;
+         }
+         last = rc;
+         continue;
+      }
+      for (uint32_t di = 0;; ++di) {
+         nv_surface_alloc display_alloc;
+         int drc = presentation_option(policy, display, di, &display_alloc);
+         if (drc == -ENOENT) {
+            break;
+         }
+         if (drc) {
+            last = drc;
+            continue;
+         }
+         rc = try_decode_candidate(dec, pic, target, display, &target_alloc, &display_alloc, plan);
+         if (!rc) {
+            return 0;
+         }
+         last = rc;
+      }
+   }
+   return last;
 }
 
 static int stage_slot(rm_device* dev, enum nv_storage_action action, const nv_surface_alloc* spec, nv_surface_storage* shared, nv_surface_storage** slot) {

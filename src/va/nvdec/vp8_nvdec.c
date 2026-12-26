@@ -109,7 +109,7 @@ static int vp8_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
    *p = pic->setup;
    p->gptimer_timeout_value = GPTIMER_CYCLES;
    p->tileFormat = 1; /* KBL */
-   p->gob_height = 0; /* two GOBs */
+   p->gob_height = (uint8_t)(bindings->target.layout->gob_height - 1);
    p->HistBufferSize = HISTORY_UNITS;
    p->VLDBufferSize = (uint32_t)stream->size;
    p->FrameStride[0] = y->pitch / 16;

@@ -150,12 +150,14 @@ VAStatus nv_va_image_create(nv_driver* drv, const VAImageFormat* format, int wid
 
    nv_surface_alloc req = {
        .layout = layout,
-       .alignment = NV_LAYOUT_DEFAULT_ALLOCATION_ALIGNMENT,
-       .kind = RM_MEMORY_KIND_SYSTEM,
-       .memory_flags = RM_MEMORY_NONCONTIGUOUS | RM_MEMORY_CACHED | RM_MEMORY_MAP_REQUIRED,
-       .exportable = false,
-       .split_planes = false,
-       .cpu_map = true,
+       .placement = {
+           .alignment = NV_LAYOUT_DEFAULT_ALLOCATION_ALIGNMENT,
+           .kind = RM_MEMORY_KIND_SYSTEM,
+           .memory_flags = RM_MEMORY_NONCONTIGUOUS | RM_MEMORY_CACHED | RM_MEMORY_MAP_REQUIRED,
+           .exportable = false,
+           .split_planes = false,
+           .cpu_map = true,
+       },
    };
    nv_surface_storage* storage = NULL;
    rc = surface_storage_alloc(drv->rm, &req, &storage);
@@ -276,7 +278,7 @@ static int copy_linear_rect(const nv_layout* src_layout, const void* src_base, c
 
 static bool cpu_readable_source(const nv_surface_storage* source) {
    return source->spec.layout.image_kind == NV_IMAGE_LINEAR && source->spec.layout.modifier == DRM_FORMAT_MOD_LINEAR &&
-          (source->spec.kind == RM_MEMORY_KIND_SYSTEM || source->spec.kind == RM_MEMORY_KIND_SHARED);
+          (source->spec.placement.kind == RM_MEMORY_KIND_SYSTEM || source->spec.placement.kind == RM_MEMORY_KIND_SHARED);
 }
 
 static int map_source_cpu(const nv_surface_storage* source, const uint8_t** base, rm_cpu_mapping* temp, bool* mapped) {
@@ -287,7 +289,7 @@ static int map_source_cpu(const nv_surface_storage* source, const uint8_t** base
       return 0;
    }
    rm_memory* memory = source->objects[0].memory;
-   if (source->spec.kind == RM_MEMORY_KIND_SHARED && memory->shared) {
+   if (source->spec.placement.kind == RM_MEMORY_KIND_SHARED && memory->shared) {
       *base = memory->shared;
       return 0;
    }
@@ -306,11 +308,11 @@ static void unmap_source_cpu(const nv_surface_storage* source, rm_cpu_mapping* t
    }
 }
 
-static int wait_surface(const nv_surface* surface, uint32_t timeout_ms) {
-   if (!nv_fence_valid(&surface->last_write)) {
+static int wait_storage(const nv_surface_storage* storage, uint32_t timeout_ms) {
+   if (!storage || !nv_fence_valid(&storage->last_write)) {
       return 0;
    }
-   return nv_fence_wait(&surface->last_write, timeout_ms);
+   return nv_fence_wait(&storage->last_write, timeout_ms);
 }
 
 static VAStatus image_get_locked(nv_driver* drv, nv_va_image* image, nv_surface* surface, nv_rect rect) {
@@ -322,7 +324,7 @@ static VAStatus image_get_locked(nv_driver* drv, nv_va_image* image, nv_surface*
       return VA_STATUS_ERROR_INVALID_SURFACE;
    }
    if (cpu_readable_source(source)) {
-      int rc = wait_surface(surface, NV_IMAGE_COPY_TIMEOUT_MS);
+      int rc = wait_storage(source, NV_IMAGE_COPY_TIMEOUT_MS);
       if (rc) {
          return status_from_rc(rc);
       }
@@ -362,7 +364,7 @@ static VAStatus image_get_locked(nv_driver* drv, nv_va_image* image, nv_surface*
        .dst = &dst_view,
        .rect = rect,
    };
-   const nv_fence* wait = nv_fence_valid(&surface->last_write) ? &surface->last_write : NULL;
+   const nv_fence* wait = nv_fence_valid(&source->last_write) ? &source->last_write : NULL;
    rc = nv_copy_submit(&drv->copy, &region, 1, wait, &done);
    bool submitted = rc == 0;
    if (!rc) {

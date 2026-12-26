@@ -20,6 +20,8 @@ struct nv_quarantine_node;
 typedef struct nv_driver {
    int drm_fd;
    uint32_t decode_minor_number;
+   nv_drm_device_info decode_info;
+   bool have_decode_info;
    nv_presentation_policy presentation;
    const char* gpu_source;
 

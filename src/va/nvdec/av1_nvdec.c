@@ -418,7 +418,7 @@ static int av1_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
    desc.stream_len = pic->setup.stream_len;
    desc.gptimer_timeout_value = GPTIMER_CYCLES;
    desc.tileformat = 1;
-   desc.gob_height = 0;
+   desc.gob_height = (uint8_t)(layout->gob_height - 1);
    desc.Av1FltTopOffset = 0;
    desc.Av1FltVertOffset = (unsigned)(sl.filter_vert / UNIT);
    desc.Av1CdefVertOffset = (unsigned)(sl.cdef_vert / UNIT);
