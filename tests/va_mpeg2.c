@@ -36,6 +36,7 @@ static unsigned submissions;
 
 static unsigned opens, closes, retire_calls;
 static bool reject_picture;
+static bool fail_retire_once;
 
 static int fake_open(nv_decoder *dec)
 {
@@ -55,6 +56,20 @@ static int fake_retire(nv_decoder *dec, nv_job *job)
     (void)dec;
     (void)job;
     ++retire_calls;
+    if (fail_retire_once) {
+        fail_retire_once = false;
+        return -EIO;
+    }
+    return 0;
+}
+
+static int compare_any(nv_decoder *dec, const nv_picture *pic,
+                       const nv_bindings *bindings, nv_job *job)
+{
+    (void)pic;
+    (void)bindings;
+    (void)job;
+    ++dec->sequence;
     return 0;
 }
 
@@ -323,6 +338,39 @@ static void check_display_target(nv_va_context *ctx, nv_decoder_ops *ops)
     CHECK(vt.vaSyncSurface(&va, targets[1]) == VA_STATUS_SUCCESS);
     CHECK(retire_calls == before + 1);
     CHECK(surfaces[1]->content == NV_CONTENT_READY && surfaces[1]->pending_job == 0);
+
+    /* A dependent job fails when its pending producer fails, even if its own
+     * fence and status would otherwise look successful. */
+    ops->plan = nvdec_plan_nv12;
+    ops->decode = compare_any;
+    ops->retire = fake_retire;
+    ops->async_safe = true;
+    nv_surface *saved_display = pic->display_target;
+    nv_surface *saved_target = pic->target;
+    pic->display_target = NULL;
+    pic->target = surfaces[0];
+    pic->refs[0] = NULL;
+    pic->part = NV_FRAME;
+    fail_retire_once = true;
+    before = retire_calls;
+    CHECK(nv_va_submit_picture(ctx, pic) == VA_STATUS_SUCCESS);
+    CHECK(surfaces[0]->content == NV_CONTENT_PENDING && surfaces[0]->pending_job != 0);
+    uint64_t producer = surfaces[0]->pending_job;
+    pic->target = surfaces[1];
+    pic->refs[MPEG2_FORWARD] = surfaces[0];
+    CHECK(nv_va_submit_picture(ctx, pic) == VA_STATUS_SUCCESS);
+    CHECK(surfaces[1]->content == NV_CONTENT_PENDING && surfaces[1]->pending_job != 0);
+    CHECK(surfaces[1]->pending_job != producer);
+    CHECK(vt.vaSyncSurface(&va, targets[1]) == VA_STATUS_ERROR_DECODING_ERROR);
+    CHECK(retire_calls == before + 1);
+    CHECK(surfaces[0]->content == NV_CONTENT_FAILED &&
+          surfaces[0]->error.type == NV_DECODE_ERROR_MB);
+    CHECK(surfaces[1]->content == NV_CONTENT_FAILED &&
+          surfaces[1]->error.type == NV_DECODE_ERROR_MB);
+    CHECK(surfaces[0]->pending_job == 0 && surfaces[1]->pending_job == 0);
+    pic->refs[MPEG2_FORWARD] = NULL;
+    pic->target = saved_target;
+    pic->display_target = saved_display;
     ops->async_safe = false;
 }
 

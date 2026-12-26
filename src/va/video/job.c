@@ -36,6 +36,7 @@ void nv_job_unref(nv_job* job) {
       return;
    }
    nv_job_cancel_channel_reservations(job);
+   nv_job_release_dependencies(job);
    if (job->release_backend) {
       job->release_backend(job);
    } else {
@@ -97,6 +98,34 @@ int nv_job_add_storage(nv_job* job, nv_surface_storage* storage) {
    surface_storage_ref(storage);
    job->storages[job->storage_count++] = storage;
    return 0;
+}
+
+int nv_job_add_dependency(nv_job* job, nv_job* dependency) {
+   if (!job || !dependency || job == dependency) {
+      return -EINVAL;
+   }
+   for (unsigned i = 0; i < job->dependency_count; ++i) {
+      if (job->dependencies[i] == dependency) {
+         return 0;
+      }
+   }
+   if (job->dependency_count >= NV_MAX_REFERENCES + 2) {
+      return -ENOSPC;
+   }
+   nv_job_ref(dependency);
+   job->dependencies[job->dependency_count++] = dependency;
+   return 0;
+}
+
+void nv_job_release_dependencies(nv_job* job) {
+   if (!job) {
+      return;
+   }
+   for (unsigned i = 0; i < job->dependency_count; ++i) {
+      nv_job_unref(job->dependencies[i]);
+      job->dependencies[i] = NULL;
+   }
+   job->dependency_count = 0;
 }
 
 const nv_fence* nv_job_target_fence(const nv_job* job, unsigned index) {

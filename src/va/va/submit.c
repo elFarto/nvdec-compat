@@ -112,6 +112,37 @@ static int pin_job(nv_job* job, const nv_picture* pic, const nv_picture_update* 
    return 0;
 }
 
+static int add_pending_dependency(nv_job* job, uint64_t dependency_id) {
+   if (!dependency_id) {
+      return 0;
+   }
+   nv_job* dependency = nv_job_registry_get(&job->drv->jobs, dependency_id);
+   if (!dependency) {
+      return -EINVAL;
+   }
+   int rc = nv_job_add_dependency(job, dependency);
+   nv_job_unref(dependency);
+   return rc;
+}
+
+static int add_pending_dependencies(nv_job* job, const nv_picture* pic) {
+   for (unsigned i = 0; i < NV_MAX_REFERENCES; ++i) {
+      if (pic->refs[i] && pic->refs[i]->pending_job) {
+         int rc = add_pending_dependency(job, pic->refs[i]->pending_job);
+         if (rc) {
+            return rc;
+         }
+      }
+   }
+   if (pic->part == NV_SECOND_FIELD && pic->target && pic->target->pending_job) {
+      int rc = add_pending_dependency(job, pic->target->pending_job);
+      if (rc) {
+         return rc;
+      }
+   }
+   return 0;
+}
+
 static void publish_pending(nv_job* job, nv_va_context* ctx, const nv_picture* pic) {
    for (unsigned i = 0; i < job->target_count; ++i) {
       nv_surface* target = job->targets[i];
@@ -165,6 +196,44 @@ static int wait_job(nv_job* job) {
    return nv_fence_wait(&job->completion, 2000);
 }
 
+static int retire_job_locked(nv_job* job) {
+   if (!job) {
+      return 0;
+   }
+   if (job->state != NV_JOB_QUEUED) {
+      if (job->drv) {
+         nv_job_registry_remove(&job->drv->jobs, job);
+      }
+      return job->result;
+   }
+   int result = 0;
+   for (unsigned i = 0; i < job->dependency_count; ++i) {
+      int dep_result = retire_job_locked(job->dependencies[i]);
+      if (dep_result && !result) {
+         result = dep_result;
+      }
+   }
+   int wait_rc = wait_job(job);
+   if (wait_rc) {
+      if (!result) {
+         result = wait_rc == -ETIMEDOUT ? -ETIMEDOUT : -EIO;
+      }
+   } else if (!result) {
+      result = job->retire ? job->retire(job) : 0;
+   }
+   job->result = result;
+   job->state = result ? NV_JOB_FAILED : NV_JOB_RETIRED;
+   publish_result(job, result);
+   if (!result && job->ctx) {
+      job->ctx->decoder.coded = job->coded;
+   }
+   nv_job_release_dependencies(job);
+   if (job->drv) {
+      nv_job_registry_remove(&job->drv->jobs, job);
+   }
+   return result;
+}
+
 int nv_va_retire_job(nv_driver* drv, uint64_t job_id) {
    if (!drv || !job_id) {
       return 0;
@@ -177,26 +246,7 @@ int nv_va_retire_job(nv_driver* drv, uint64_t job_id) {
    int result = job->result;
    if (ctx) {
       pthread_mutex_lock(&ctx->lock);
-      if (job->state == NV_JOB_QUEUED) {
-         int wait_rc = wait_job(job);
-         if (!wait_rc) {
-            result = job->retire ? job->retire(job) : 0;
-            job->result = result;
-            job->state = result ? NV_JOB_FAILED : NV_JOB_RETIRED;
-            publish_result(job, result);
-            if (!result) {
-               ctx->decoder.coded = job->coded;
-            }
-         } else {
-            result = wait_rc == -ETIMEDOUT ? -ETIMEDOUT : -EIO;
-            job->result = result;
-            job->state = NV_JOB_FAILED;
-            publish_result(job, result);
-         }
-      } else {
-         result = job->result;
-      }
-      nv_job_registry_remove(&drv->jobs, job);
+      result = retire_job_locked(job);
       pthread_mutex_unlock(&ctx->lock);
    } else {
       nv_job_registry_remove(&drv->jobs, job);
@@ -358,6 +408,10 @@ VAStatus nv_va_submit_picture(nv_va_context* ctx, const nv_picture* pic) {
    }
    if (pin_job(job, pic, &update)) {
       status = VA_STATUS_ERROR_ALLOCATION_FAILED;
+      goto done;
+   }
+   if (add_pending_dependencies(job, pic)) {
+      status = VA_STATUS_ERROR_INVALID_SURFACE;
       goto done;
    }
 
