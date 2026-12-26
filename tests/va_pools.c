@@ -134,7 +134,7 @@ int main(void)
     struct VADriverContext ctx = { .vtable = &table };
     nv_va_init_vtable(&ctx, &drv);
     CHECK(pthread_mutex_init(&drv.lock, NULL) == 0);
-    CHECK(nv_va_surface_pool_init(&drv.surfaces) == 0);
+    CHECK(nv_va_surface_pool_init(&drv.surfaces, &drv) == 0);
     dev.profile.decoder = NVCFB0_VIDEO_DECODER;
     nv_drm_device_info info = {0};
     nv_presentation_init(&drv.presentation, &dev, NV_PRESENTATION_SAME_GPU, &info, false);

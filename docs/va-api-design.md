@@ -1226,6 +1226,18 @@ operations. `vaSyncSurface` serialises with an active write and returns its
 stored result. A status query can conservatively report rendering when the
 surface lock is busy. Neither needs to reread a recycled hardware semaphore.
 
+### Asynchronous foundation (step 1)
+
+The job and fence foundation is now in place:
+
+- `video/job.{c,h}` defines `nv_job`, its registry, pinned surfaces/storages, target and reference generations, stage fences, and backend retire/release hooks. Jobs pin a context reference.
+- Surfaces track `content` (`EMPTY`, `PENDING`, `READY`, `FAILED`), `pending_job`, and generation. Writes publish pending state at submission and publish READY/FAILED only when the matching target generation retires. Storage fences are assigned per role: decode/display storages receive the decode-stage fence, while presentation storage receives the final output fence.
+- `nv_decoder_ops.decode` now builds and queues commands without waiting. A separate `retire` callback validates firmware status and commits codec state after completion. All NVDEC and MSPDEC backends have been split accordingly. `nv_va_submit_picture()` still waits and retires synchronously for now, but waits outside surface locks and uses the same job path.
+- `vaSyncSurface`/`vaQuerySurfaceStatus` understand pending job tokens and retire through the registry when needed.
+- `nv_channel` tracks one completion fence per ring entry. Entries are reclaimed from GPU release fences rather than `GPGet` (which is unavailable on Blackwell), including conservative sweeping of fence-less setup entries after a later fenced entry completes. Reservations provide `-EAGAIN` backpressure without waiting under surface locks.
+
+Still to do before removing the submission wait: per-job input and auxiliary storage, multiple in-flight jobs per context, codec state visibility at submission (including VP9's host-side probability adaptation), dependency/reader tracking across channels, and full teardown draining for arbitrary pending jobs.
+
 ### Later asynchronous submission
 
 Keep exclusive surface mutexes while decoding is synchronous. When pictures

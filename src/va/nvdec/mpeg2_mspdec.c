@@ -89,7 +89,7 @@ int mpeg2_mspdec_layout(nv_dimensions coded, const nv_bitstream* stream, mpeg2_m
    return 0;
 }
 
-static int mpeg2_mspdec_decode(nv_decoder* dec, const nv_picture* picture, const nv_bindings* bindings) {
+static int mpeg2_mspdec_decode(nv_decoder* dec, const nv_picture* picture, const nv_bindings* bindings, nv_job* result) {
    const nv_picture_mpeg2* pic = (const nv_picture_mpeg2*)picture;
    const nv_layout* layout = bindings->target.layout;
    const nv_bitstream* stream = &pic->base.stream;
@@ -187,7 +187,7 @@ static int mpeg2_mspdec_decode(nv_decoder* dec, const nv_picture* picture, const
    mspdec_address(&job.parse, MSVLD_MPEG2_RING, base + w.ring);
    mspdec_write(&job.parse, MSVLD_MPEG2_RING_BYTES, w.ring_bytes);
    mspdec_bind_pictures(&job.reconstruct, dest, forward, backward);
-   return mspdec_submit(dec, &job);
+   return mspdec_submit(dec, &job, result);
 }
 
 const nv_decoder_ops nv_mpeg2_mspdec_ops = {

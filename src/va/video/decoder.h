@@ -6,6 +6,7 @@
 #include "rm/memory.h"
 #include "drm/device.h"
 #include "video/fence.h"
+#include "video/job.h"
 #include "video/picture.h"
 
 typedef struct nv_decoder nv_decoder;
@@ -54,7 +55,10 @@ typedef struct nv_decoder_ops {
    int (*plan)(const nv_decoder* dec, const nv_picture* pic, const nv_surface_alloc* presentation, const nv_surface_alloc* display_presentation,
                nv_decode_plan* out);
    bool (*reference_compatible)(const nv_surface_alloc* target, const nv_surface_alloc* ref);
-   int (*decode)(nv_decoder* dec, const nv_picture* pic, const nv_bindings* bindings);
+   /* Build and queue commands. Must not wait. */
+   int (*decode)(nv_decoder* dec, const nv_picture* pic, const nv_bindings* bindings, nv_job* job);
+   /* Validate status and commit CPU state after job->completion. */
+   int (*retire)(nv_decoder* dec, nv_job* job);
    void (*close)(nv_decoder* dec);
 } nv_decoder_ops;
 
@@ -85,7 +89,6 @@ struct nv_decoder {
    nv_copy_context* copy;   /* device-owned DMA copy channel */
    rm_semaphore* done;
    uint32_t sequence;
-   nv_fence completion;     /* last successful submitted job */
    rm_gpu_mapping aux; /* decoder-owned VRAM, survives input growth */
    rm_cpu_mapping aux_cpu; /* optional CPU view of a coherent system aux */
    rm_memory* memory;

@@ -140,8 +140,7 @@ static int mspdec_execute(nv_decoder* dec, nv_channel* channel, enum mspdec_stag
                                       dec->sequence);
 }
 
-int mspdec_submit(nv_decoder* dec, const mspdec_job* job) {
-   nv_fence_clear(&dec->completion);
+int mspdec_submit(nv_decoder* dec, const mspdec_job* job, nv_job* result) {
    if (job->parse.error) {
       return job->parse.error;
    }
@@ -159,6 +158,7 @@ int mspdec_submit(nv_decoder* dec, const mspdec_job* job) {
       /* Nothing was queued; keep every channel for a later frame. */
       return rc;
    }
+   result->gpu_queued = true;
    queued[queued_count++] = dec->channel;
    rc = mspdec_execute(dec, dec->reconstruct, MSPDEC_RECONSTRUCTED, &job->reconstruct);
    if (!rc) {
@@ -169,13 +169,16 @@ int mspdec_submit(nv_decoder* dec, const mspdec_job* job) {
       }
    }
    if (!rc) {
-      rc = rm_semaphore_wait(dec->done, MSPDEC_PRESENTED, dec->sequence, 2000);
+      rc = nv_fence_assign(&result->decode_fence, dec->done, MSPDEC_RECONSTRUCTED, dec->sequence);
    }
    if (!rc) {
-      rc = nv_fence_assign(&dec->completion, dec->done, MSPDEC_PRESENTED, dec->sequence);
+      rc = nv_fence_assign(&result->completion, dec->done, MSPDEC_PRESENTED, dec->sequence);
+   }
+   if (!rc && result->target_count) {
+      rc = nv_fence_copy(&result->target_fences[0], &result->completion);
    }
    if (rc) {
-      /* A partially queued or timed-out job may still own the picture. */
+      /* A partially queued job may still own the picture. */
       nv_decoder_cancel(dec, queued, queued_count);
    }
    return rc;

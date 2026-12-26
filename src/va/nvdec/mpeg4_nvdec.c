@@ -4,6 +4,7 @@
 #include "layout.h"
 #include "video/mpeg4.h"
 #include <errno.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include <classes/video/clc9b0.h>
@@ -14,7 +15,17 @@ static int mpeg4_nvdec_open(nv_decoder* dec) {
    return nvdec_open(dec, NVC9B0_SET_APPLICATION_ID_ID_MPEG4);
 }
 
-static int mpeg4_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv_bindings* bindings) {
+typedef struct mpeg4_nvdec_job {
+   nvdec_status_check check;
+} mpeg4_nvdec_job;
+
+static int mpeg4_nvdec_retire(nv_decoder* dec, nv_job* job) {
+   (void)dec;
+   const mpeg4_nvdec_job* state = job->backend;
+   return state ? nvdec_check_status(&state->check) : -EINVAL;
+}
+
+static int mpeg4_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv_bindings* bindings, nv_job* job) {
    const nv_picture_mpeg4* pic = (const nv_picture_mpeg4*)picture;
    const nv_layout* layout = bindings->target.layout;
    const nv_bitstream* stream = &pic->base.stream;
@@ -97,16 +108,18 @@ static int mpeg4_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const 
          return rc;
       }
    }
-   rc = nvdec_submit(dec, &writer, bindings);
-   if (rc) {
-      return rc;
+   mpeg4_nvdec_job* state = calloc(1, sizeof *state);
+   if (!state) {
+      return -ENOMEM;
    }
-   /* CFB0 also reports status 8 after complete, error-free B-VOPs. */
-   if (status->mbs_in_error || status->slice_header_error_code || status->mbs_correctly_decoded != width * height ||
-       (status->error_status && !(b_vop && status->error_status == 8))) {
-      return -EIO;
-   }
-   return 0;
+   state->check = (nvdec_status_check){
+       .status = status,
+       .expected = width * height,
+       .check_expected = true,
+       .allow_error8 = b_vop,
+   };
+   job->backend = state;
+   return nvdec_submit(dec, &writer, bindings, job);
 }
 
 const nv_decoder_ops nv_mpeg4_nvdec_ops = {
@@ -117,5 +130,6 @@ const nv_decoder_ops nv_mpeg4_nvdec_ops = {
     .plan = nvdec_plan_nv12,
     .reference_compatible = nv_decode_matching_reference,
     .decode = mpeg4_nvdec_decode,
+    .retire = mpeg4_nvdec_retire,
     .close = nv_decoder_release,
 };

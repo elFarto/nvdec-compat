@@ -43,6 +43,8 @@ nv_surface* nv_va_nv12_reference(nv_va_context* ctx, VASurfaceID id);
 VAStatus nv_va_nv12_attributes(const nv_decode_codec_caps* caps, VASurfaceAttrib* attrs, unsigned* count);
 
 void nv_va_context_free(void* object);
+void nv_va_context_ref(nv_va_context* ctx);
+void nv_va_context_unref(nv_va_context* ctx);
 VAStatus nv_va_context_begin(nv_driver* drv, VAContextID id, VASurfaceID target);
 VAStatus nv_va_context_render(nv_driver* drv, VAContextID id, const VABufferID* buffers, uint32_t count);
 VAStatus nv_va_context_end(nv_driver* drv, VAContextID id);

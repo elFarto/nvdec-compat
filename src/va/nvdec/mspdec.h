@@ -77,6 +77,6 @@ int mspdec_begin(nv_decoder* dec, const nv_bindings* bindings, const mspdec_conf
 void mspdec_write(mspdec_batch* batch, uint32_t method, uint32_t value);
 void mspdec_address(mspdec_batch* batch, uint32_t method, uint64_t va);
 void mspdec_bind_pictures(mspdec_batch* batch, uint64_t target, uint64_t forward, uint64_t backward);
-int mspdec_submit(nv_decoder* dec, const mspdec_job* job);
+int mspdec_submit(nv_decoder* dec, const mspdec_job* job, nv_job* result);
 
 #endif

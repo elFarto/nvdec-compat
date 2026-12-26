@@ -199,7 +199,7 @@ int main(void) {
    check_attributes(&drv);
 
    VASurfaceID ids[4], p010, p012;
-   CHECK(!nv_va_surface_pool_init(&drv.surfaces));
+   CHECK(!nv_va_surface_pool_init(&drv.surfaces, &drv));
    CHECK(!nv_va_surface_pool_create(&drv.surfaces, &drv, VA_RT_FORMAT_YUV420, 640, 448, NULL, 0, 4, ids));
    CHECK(!nv_va_surface_pool_create(&drv.surfaces, &drv, VA_RT_FORMAT_YUV420_10, 640, 448, NULL, 0, 1, &p010));
    CHECK(!nv_va_surface_pool_create(&drv.surfaces, &drv, VA_RT_FORMAT_YUV420_12, 640, 448, NULL, 0, 1, &p012));

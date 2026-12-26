@@ -564,7 +564,7 @@ int main(void) {
    CHECK(nv_av1_default_cdf(4) == NULL);
 
    VASurfaceID ids[5], p010;
-   CHECK(!nv_va_surface_pool_init(&drv.surfaces));
+   CHECK(!nv_va_surface_pool_init(&drv.surfaces, &drv));
    CHECK(!nv_va_surface_pool_create(&drv.surfaces, &drv, VA_RT_FORMAT_YUV420, 640, 448, NULL, 0, 5, ids));
    CHECK(!nv_va_surface_pool_create(&drv.surfaces, &drv, VA_RT_FORMAT_YUV420_10, 640, 448, NULL, 0, 1, &p010));
 

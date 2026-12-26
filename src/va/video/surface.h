@@ -81,6 +81,13 @@ typedef struct nv_surface_error {
    uint32_t start_mb, end_mb, num_mb;
 } nv_surface_error;
 
+enum nv_content {
+   NV_CONTENT_EMPTY,
+   NV_CONTENT_PENDING,
+   NV_CONTENT_READY,
+   NV_CONTENT_FAILED,
+};
+
 typedef struct nv_surface {
    rm_device* dev;
    uint32_t width;
@@ -94,6 +101,8 @@ typedef struct nv_surface {
    nv_surface_storage* display; /* optional second decoder output */
    nv_surface_storage* presentation;
    uint64_t generation;
+   uint64_t pending_job; /* job ID of the latest accepted write, 0 if retired */
+   enum nv_content content;
    uint32_t writer_id;
    uint32_t coded_width, coded_height; /* last reconstruction */
    bool first_field;
@@ -104,7 +113,7 @@ typedef struct nv_surface {
 } nv_surface;
 
 static inline bool nv_surface_decode_failed(const nv_surface* surface) {
-   return surface && surface->error.type != NV_DECODE_ERROR_NONE;
+   return surface && (surface->content == NV_CONTENT_FAILED || surface->error.type != NV_DECODE_ERROR_NONE);
 }
 
 int surface_create(rm_device* dev, const nv_surface_desc* desc, nv_surface** out);
@@ -120,6 +129,7 @@ static inline nv_surface_storage* surface_output_storage(const nv_surface* surfa
    return surface->presentation ? surface->presentation : surface->display ? surface->display : surface->decode;
 }
 void surface_set_write_fence(nv_surface* surface, const nv_fence* fence);
+void surface_set_write_fences(nv_surface* surface, const nv_fence* decode_fence, const nv_fence* display_fence, const nv_fence* presentation_fence);
 bool surface_allows_modifier(const nv_surface* surface, uint64_t modifier);
 int surface_storage_alloc(rm_device* dev, const nv_surface_alloc* req, nv_surface_storage** out);
 int surface_storage_import(rm_device* dev, const nv_surface_import* req, nv_surface_storage** out);

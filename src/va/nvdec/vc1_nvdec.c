@@ -2,6 +2,7 @@
 #include "nvdec.h"
 
 #include <errno.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include <classes/video/clc9b0.h>
@@ -49,7 +50,17 @@ static int vc1_nvdec_open(nv_decoder* dec) {
    return nvdec_open(dec, NVC9B0_SET_APPLICATION_ID_ID_VC1);
 }
 
-static int vc1_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv_bindings* bindings) {
+typedef struct vc1_nvdec_job {
+   nvdec_status_check check;
+} vc1_nvdec_job;
+
+static int vc1_nvdec_retire(nv_decoder* dec, nv_job* job) {
+   (void)dec;
+   const vc1_nvdec_job* state = job->backend;
+   return state ? nvdec_check_status(&state->check) : -EINVAL;
+}
+
+static int vc1_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv_bindings* bindings, nv_job* job) {
    const nv_picture_vc1* pic = (const nv_picture_vc1*)picture;
    const nv_bitstream* stream = &picture->stream;
    uint32_t width = (picture->coded.width + 15) / 16;
@@ -154,16 +165,18 @@ static int vc1_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
          return rc;
       }
    }
-   rc = nvdec_submit(dec, &writer, bindings);
-   if (rc) {
-      return rc;
+   vc1_nvdec_job* state = calloc(1, sizeof *state);
+   if (!state) {
+      return -ENOMEM;
    }
-   /* NVDEC reports the full frame macroblock count on each field. */
-   if (status->mbs_in_error || status->error_status || status->slice_header_error_code ||
-       (pic->type != PTYPE_SKIPPED && status->mbs_correctly_decoded != width * height)) {
-      return -EIO;
-   }
-   return 0;
+   state->check = (nvdec_status_check){
+       .status = status,
+       .expected = width * height,
+       .check_expected = true,
+       .skip_expected = pic->type == PTYPE_SKIPPED,
+   };
+   job->backend = state;
+   return nvdec_submit(dec, &writer, bindings, job);
 }
 
 const nv_decoder_ops nv_vc1_nvdec_ops = {
@@ -174,5 +187,6 @@ const nv_decoder_ops nv_vc1_nvdec_ops = {
     .plan = vc1_nvdec_plan,
     .reference_compatible = nv_decode_matching_reference,
     .decode = vc1_nvdec_decode,
+    .retire = vc1_nvdec_retire,
     .close = nv_decoder_release,
 };

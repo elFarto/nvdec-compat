@@ -7,6 +7,7 @@
 #include <drm_fourcc.h>
 #include <errno.h>
 #include <stddef.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include <classes/video/clc9b0.h>
@@ -412,7 +413,7 @@ static int h264_new_nvdec_plan(const nv_decoder* dec, const nv_picture* picture,
    return nvdec_plan_semiplanar_max(dec, picture, dst, display_dst, h264_new_fourcc(pic), 1, out);
 }
 
-static int h264_new_decode(nv_decoder* dec, const nv_picture* picture, const nv_bindings* bindings)
+static int h264_new_decode(nv_decoder* dec, const nv_picture* picture, const nv_bindings* bindings, nv_job* job)
 {
    const nv_picture_h264* pic = (const nv_picture_h264*)picture;
    h264_state* state = dec->private_data;
@@ -438,7 +439,7 @@ static int h264_new_decode(nv_decoder* dec, const nv_picture* picture, const nv_
       state = dec->private_data;
    }
    if (state->legacy) {
-      return nv_h264_nvdec_ops.decode(dec, picture, bindings);
+      return nv_h264_nvdec_ops.decode(dec, picture, bindings, job);
    }
    const nv_bitstream* stream = &picture->stream;
    const nv_layout* layout = bindings->target.layout;
@@ -534,17 +535,21 @@ static int h264_new_decode(nv_decoder* dec, const nv_picture* picture, const nv_
    if (!rc) rc = method_addr(&writer, NVC9B0_SET_INTRA_TOP_BUF_OFFSET, (uint32_t)((aux + scratch_offset + scratch_intra) / UNIT));
    if (!rc) rc = method_addr(&writer, NVDEC_SET_BLK_BUF_OFFSET, (uint32_t)((aux + scratch_offset + scratch_extra) / UNIT));
    if (!rc) rc = nvdec_method(&writer, NVC9B0_EXECUTE, DRF_DEF(C9B0, _EXECUTE, _NOTIFY, _DISABLE));
+   h264_nvdec_job* state_job = calloc(1, sizeof *state_job);
+   if (!state_job) {
+      return -ENOMEM;
+   }
+   state_job->check = (nvdec_status_check){
+       .status = status,
+   };
+   state_job->p = p;
+   state_job->next = next;
+   state_job->sequence = dec->sequence + 1;
+   job->backend = state_job;
    if (!rc) {
-      rc = nvdec_submit(dec, &writer, bindings);
+      rc = nvdec_submit(dec, &writer, bindings, job);
    }
-   if (rc) {
-      return rc;
-   }
-   if (status->mbs_in_error || status->error_status || status->slice_header_error_code) {
-      return -EIO;
-   }
-   h264_commit(dec, &p, &next);
-   return 0;
+   return rc;
 }
 
 static bool h264_new_probe(const rm_profile* profile, bool cross_gpu)
@@ -560,5 +565,6 @@ const nv_decoder_ops nv_h264_new_nvdec_ops = {
     .plan = h264_new_nvdec_plan,
     .reference_compatible = nv_decode_matching_reference,
     .decode = h264_new_decode,
+    .retire = nv_h264_nvdec_job_retire,
     .close = h264_close,
 };

@@ -62,7 +62,7 @@ static void check_references(void)
     drv.profiles.frontend[NV_DECODE_CODEC_VC1] = &nv_va_vc1_ops;
     drv.profiles.backend[NV_DECODE_CODEC_VC1] = &nv_vc1_nvdec_ops;
     VASurfaceID ids[3];
-    CHECK(!nv_va_surface_pool_init(&drv.surfaces));
+    CHECK(!nv_va_surface_pool_init(&drv.surfaces, &drv));
     CHECK(!nv_va_surface_pool_create(&drv.surfaces, &drv,
                                      VA_RT_FORMAT_YUV420,
                                      320, 240, NULL, 0, 3, ids));

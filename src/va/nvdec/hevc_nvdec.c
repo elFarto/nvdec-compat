@@ -142,20 +142,37 @@ static int hevc_bind_slots(const hevc_state* state, const nv_picture_hevc* pic, 
    return 0;
 }
 
-static void hevc_commit(nv_decoder* dec, const nv_picture_hevc* pic, const nvdec_hevc_pic_s* p, hevc_state* next) {
-   hevc_state* state = dec->private_data;
-   unsigned slot = p->curr_pic_idx;
-   if (pic->is_reference) {
-      next->valid[slot] = true;
-      next->sequence[slot] = dec->sequence;
-   } else {
-      next->valid[slot] = false;
-      next->sequence[slot] = 0;
+typedef struct hevc_nvdec_job {
+   nvdec_status_check check;
+   hevc_state next;
+   uint8_t curr_pic_idx;
+   bool is_reference;
+   uint32_t sequence;
+} hevc_nvdec_job;
+
+static int hevc_nvdec_retire(nv_decoder* dec, nv_job* job) {
+   hevc_nvdec_job* state = job->backend;
+   if (!state) {
+      return -EINVAL;
    }
-   *state = *next;
+   int rc = nvdec_check_status(&state->check);
+   if (rc) {
+      return rc;
+   }
+   hevc_state* current = dec->private_data;
+   unsigned slot = state->curr_pic_idx;
+   if (state->is_reference) {
+      state->next.valid[slot] = true;
+      state->next.sequence[slot] = state->sequence;
+   } else {
+      state->next.valid[slot] = false;
+      state->next.sequence[slot] = 0;
+   }
+   *current = state->next;
+   return 0;
 }
 
-static int hevc_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv_bindings* bindings) {
+static int hevc_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv_bindings* bindings, nv_job* job) {
    hevc_state* state = dec->private_data;
    const nv_picture_hevc* pic = (const nv_picture_hevc*)picture;
    const nv_bitstream* stream = &picture->stream;
@@ -313,18 +330,25 @@ static int hevc_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const n
    if (!rc) {
       rc = nvdec_method(&writer, NVC9B0_EXECUTE, DRF_DEF(C9B0, _EXECUTE, _NOTIFY, _DISABLE));
    }
-   if (!rc) {
-      rc = nvdec_submit(dec, &writer, bindings);
-   }
-   if (rc) {
-      return rc;
+   hevc_nvdec_job* state_job = calloc(1, sizeof *state_job);
+   if (!state_job) {
+      return -ENOMEM;
    }
    unsigned expected = ((width + 15) / 16) * ((height + 15) / 16);
-   if (status->mbs_in_error || status->error_status || status->slice_header_error_code || status->mbs_correctly_decoded != expected) {
-      return -EIO;
+   state_job->check = (nvdec_status_check){
+       .status = status,
+       .expected = expected,
+       .check_expected = true,
+   };
+   state_job->next = next;
+   state_job->curr_pic_idx = p.curr_pic_idx;
+   state_job->is_reference = pic->is_reference;
+   state_job->sequence = dec->sequence + 1;
+   job->backend = state_job;
+   if (!rc) {
+      rc = nvdec_submit(dec, &writer, bindings, job);
    }
-   hevc_commit(dec, pic, &p, &next);
-   return 0;
+   return rc;
 }
 
 const nv_decoder_ops nv_hevc_nvdec_ops = {
@@ -335,5 +359,6 @@ const nv_decoder_ops nv_hevc_nvdec_ops = {
     .plan = hevc_nvdec_plan,
     .reference_compatible = nv_decode_matching_reference,
     .decode = hevc_nvdec_decode,
+    .retire = hevc_nvdec_retire,
     .close = hevc_nvdec_close,
 };

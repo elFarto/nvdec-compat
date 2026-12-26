@@ -517,7 +517,7 @@ int nv_copy_submit(nv_copy_context* ctx, const nv_copy_region* regions, unsigned
       rc = nv_copy_encode_regions(&ctx->dev->profile, &writer, regions, count, done_address, done->value, true);
    }
    if (!rc) {
-      rc = channel_submit(ctx->channel, writer.words, writer.count);
+      rc = channel_submit_with_point(ctx->channel, writer.words, writer.count, done->semaphore, done->slot, done->value);
    }
    pthread_mutex_unlock(&ctx->lock);
    return rc;

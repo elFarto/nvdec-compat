@@ -7,6 +7,7 @@
 
 #include <classes/video/clc9b0.h>
 #include <errno.h>
+#include <stdlib.h>
 #include <string.h>
 
 enum {
@@ -38,8 +39,24 @@ static int h264_mspdec_open(nv_decoder *dec)
     return rc ? rc : mspdec_open(dec);
 }
 
+typedef struct h264_mspdec_job {
+    nvdec_h264_pic_s p;
+    h264_state next;
+    uint32_t sequence;
+} h264_mspdec_job;
+
+static int h264_mspdec_retire(nv_decoder *dec, nv_job *job)
+{
+    h264_mspdec_job *state = job->backend;
+    if (!state) {
+        return -EINVAL;
+    }
+    h264_commit(dec, &state->p, &state->next, state->sequence);
+    return 0;
+}
+
 static int h264_mspdec_decode(nv_decoder *dec, const nv_picture *picture,
-                              const nv_bindings *bindings)
+                              const nv_bindings *bindings, nv_job *result)
 {
     static const uint8_t eos[] = { 0, 0, 1, 0x0b, 0, 0, 0, 0, 0, 0, 1, 0x0b, 0, 0, 0, 0 };
     const nv_picture_h264 *pic = (const nv_picture_h264 *)picture;
@@ -137,11 +154,15 @@ static int h264_mspdec_decode(nv_decoder *dec, const nv_picture *picture,
         uint32_t method = i < 3 ? MSPDEC_TARGET + i * 4 : MSPDEC_H264_SLOT3 + (i - 3) * 4;
         mspdec_address(&job.reconstruct, method, bases[i]);
     }
-    rc = mspdec_submit(dec, &job);
-    if (!rc) {
-        h264_commit(dec, &p, &next);
+    h264_mspdec_job *state_job = calloc(1, sizeof *state_job);
+    if (!state_job) {
+        return -ENOMEM;
     }
-    return rc;
+    state_job->p = p;
+    state_job->next = next;
+    state_job->sequence = dec->sequence + 1;
+    result->backend = state_job;
+    return mspdec_submit(dec, &job, result);
 }
 
 const nv_decoder_ops nv_h264_mspdec_ops = {
@@ -152,5 +173,6 @@ const nv_decoder_ops nv_h264_mspdec_ops = {
     .plan = mspdec_plan_nv12,
     .reference_compatible = nv_decode_matching_reference,
     .decode = h264_mspdec_decode,
+    .retire = h264_mspdec_retire,
     .close = h264_close,
 };

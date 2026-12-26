@@ -198,7 +198,47 @@ static void reset_contexts(vp9_state* state) {
    }
 }
 
-static int vp9_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv_bindings* bindings) {
+typedef struct vp9_nvdec_job {
+   nvdec_status_check check;
+   vp9_state next;
+   nvdec_vp9EntropyProbs_t working;
+   nvdec_vp9_pic_s desc;
+   const nvdec_vp9EntropyCounts_t* counts;
+   unsigned context_idx;
+   bool key;
+   bool intra_only;
+   bool show_frame;
+   bool refresh_frame_context;
+   bool frame_parallel_decoding;
+} vp9_nvdec_job;
+
+static int vp9_nvdec_retire(nv_decoder* dec, nv_job* job) {
+   vp9_nvdec_job* state_job = job->backend;
+   if (!state_job) {
+      return -EINVAL;
+   }
+   int rc = nvdec_check_status(&state_job->check);
+   if (rc) {
+      return rc;
+   }
+   if (state_job->refresh_frame_context) {
+      if (state_job->frame_parallel_decoding) {
+         state_job->next.contexts[state_job->context_idx].a = state_job->working.a;
+      } else {
+         nvdec_vp9EntropyProbs_t adapted = state_job->next.contexts[state_job->context_idx];
+         vp9_adapt_probabilities(&adapted, state_job->counts, &state_job->desc);
+         if (state_job->key || state_job->intra_only) {
+            memcpy(&adapted.a, &state_job->working.a, offsetof(nvdec_vp9AdaptiveEntropyProbs_t, probCoeffs));
+         }
+         state_job->next.contexts[state_job->context_idx] = adapted;
+      }
+   }
+   vp9_state* state = dec->private_data;
+   *state = state_job->next;
+   return 0;
+}
+
+static int vp9_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv_bindings* bindings, nv_job* job) {
    vp9_state* state = dec->private_data;
    const nv_picture_vp9* pic = (const nv_picture_vp9*)picture;
    const nv_bitstream* stream = &picture->stream;
@@ -440,28 +480,6 @@ static int vp9_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
          return rc;
       }
    }
-   rc = nvdec_submit(dec, &writer, bindings);
-   if (rc) {
-      return rc;
-   }
-   const nvdec_status_s* status = (const void*)(mem + in.status);
-   if (!status->mbs_correctly_decoded || status->mbs_in_error || status->error_status || status->slice_header_error_code) {
-      return -EIO;
-   }
-
-   if (pic->refresh_frame_context) {
-      if (pic->frame_parallel_decoding) {
-         next.contexts[context_idx].a = working.a;
-      } else {
-         nvdec_vp9EntropyProbs_t adapted = next.contexts[context_idx];
-         const nvdec_vp9EntropyCounts_t* counts = (const void*)(mem + in.counts);
-         vp9_adapt_probabilities(&adapted, counts, &desc);
-         if (key || pic->intra_only) {
-            memcpy(&adapted.a, &working.a, offsetof(nvdec_vp9AdaptiveEntropyProbs_t, probCoeffs));
-         }
-         next.contexts[context_idx] = adapted;
-      }
-   }
    if (pic->seg_enabled && pic->seg_update_map) {
       next.seg_index = !next.seg_index;
    }
@@ -476,8 +494,26 @@ static int vp9_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
    next.ws_height = height;
    next.ws_fmax = ws.fmax;
    next.ws_bytes = ws.total;
-   *state = next;
-   return 0;
+   vp9_nvdec_job* state_job = calloc(1, sizeof *state_job);
+   if (!state_job) {
+      return -ENOMEM;
+   }
+   state_job->check = (nvdec_status_check){
+       .status = (const void*)(mem + in.status),
+       .require_nonzero = true,
+   };
+   state_job->next = next;
+   state_job->working = working;
+   state_job->desc = desc;
+   state_job->counts = (const void*)(mem + in.counts);
+   state_job->context_idx = context_idx;
+   state_job->key = key;
+   state_job->intra_only = pic->intra_only;
+   state_job->show_frame = pic->show_frame;
+   state_job->refresh_frame_context = pic->refresh_frame_context;
+   state_job->frame_parallel_decoding = pic->frame_parallel_decoding;
+   job->backend = state_job;
+   return nvdec_submit(dec, &writer, bindings, job);
 }
 
 const nv_decoder_ops nv_vp9_nvdec_ops = {
@@ -488,5 +524,6 @@ const nv_decoder_ops nv_vp9_nvdec_ops = {
     .plan = vp9_nvdec_plan,
     .reference_compatible = nv_decode_matching_reference,
     .decode = vp9_nvdec_decode,
+    .retire = vp9_nvdec_retire,
     .close = vp9_nvdec_close,
 };

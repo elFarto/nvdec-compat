@@ -14,7 +14,7 @@ static int mpeg2_nvdec_open(nv_decoder* dec) {
    return nvdec_open(dec, NVC9B0_SET_APPLICATION_ID_ID_MPEG12);
 }
 
-static int mpeg2_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv_bindings* bindings) {
+static int mpeg2_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv_bindings* bindings, nv_job* job) {
    const nv_picture_mpeg2* pic = (const nv_picture_mpeg2*)picture;
    const nv_layout* layout = bindings->target.layout;
    const nv_bitstream* stream = &pic->base.stream;
@@ -82,7 +82,7 @@ static int mpeg2_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const 
          return rc;
       }
    }
-   return nvdec_submit(dec, &writer, bindings);
+   return nvdec_submit(dec, &writer, bindings, job);
 }
 
 const nv_decoder_ops nv_mpeg2_nvdec_ops = {

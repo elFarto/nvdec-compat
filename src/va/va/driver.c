@@ -191,7 +191,7 @@ int nv_driver_open(VADriverContextP ctx, nv_driver** out) {
    pthread_mutex_init(&drv->export_lock, NULL);
    rc = nv_copy_init(&drv->copy, rm);
    if (!rc) {
-      rc = nv_va_surface_pool_init(&drv->surfaces);
+      rc = nv_va_surface_pool_init(&drv->surfaces, drv);
    }
    if (rc) {
       NV_LOG(NV_LOG_ERROR, "failed to initialise surface pool: %s", strerror(-rc));
@@ -236,6 +236,7 @@ void nv_driver_close(nv_driver* drv) {
       close(drv->export_drm_fd);
    }
    nv_va_pool_fini(&drv->contexts, nv_va_context_free);
+   nv_job_registry_fini(&drv->jobs);
    nv_va_pool_fini(&drv->images, nv_va_image_free);
    nv_va_pool_fini(&drv->buffers, nv_va_buffer_free);
    nv_va_pool_fini(&drv->configs, free);

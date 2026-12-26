@@ -5,6 +5,7 @@
 #include "h264.h"
 
 #include <errno.h>
+#include <stdlib.h>
 #include <string.h>
 #include <classes/video/clc9b0.h>
 
@@ -29,8 +30,22 @@ static int h264_nvdec_plan(const nv_decoder *dec, const nv_picture *picture,
     return nvdec_plan_semiplanar(dec, picture, dst, display_dst, nv_fourcc_for_420_depth(pic->bit_depth), out);
 }
 
+int nv_h264_nvdec_job_retire(nv_decoder *dec, nv_job *job)
+{
+    h264_nvdec_job *state = job->backend;
+    if (!state) {
+        return -EINVAL;
+    }
+    int rc = nvdec_check_status(&state->check);
+    if (rc) {
+        return rc;
+    }
+    h264_commit(dec, &state->p, &state->next, state->sequence);
+    return 0;
+}
+
 static int h264_decode(nv_decoder *dec, const nv_picture *picture,
-                        const nv_bindings *bindings)
+                        const nv_bindings *bindings, nv_job *job)
 {
     const nv_picture_h264 *pic = (const nv_picture_h264 *)picture;
     const nv_bitstream *stream = &picture->stream;
@@ -125,20 +140,25 @@ static int h264_decode(nv_decoder *dec, const nv_picture *picture,
     if (!rc) {
         rc = nvdec_method(&writer, NVC9B0_EXECUTE, DRF_DEF(C9B0, _EXECUTE, _NOTIFY, _DISABLE));
     }
-    if (!rc) {
-        rc = nvdec_submit(dec, &writer, bindings);
-    }
-    if (rc) {
-        return rc;
+    h264_nvdec_job *state = calloc(1, sizeof *state);
+    if (!state) {
+        return -ENOMEM;
     }
     /* PAFF submits half the frame at a time. MBAFF submits all rows. */
     unsigned expected = p->field_pic_flag ? width * height / 2 : width * height;
-    if (status->mbs_in_error || status->error_status || status->slice_header_error_code ||
-        status->mbs_correctly_decoded != expected) {
-        return -EIO;
+    state->check = (nvdec_status_check){
+        .status = status,
+        .expected = expected,
+        .check_expected = true,
+    };
+    state->p = *p;
+    state->next = next;
+    state->sequence = dec->sequence + 1;
+    job->backend = state;
+    if (!rc) {
+        rc = nvdec_submit(dec, &writer, bindings, job);
     }
-    h264_commit(dec, p, &next);
-    return 0;
+    return rc;
 }
 
 const nv_decoder_ops nv_h264_nvdec_ops = {
@@ -149,5 +169,6 @@ const nv_decoder_ops nv_h264_nvdec_ops = {
     .plan = h264_nvdec_plan,
     .reference_compatible = nv_decode_matching_reference,
     .decode = h264_decode,
+    .retire = nv_h264_nvdec_job_retire,
     .close = h264_close,
 };

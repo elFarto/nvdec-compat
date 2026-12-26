@@ -52,6 +52,7 @@
 #include "rm/profile.h"
 #include "rm/semaphore.h"
 #include "video/hevc.h"
+#include "video/job.h"
 #include "video/surface.h"
 #include "video/submit.h"
 #include "rm/transport.h"
@@ -2256,6 +2257,137 @@ static int test_channel(void)
     return 0;
 }
 
+static int test_channel_ring(void)
+{
+    fake_reset();
+    rm_capabilities caps = {0};
+    rm_profile profile = {0};
+    ampere_caps(&caps);
+    CHECK_RC(rm_profile_select(&caps, &profile));
+    rm_device dev = {0};
+    fake_device_init(&dev, &profile);
+    dev.backend.channel = rm_channel_ops_select(RM_PROFILE_AMPERE);
+    CHECK_RC(rm_va_space_create(&dev, &dev.va_space));
+    CHECK_RC(rm_error_context_create(&dev, &dev.error));
+    nv_channel_desc desc = { .engine_type = NV2080_ENGINE_TYPE_NVDEC0 };
+    nv_channel *ch = NULL;
+    CHECK_RC(channel_create(&ch, &dev, &desc));
+    rm_semaphore *sem = NULL;
+    CHECK_RC(rm_semaphore_create(&sem, &dev, 1));
+    uint32_t words[] = { 0x12345678u, 0xabcdef01u };
+
+    /* Fence-less setup entries are reclaimed once a following fenced entry
+     * completes. */
+    for (unsigned i = 0; i < 3; ++i) {
+        CHECK_RC(channel_submit(ch, words, 2));
+    }
+    CHECK_RC(channel_submit_with_point(ch, words, 2, sem, 0, 1));
+    CHECK(ch->pending == 4 && ch->ring_get == 0 && ch->put == 4);
+    channel_reap(ch);
+    CHECK(ch->pending == 4);
+    CHECK_RC(rm_semaphore_write(sem, 0, 1));
+    channel_reap(ch);
+    CHECK(ch->pending == 0 && ch->ring_get == 4 && ch->put == 4);
+
+    /* Fill the ring with pending entries and verify backpressure. */
+    uint32_t entries = ch->ring_entries;
+    for (uint32_t i = 0; i + 1 < entries; ++i) {
+        CHECK_RC(channel_submit_with_point(ch, words, 2, sem, 0, i + 2));
+    }
+    CHECK(ch->pending == entries - 1);
+    uint32_t put = ch->put;
+    CHECK(channel_reserve(ch) == -EAGAIN);
+    CHECK(channel_submit_with_point(ch, words, 2, sem, 0, entries + 1) == -EAGAIN);
+    CHECK(ch->put == put && ch->pending == entries - 1);
+
+    /* Completing one entry frees one slot. */
+    CHECK_RC(rm_semaphore_write(sem, 0, 2));
+    channel_reap(ch);
+    CHECK(ch->pending == entries - 2 && ch->ring_get == (4 + 1) % entries);
+    CHECK_RC(channel_reserve(ch));
+    CHECK(ch->reserved == 1);
+    CHECK_RC(channel_submit_reserved_with_point(ch, words, 2, sem, 0, entries + 1));
+    CHECK(ch->pending == entries - 1 && ch->reserved == 0 && ch->put == (put + 1) % entries);
+
+    /* Completing all entries drains the ring, including reserved capacity. */
+    CHECK_RC(rm_semaphore_write(sem, 0, entries + 1));
+    channel_reap(ch);
+    CHECK(ch->pending == 0 && ch->ring_get == ch->put);
+    CHECK_RC(channel_reserve(ch));
+    channel_unreserve(ch);
+    CHECK(ch->reserved == 0);
+
+    CHECK_RC(channel_destroy(ch));
+    rm_semaphore_destroy(sem);
+    rm_error_context_destroy(dev.error);
+    rm_va_space_destroy(dev.va_space);
+    pthread_mutex_destroy(&dev.rm_lock);
+    return 0;
+}
+
+static int test_surface_fences_and_jobs(void)
+{
+    fake_reset();
+    rm_capabilities caps = {0};
+    rm_profile profile = {0};
+    ampere_caps(&caps);
+    CHECK_RC(rm_profile_select(&caps, &profile));
+    rm_device dev = {0};
+    fake_device_init(&dev, &profile);
+    CHECK_RC(rm_va_space_create(&dev, &dev.va_space));
+    rm_semaphore *sem = NULL;
+    CHECK_RC(rm_semaphore_create(&sem, &dev, 2));
+
+    nv_fence decode = {0}, presentation = {0};
+    CHECK_RC(nv_fence_assign(&decode, sem, 0, 3));
+    CHECK_RC(nv_fence_assign(&presentation, sem, 1, 4));
+    nv_surface_storage dec = {0}, disp = {0}, pres = {0};
+    nv_surface surface = {
+        .decode = &dec,
+        .display = &disp,
+        .presentation = &pres,
+        .lock = PTHREAD_MUTEX_INITIALIZER,
+    };
+    surface_set_write_fences(&surface, &decode, &decode, &presentation);
+    CHECK(dec.last_write.slot == 0 && dec.last_write.value == 3);
+    CHECK(disp.last_write.slot == 0 && disp.last_write.value == 3);
+    CHECK(pres.last_write.slot == 1 && pres.last_write.value == 4);
+
+    /* When presentation aliases decode, the last writer's fence wins. */
+    nv_fence_clear(&disp.last_write);
+    surface.display = NULL;
+    surface.presentation = &dec;
+    surface_set_write_fences(&surface, &decode, NULL, &presentation);
+    CHECK(dec.last_write.slot == 1 && dec.last_write.value == 4);
+    CHECK(!nv_fence_valid(&disp.last_write));
+    nv_fence_clear(&dec.last_write);
+    nv_fence_clear(&disp.last_write);
+    nv_fence_clear(&pres.last_write);
+    nv_fence_clear(&decode);
+    nv_fence_clear(&presentation);
+    rm_semaphore_destroy(sem);
+    pthread_mutex_destroy(&surface.lock);
+
+    nv_job_registry registry = {0};
+    nv_job_registry_init(&registry);
+    nv_job *job = nv_job_create();
+    CHECK(job != NULL);
+    uint64_t id = nv_job_registry_add(&registry, job);
+    CHECK(id != 0 && job->id == id);
+    nv_job *got = nv_job_registry_get(&registry, id);
+    CHECK(got == job);
+    CHECK(nv_job_registry_remove(&registry, job));
+    CHECK(!nv_job_registry_remove(&registry, job));
+    CHECK(nv_job_registry_get(&registry, id) == NULL);
+    nv_job_unref(got);
+    nv_job_unref(job);
+    nv_job_registry_fini(&registry);
+    rm_error_context_destroy(dev.error);
+    rm_va_space_destroy(dev.va_space);
+    pthread_mutex_destroy(&dev.rm_lock);
+    return 0;
+}
+
 static uint32_t batch_value(const nv_cmd_writer *writer, uint32_t method)
 {
     size_t i = 0;
@@ -2402,6 +2534,8 @@ int main(void)
     rc |= test_decoder_cancel();
     rc |= test_mspdec_batches();
     rc |= test_channel();
+    rc |= test_channel_ring();
+    rc |= test_surface_fences_and_jobs();
     if (!rc) {
         puts("rm_layers: PASS");
     }

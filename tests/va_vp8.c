@@ -136,7 +136,7 @@ int main(void) {
    drv.profiles.frontend[NV_DECODE_CODEC_VP8] = &nv_va_vp8_ops;
    drv.profiles.backend[NV_DECODE_CODEC_VP8] = &nv_vp8_nvdec_ops;
    VASurfaceID ids[4];
-   CHECK(!nv_va_surface_pool_init(&drv.surfaces));
+   CHECK(!nv_va_surface_pool_init(&drv.surfaces, &drv));
    CHECK(!nv_va_surface_pool_create(&drv.surfaces, &drv, VA_RT_FORMAT_YUV420, 640, 448, NULL, 0, 4, ids));
 
    /* Validation of the picture parameter buffer. */

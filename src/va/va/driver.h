@@ -14,6 +14,7 @@
 #include "rm/decode_caps.h"
 #include "rm/device.h"
 #include "surface.h"
+#include "video/job.h"
 
 struct nv_quarantine_node;
 
@@ -31,6 +32,7 @@ typedef struct nv_driver {
    nv_va_pool configs, contexts, buffers, images;
    nv_va_surface_pool surfaces;
    struct nv_quarantine_node* quarantine; /* released after RM teardown */
+   nv_job_registry jobs;
    pthread_mutex_t export_lock;
    int export_drm_fd;
    uint32_t next_id; /* monotonically increasing, 0xffffffff reserved */

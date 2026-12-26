@@ -289,7 +289,7 @@ int main(void)
     CHECK(nv_h264_new_nvdec_ops.codec == NV_DECODE_CODEC_H264);
     check_attributes(&drv);
     VASurfaceID ids[3], p010, nv16, p210;
-    CHECK(!nv_va_surface_pool_init(&drv.surfaces));
+    CHECK(!nv_va_surface_pool_init(&drv.surfaces, &drv));
     CHECK(!nv_va_surface_pool_create(&drv.surfaces, &drv,
                                      VA_RT_FORMAT_YUV420,
                                      448, 288, NULL, 0, 3, ids));

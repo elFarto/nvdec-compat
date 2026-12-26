@@ -553,7 +553,7 @@ static void test_pool(rm_device *dev)
     set_test_profiles(&drv, 640, 360);
     nv_presentation_init(&drv.presentation, dev,
                          NV_PRESENTATION_SAME_GPU, &info, false);
-    CHECK(nv_va_surface_pool_init(&pool) == 0);
+    CHECK(nv_va_surface_pool_init(&pool, &drv) == 0);
 
     VASurfaceID rejected;
     CHECK(nv_va_surface_pool_create(&pool, &drv, VA_RT_FORMAT_YUV420,
@@ -666,13 +666,13 @@ static void test_pool(rm_device *dev)
 static void test_policy_usage(rm_device *dev)
 {
     nv_va_surface_pool pool = {0};
-    CHECK(nv_va_surface_pool_init(&pool) == 0);
     dev->profile.kind = RM_PROFILE_PASCAL;
     dev->profile.decoder = 0xc2b0;
     dev->profile.reconstruction_class = 0;
     dev->card.gpu_id = 1;
     nv_drm_device_info info = { .gpu_id = 1, .generic_page_kind = 6, .sector_layout = 1 };
     nv_driver drv = { .rm = dev };
+    CHECK(nv_va_surface_pool_init(&pool, &drv) == 0);
     set_test_profiles(&drv, 640, 360);
     nv_presentation_init(&drv.presentation, dev,
                          NV_PRESENTATION_SAME_GPU, &info, false);

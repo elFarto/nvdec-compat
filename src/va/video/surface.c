@@ -284,6 +284,7 @@ int surface_create(rm_device* dev, const nv_surface_desc* desc, nv_surface** out
       memcpy(surface->modifiers, desc->modifiers, desc->modifier_count * sizeof *surface->modifiers);
    }
    surface->generation = 1;
+   surface->content = NV_CONTENT_EMPTY;
    atomic_init(&surface->refs, 1);
    *out = surface;
    return 0;
@@ -315,9 +316,12 @@ int surface_import(rm_device* dev, const nv_surface_import* req, nv_surface** ou
    return 0;
 }
 
-void surface_set_write_fence(nv_surface* surface, const nv_fence* fence) {
-   nv_surface_storage* slots[3] = {surface ? surface->decode : NULL, surface ? surface->display : NULL,
-                                   surface ? surface->presentation : NULL};
+void surface_set_write_fences(nv_surface* surface, const nv_fence* decode_fence, const nv_fence* display_fence, const nv_fence* presentation_fence) {
+   if (!surface) {
+      return;
+   }
+   nv_surface_storage* slots[3] = {surface->decode, surface->display, surface->presentation};
+   const nv_fence* fences[3] = {decode_fence, display_fence, presentation_fence};
    for (unsigned i = 0; i < 3; ++i) {
       nv_surface_storage* storage = slots[i];
       if (!storage) {
@@ -333,10 +337,20 @@ void surface_set_write_fence(nv_surface* surface, const nv_fence* fence) {
       if (duplicate) {
          continue;
       }
-      if (!fence || nv_fence_copy(&storage->last_write, fence)) {
+      const nv_fence* chosen = NULL;
+      for (unsigned j = i; j < 3; ++j) {
+         if (slots[j] == storage && fences[j] && nv_fence_valid(fences[j])) {
+            chosen = fences[j];
+         }
+      }
+      if (!chosen || nv_fence_copy(&storage->last_write, chosen)) {
          nv_fence_clear(&storage->last_write);
       }
    }
+}
+
+void surface_set_write_fence(nv_surface* surface, const nv_fence* fence) {
+   surface_set_write_fences(surface, fence, fence, fence);
 }
 
 void surface_ref(nv_surface* surface) {

@@ -1,10 +1,25 @@
 #ifndef NV_NVDEC_H
 #define NV_NVDEC_H
 
+#include <stdbool.h>
+
+#include <classes/video/nvdec_drv.h>
+
 #include "video/decoder.h"
 
 enum { NVDEC_SUBCHANNEL = 2 };
 enum { NVDEC_DECODED, NVDEC_COPIED };
+
+typedef struct nvdec_status_check {
+   const nvdec_status_s* status;
+   unsigned expected;
+   bool check_expected;
+   bool skip_expected;
+   bool allow_error8;
+   bool require_nonzero;
+} nvdec_status_check;
+
+int nvdec_check_status(const nvdec_status_check* check);
 
 bool nvdec_probe_nv12(const rm_profile* profile, bool cross_gpu);
 int nvdec_plan_semiplanar(const nv_decoder* dec, const nv_picture* pic, const nv_surface_alloc* dst, const nv_surface_alloc* display_dst,
@@ -20,7 +35,7 @@ int nvdec_plan_display_nv12(const nv_decoder* dec, const nv_picture* pic, const 
                             nv_decode_plan* out);
 int nvdec_open(nv_decoder* dec, uint32_t application);
 int nvdec_open_desc(nv_decoder* dec, uint32_t application, const nv_channel_desc* desc);
-int nvdec_submit(nv_decoder* dec, const nv_cmd_writer* writer, const nv_bindings* bindings);
+int nvdec_submit(nv_decoder* dec, const nv_cmd_writer* writer, const nv_bindings* bindings, nv_job* job);
 int nvdec_method(nv_cmd_writer* writer, uint32_t method, uint32_t value);
 int nvdec_address(nv_cmd_writer* writer, uint32_t method, uint64_t address, bool wide);
 

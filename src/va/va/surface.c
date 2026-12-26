@@ -728,11 +728,11 @@ VAStatus nv_va_surface_get_attributes(const rm_profile* profile, const nv_va_pro
    return VA_STATUS_SUCCESS;
 }
 
-int nv_va_surface_pool_init(nv_va_surface_pool* pool) {
-   if (!pool) {
+int nv_va_surface_pool_init(nv_va_surface_pool* pool, nv_driver* drv) {
+   if (!pool || !drv) {
       return -EINVAL;
    }
-   *pool = (nv_va_surface_pool){0};
+   *pool = (nv_va_surface_pool){.drv = drv};
    int rc = pthread_mutex_init(&pool->lock, NULL);
    if (rc) {
       return -rc;
@@ -1075,11 +1075,12 @@ VAStatus nv_va_surface_wait(nv_va_surface_pool* pool, VASurfaceID id, uint64_t t
    nv_fence fence = {0};
    nv_surface_storage* output = surface_output_storage(surface);
    bool have_fence = output && nv_fence_valid(&output->last_write);
-   bool failed = nv_surface_decode_failed(surface);
    if (have_fence && nv_fence_copy(&fence, &output->last_write)) {
       have_fence = false;
       nv_fence_clear(&fence);
    }
+   uint64_t pending_job = surface->pending_job;
+   uint64_t generation = surface->generation;
    if (status) {
       bool complete = true;
       if (have_fence) {
@@ -1087,7 +1088,25 @@ VAStatus nv_va_surface_wait(nv_va_surface_pool* pool, VASurfaceID id, uint64_t t
             complete = false;
          }
       }
-      *status = complete ? VASurfaceReady : VASurfaceRendering;
+      if (!complete) {
+         *status = VASurfaceRendering;
+         pthread_mutex_unlock(&surface->lock);
+         nv_fence_clear(&fence);
+         surface_unref(surface);
+         return VA_STATUS_SUCCESS;
+      }
+      pthread_mutex_unlock(&surface->lock);
+      if (pending_job && pool->drv && pool->retire_job) {
+         (void)pool->retire_job(pool->drv, pending_job);
+      }
+      pthread_mutex_lock(&surface->lock);
+      bool complete_now = true;
+      if (have_fence) {
+         if (nv_fence_complete(&fence, &complete_now)) {
+            complete_now = false;
+         }
+      }
+      *status = complete_now ? VASurfaceReady : VASurfaceRendering;
       pthread_mutex_unlock(&surface->lock);
       nv_fence_clear(&fence);
       surface_unref(surface);
@@ -1099,11 +1118,17 @@ VAStatus nv_va_surface_wait(nv_va_surface_pool* pool, VASurfaceID id, uint64_t t
    if (have_fence) {
       wait_rc = nv_fence_wait(&fence, wait_timeout_ms(timeout_ns));
    }
+   if (!wait_rc && pending_job && pool->drv && pool->retire_job) {
+      (void)pool->retire_job(pool->drv, pending_job);
+   }
    nv_fence_clear(&fence);
-   surface_unref(surface);
-
    if (wait_rc) {
+      surface_unref(surface);
       return wait_rc == -ETIMEDOUT ? VA_STATUS_ERROR_TIMEDOUT : VA_STATUS_ERROR_OPERATION_FAILED;
    }
+   pthread_mutex_lock(&surface->lock);
+   bool failed = surface->generation == generation && nv_surface_decode_failed(surface);
+   pthread_mutex_unlock(&surface->lock);
+   surface_unref(surface);
    return failed ? VA_STATUS_ERROR_DECODING_ERROR : VA_STATUS_SUCCESS;
 }

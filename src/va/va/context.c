@@ -100,7 +100,20 @@ static nv_va_context* context_lock(nv_driver* drv, VAContextID id) {
    return ctx;
 }
 
-static void context_unref(nv_va_context* ctx) {
+void nv_va_context_ref(nv_va_context* ctx) {
+   if (!ctx) {
+      return;
+   }
+   nv_driver* drv = ctx->drv;
+   pthread_mutex_lock(&drv->lock);
+   ++ctx->refs;
+   pthread_mutex_unlock(&drv->lock);
+}
+
+void nv_va_context_unref(nv_va_context* ctx) {
+   if (!ctx) {
+      return;
+   }
    nv_driver* drv = ctx->drv;
    pthread_mutex_lock(&drv->lock);
    bool last = --ctx->refs == 0;
@@ -112,7 +125,7 @@ static void context_unref(nv_va_context* ctx) {
 
 static void context_unlock(nv_va_context* ctx) {
    pthread_mutex_unlock(&ctx->lock);
-   context_unref(ctx);
+   nv_va_context_unref(ctx);
 }
 
 VAStatus nv_va_context_pool_create(nv_driver* drv, VAConfigID config_id, uint32_t width, uint32_t height, int flag, VAContextID* context) {
@@ -180,7 +193,7 @@ VAStatus nv_va_context_pool_destroy(nv_driver* drv, VAContextID context) {
    if (!obj) {
       return VA_STATUS_ERROR_INVALID_CONTEXT;
    }
-   context_unref(obj);
+   nv_va_context_unref(obj);
    return VA_STATUS_SUCCESS;
 }
 

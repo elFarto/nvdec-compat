@@ -13,14 +13,17 @@
 #include "video/surface.h"
 
 typedef struct nv_va_surface_error_slot nv_va_surface_error_slot;
+typedef struct nv_driver nv_driver;
 
 typedef struct nv_va_surface_pool {
    pthread_mutex_t lock;
    nv_va_pool objects;
    nv_va_surface_error_slot* errors;
+   nv_driver* drv;
+   int (*retire_job)(nv_driver* drv, uint64_t job_id);
 } nv_va_surface_pool;
 
-int nv_va_surface_pool_init(nv_va_surface_pool* pool);
+int nv_va_surface_pool_init(nv_va_surface_pool* pool, nv_driver* drv);
 void nv_va_surface_pool_fini(nv_va_surface_pool* pool);
 
 VAStatus nv_va_surface_desc_parse(const rm_profile* profile, uint32_t format, uint32_t width, uint32_t height, const VASurfaceAttrib* attribs,

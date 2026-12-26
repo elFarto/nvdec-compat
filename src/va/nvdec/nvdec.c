@@ -9,6 +9,23 @@
 #include <class/cl2080.h>
 #include <classes/video/clc9b0.h>
 
+int nvdec_check_status(const nvdec_status_check* check) {
+   if (!check || !check->status) {
+      return -EINVAL;
+   }
+   const nvdec_status_s* status = check->status;
+   if (status->mbs_in_error || status->slice_header_error_code || (status->error_status && !(check->allow_error8 && status->error_status == 8))) {
+      return -EIO;
+   }
+   if (check->require_nonzero && !status->mbs_correctly_decoded) {
+      return -EIO;
+   }
+   if (check->check_expected && !check->skip_expected && status->mbs_correctly_decoded != check->expected) {
+      return -EIO;
+   }
+   return 0;
+}
+
 bool nvdec_probe_nv12(const rm_profile* profile, bool cross_gpu) {
    if (!rm_profile_supports_fourcc(profile, DRM_FORMAT_NV12) || profile->reconstruction_class || (cross_gpu && !nv_copy_class_supported(profile->copy_class))) {
       return false;
@@ -248,10 +265,8 @@ static int build_copy_regions(const nv_bindings* bindings, nv_copy_region* regio
    return 0;
 }
 
-int nvdec_submit(nv_decoder* dec, const nv_cmd_writer* writer, const nv_bindings* bindings) {
+int nvdec_submit(nv_decoder* dec, const nv_cmd_writer* writer, const nv_bindings* bindings, nv_job* job) {
    uint32_t value = dec->sequence + 1;
-   nv_fence_clear(&dec->completion);
-
    bool needs_copy = bindings->output == NV_OUTPUT_COPY || bindings->clean_output == NV_OUTPUT_COPY;
    nv_copy_region regions[2];
    unsigned region_count = 0;
@@ -271,6 +286,7 @@ int nvdec_submit(nv_decoder* dec, const nv_cmd_writer* writer, const nv_bindings
       return rc;
    }
    dec->sequence = value;
+   job->gpu_queued = true;
 
    nv_fence decoded = {0}, copy_done = {0}, final = {0};
    rc = nv_fence_assign(&decoded, dec->done, NVDEC_DECODED, value);
@@ -289,30 +305,30 @@ int nvdec_submit(nv_decoder* dec, const nv_cmd_writer* writer, const nv_bindings
          copy_queued = true;
          rc = nv_fence_copy(&final, &copy_done);
       }
-      nv_fence_clear(&copy_done);
    } else {
       rc = nv_fence_copy(&final, &decoded);
    }
-   nv_fence_clear(&decoded);
-   if (rc) {
-      if (copy_queued) {
-         int copy_rc = nv_copy_cancel(dec->copy);
-         nv_channel* queued[] = {dec->channel};
-         nv_decoder_cancel(dec, queued, 1);
-         if (copy_rc) {
-            dec->quarantined = true;
+   if (!rc) {
+      rc = nv_fence_copy(&job->decode_fence, &decoded);
+   }
+   if (!rc) {
+      rc = nv_fence_copy(&job->completion, &final);
+   }
+   if (!rc) {
+      if (job->target_count > 1) {
+         const nv_fence* clean = bindings->clean_output == NV_OUTPUT_COPY ? &copy_done : &decoded;
+         const nv_fence* display = bindings->output == NV_OUTPUT_COPY ? &copy_done : &decoded;
+         rc = nv_fence_copy(&job->target_fences[0], clean);
+         if (!rc) {
+            rc = nv_fence_copy(&job->target_fences[1], display);
          }
       } else {
-         nv_channel* queued[] = {dec->channel};
-         nv_decoder_cancel(dec, queued, 1);
+         const nv_fence* display = bindings->output == NV_OUTPUT_COPY ? &copy_done : &decoded;
+         rc = nv_fence_copy(&job->target_fences[0], display);
       }
-      return rc;
    }
-
-   rc = nv_fence_wait(&final, 2000);
-   if (!rc) {
-      rc = nv_fence_assign(&dec->completion, final.semaphore, final.slot, final.value);
-   }
+   nv_fence_clear(&decoded);
+   nv_fence_clear(&copy_done);
    nv_fence_clear(&final);
    if (rc) {
       int copy_rc = 0;

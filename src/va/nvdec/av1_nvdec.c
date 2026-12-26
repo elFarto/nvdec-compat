@@ -234,7 +234,28 @@ static void skip_mode_frames(const nv_picture_av1* pic, const uint16_t hints[NV_
    desc->skip_ref1 = (uint8_t)(second + 1);
 }
 
-static int av1_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv_bindings* bindings) {
+typedef struct av1_nvdec_job {
+   nvdec_status_check check;
+   av1_state_entry next;
+   unsigned own;
+} av1_nvdec_job;
+
+static int av1_nvdec_retire(nv_decoder* dec, nv_job* job) {
+   av1_nvdec_job* state = job->backend;
+   if (!state) {
+      return -EINVAL;
+   }
+   int rc = nvdec_check_status(&state->check);
+   if (rc) {
+      return rc;
+   }
+   av1_state* current = dec->private_data;
+   current->use_counter = state->next.last_used;
+   current->entries[state->own] = state->next;
+   return 0;
+}
+
+static int av1_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv_bindings* bindings, nv_job* job) {
    av1_state* state = dec->private_data;
    const nv_picture_av1* pic = (const nv_picture_av1*)picture;
    const nv_bitstream* stream = &picture->stream;
@@ -641,30 +662,30 @@ static int av1_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
       return rc;
    }
    uint32_t target_sequence = dec->sequence + 1;
-   rc = nvdec_submit(dec, &writer, bindings);
-   if (rc) {
-      return rc;
+   av1_nvdec_job* state_job = calloc(1, sizeof *state_job);
+   if (!state_job) {
+      return -ENOMEM;
    }
    const nvdec_status_s* status = (const void*)(mem + STATUS_OFFSET);
-   if (status->mbs_in_error || status->error_status || status->slice_header_error_code) {
-      return -EIO;
-   }
-
-   av1_state_entry next = {
+   state_job->check = (nvdec_status_check){
+       .status = status,
+   };
+   state_job->own = own;
+   state_job->next = (av1_state_entry){
        .valid = true,
        .intra = pic->frame_is_intra,
        .has_segment_map = pic->setup.segment_enabled && (pic->setup.segment_update_map || prev_map),
        .sequence = target_sequence,
-       .last_used = ++state->use_counter,
+       .last_used = state->use_counter + 1,
        .order_hint = pic->order_hint,
        .upscaled_width = (uint16_t)upscaled_width,
        .coded_mi_cols = current_mi_cols,
    };
    if (!pic->frame_is_intra) {
-      memcpy(next.ref_hints, active_hints, sizeof next.ref_hints);
+      memcpy(state_job->next.ref_hints, active_hints, sizeof state_job->next.ref_hints);
    }
-   state->entries[own] = next;
-   return 0;
+   job->backend = state_job;
+   return nvdec_submit(dec, &writer, bindings, job);
 }
 
 const nv_decoder_ops nv_av1_nvdec_ops = {
@@ -675,5 +696,6 @@ const nv_decoder_ops nv_av1_nvdec_ops = {
    .plan = av1_nvdec_plan,
    .reference_compatible = nv_decode_matching_reference,
    .decode = av1_nvdec_decode,
+   .retire = av1_nvdec_retire,
    .close = av1_nvdec_close,
 };

@@ -1,0 +1,84 @@
+#ifndef NV_JOB_H
+#define NV_JOB_H
+
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdbool.h>
+#include <stdint.h>
+
+#include "video/fence.h"
+#include "video/picture.h"
+
+typedef struct nv_job nv_job;
+typedef struct nv_va_context nv_va_context;
+typedef struct nv_driver nv_driver;
+
+enum nv_job_state {
+   NV_JOB_NEW,
+   NV_JOB_QUEUED,
+   NV_JOB_RETIRED,
+   NV_JOB_FAILED,
+};
+
+enum {
+   NV_JOB_MAX_TARGETS = 2,
+   NV_JOB_MAX_STORAGES = NV_MAX_REFERENCES + 8,
+};
+
+typedef int (*nv_job_retire_fn)(nv_job* job);
+typedef void (*nv_job_release_fn)(nv_job* job);
+typedef void (*nv_job_context_unref_fn)(nv_va_context* ctx);
+
+typedef struct nv_job {
+   nv_driver* drv;
+   nv_va_context* ctx;
+   uint64_t id;
+   atomic_uint refs;
+   nv_job* next;
+
+   enum nv_job_state state;
+   bool gpu_queued;
+   int result;
+   nv_dimensions coded;
+
+   /* Stage fences are distinct timeline points; copies share the semaphore. */
+   nv_fence decode_fence;
+   nv_fence completion;
+   nv_fence target_fences[NV_JOB_MAX_TARGETS];
+
+   nv_surface* targets[NV_JOB_MAX_TARGETS];
+   uint64_t target_generations[NV_JOB_MAX_TARGETS];
+   unsigned target_count;
+
+   nv_surface* references[NV_MAX_REFERENCES];
+   uint64_t ref_generations[NV_MAX_REFERENCES];
+
+   nv_surface_storage* storages[NV_JOB_MAX_STORAGES];
+   unsigned storage_count;
+
+   void* backend;
+   nv_job_retire_fn retire;
+   nv_job_release_fn release_backend;
+   nv_job_context_unref_fn context_unref;
+} nv_job;
+
+typedef struct nv_job_registry {
+   pthread_mutex_t lock;
+   nv_job* head;
+   uint64_t next_id;
+} nv_job_registry;
+
+nv_job* nv_job_create(void);
+void nv_job_ref(nv_job* job);
+void nv_job_unref(nv_job* job);
+int nv_job_add_surface(nv_job* job, nv_surface* surface);
+int nv_job_add_storage(nv_job* job, nv_surface_storage* storage);
+const nv_fence* nv_job_target_fence(const nv_job* job, unsigned index);
+
+void nv_job_registry_init(nv_job_registry* registry);
+void nv_job_registry_fini(nv_job_registry* registry);
+uint64_t nv_job_registry_add(nv_job_registry* registry, nv_job* job);
+nv_job* nv_job_registry_get(nv_job_registry* registry, uint64_t id);
+bool nv_job_registry_remove(nv_job_registry* registry, nv_job* job);
+
+#endif

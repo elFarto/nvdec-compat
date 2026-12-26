@@ -50,9 +50,17 @@ static void fake_close(nv_decoder *dec)
     ++closes;
 }
 
-static int compare_picture(nv_decoder *dec, const nv_picture *picture,
-                           const nv_bindings *bindings)
+static int fake_retire(nv_decoder *dec, nv_job *job)
 {
+    (void)dec;
+    (void)job;
+    return 0;
+}
+
+static int compare_picture(nv_decoder *dec, const nv_picture *picture,
+                           const nv_bindings *bindings, nv_job *job)
+{
+    (void)job;
     const nv_picture_mpeg2 *pic = (const nv_picture_mpeg2 *)picture;
     const nv_bitstream *stream = &picture->stream;
     CHECK(dec->opened && picture->target == surfaces[0]);
@@ -265,8 +273,9 @@ static void check_assembly(nv_va_context *ctx)
 }
 
 /* Exercise the AV1-style two-target contract without a hardware codec. */
-static int check_outputs(nv_decoder *dec, const nv_picture *pic, const nv_bindings *bindings)
+static int check_outputs(nv_decoder *dec, const nv_picture *pic, const nv_bindings *bindings, nv_job *job)
 {
+    (void)job;
     CHECK(pic->target == surfaces[0] && pic->display_target == surfaces[1]);
     CHECK(pthread_mutex_trylock(&pic->target->lock) == EBUSY);
     CHECK(pthread_mutex_trylock(&pic->display_target->lock) == EBUSY);
@@ -288,6 +297,7 @@ static void check_display_target(nv_va_context *ctx, nv_decoder_ops *ops)
     CHECK(nv_va_set_display_target(ctx, targets[2]) == VA_STATUS_ERROR_INVALID_PARAMETER);
     ops->plan = nvdec_plan_display_nv12;
     ops->decode = check_outputs;
+    ops->retire = fake_retire;
     pic->refs[0] = surfaces[1];
     CHECK(nv_va_submit_picture(ctx, pic) == VA_STATUS_ERROR_INVALID_SURFACE);
     pic->refs[0] = NULL;
@@ -370,7 +380,7 @@ int main(int argc, char **argv)
     CHECK(nv_va_profiles_resolve(&drv.profiles, &dev.profile, &caps, false) == 0);
     CHECK(pthread_mutex_init(&dev.rm_lock, NULL) == 0);
     CHECK(pthread_mutex_init(&drv.lock, NULL) == 0);
-    CHECK(nv_va_surface_pool_init(&drv.surfaces) == 0);
+    CHECK(nv_va_surface_pool_init(&drv.surfaces, &drv) == 0);
     nv_va_init_vtable(&va, &drv);
     VAConfigID config;
     CHECK(vt.vaCreateConfig(&va, VAProfileMPEG2Main, VAEntrypointVLD,
@@ -429,6 +439,7 @@ int main(int argc, char **argv)
     fake.open = fake_open;
     fake.close = fake_close;
     fake.decode = compare_picture;
+    fake.retire = fake_retire;
     ctx->decoder.ops = &fake;
     if (argc > 1) {
         fixture(argv[1]);

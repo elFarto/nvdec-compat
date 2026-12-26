@@ -12,6 +12,7 @@
 #include "fourcc.h"
 #include "image.h"
 #include "log.h"
+#include "submit.h"
 
 static inline nv_driver* driver_from_context(VADriverContextP ctx) {
    return ctx ? ctx->pDriverData : NULL;
@@ -630,6 +631,8 @@ static const struct VADriverVTable nv_vtable = {
 
 void nv_va_init_vtable(VADriverContextP ctx, nv_driver* drv) {
    ctx->pDriverData = drv;
+   nv_job_registry_init(&drv->jobs);
+   drv->surfaces.retire_job = nv_va_retire_job;
    ctx->max_profiles = (int)NV_VA_MAX_PROFILES;
    ctx->max_entrypoints = 1;
    ctx->max_attributes = VAConfigAttribTypeMax;

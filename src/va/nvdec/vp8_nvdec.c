@@ -2,6 +2,7 @@
 #include "vp8_probs.h"
 
 #include <errno.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include <classes/video/clc9b0.h>
@@ -71,7 +72,17 @@ static int vp8_nvdec_open(nv_decoder* dec) {
    return initialize_context(dec);
 }
 
-static int vp8_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv_bindings* bindings) {
+typedef struct vp8_nvdec_job {
+   nvdec_status_check check;
+} vp8_nvdec_job;
+
+static int vp8_nvdec_retire(nv_decoder* dec, nv_job* job) {
+   (void)dec;
+   const vp8_nvdec_job* state = job->backend;
+   return state ? nvdec_check_status(&state->check) : -EINVAL;
+}
+
+static int vp8_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv_bindings* bindings, nv_job* job) {
    const nv_picture_vp8* pic = (const nv_picture_vp8*)picture;
    const nv_bitstream* stream = &picture->stream;
    if (dec->aux.region.size < CONTEXT_BYTES || !stream->size) {
@@ -163,16 +174,19 @@ static int vp8_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
          return rc;
       }
    }
-   rc = nvdec_submit(dec, &writer, bindings);
-   if (rc) {
-      return rc;
+   vp8_nvdec_job* state = calloc(1, sizeof *state);
+   if (!state) {
+      return -ENOMEM;
    }
    unsigned width = (picture->coded.width + 15) / 16;
    unsigned height = (picture->coded.height + 15) / 16;
-   if (status->mbs_in_error || status->error_status || status->slice_header_error_code || status->mbs_correctly_decoded != width * height) {
-      return -EIO;
-   }
-   return 0;
+   state->check = (nvdec_status_check){
+       .status = status,
+       .expected = width * height,
+       .check_expected = true,
+   };
+   job->backend = state;
+   return nvdec_submit(dec, &writer, bindings, job);
 }
 
 const nv_decoder_ops nv_vp8_nvdec_ops = {
@@ -183,5 +197,6 @@ const nv_decoder_ops nv_vp8_nvdec_ops = {
     .plan = nvdec_plan_nv12,
     .reference_compatible = nv_decode_matching_reference,
     .decode = vp8_nvdec_decode,
+    .retire = vp8_nvdec_retire,
     .close = nv_decoder_release,
 };

@@ -31,7 +31,7 @@ struct mpeg4_input {
 };
 
 static int mpeg4_mspdec_decode(nv_decoder *dec, const nv_picture *picture,
-                             const nv_bindings *bindings)
+                             const nv_bindings *bindings, nv_job *result)
 {
     const nv_picture_mpeg4 *pic = (const nv_picture_mpeg4 *)picture;
     const nvdec_mpeg4_pic_s *p = &pic->setup;
@@ -126,7 +126,7 @@ static int mpeg4_mspdec_decode(nv_decoder *dec, const nv_picture *picture,
     mspdec_write(&job.parse, MSVLD_MPEG4_BUCKET_BYTES, bucket_bytes);
     mspdec_bind_pictures(&job.reconstruct, bindings->target.va, forward,
                           future.size ? future.va : bindings->target.va);
-    return mspdec_submit(dec, &job);
+    return mspdec_submit(dec, &job, result);
 }
 
 const nv_decoder_ops nv_mpeg4_mspdec_ops = {

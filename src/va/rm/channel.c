@@ -26,6 +26,14 @@
 #define NV_PB_INC(subch, method, count) \
    ((NVC46F_DMA_INCR_OPCODE_VALUE << 29) | ((uint32_t)(count) << 16) | ((uint32_t)(subch) << 13) | ((uint32_t)(method) >> 2))
 
+typedef struct nv_channel_entry {
+   bool occupied;
+   bool has_release;
+   rm_semaphore* release_semaphore;
+   uint32_t release_slot;
+   uint32_t release_value;
+} nv_channel_entry;
+
 enum {
    DEFAULT_RING_ENTRIES = 64,
    DEFAULT_PUSHBUFFER_BYTES = 0x10000,
@@ -228,6 +236,19 @@ static void unmap_cpu_raw(rm_cpu_mapping* map) {
 }
 
 static void release_channel(nv_channel* ch) {
+   if (ch->entries) {
+      for (uint32_t i = 0; i < ch->ring_entries; ++i) {
+         nv_channel_entry* entry = &ch->entries[i];
+         if (entry->has_release && entry->release_semaphore) {
+            rm_semaphore_unref(entry->release_semaphore);
+         }
+         entry->has_release = false;
+         entry->release_semaphore = NULL;
+         entry->occupied = false;
+      }
+      free(ch->entries);
+      ch->entries = NULL;
+   }
    for (uint32_t i = 0; i < NV_MAX_CHANNEL_SUBCHANNELS; ++i) {
       if (ch->engines[i].valid) {
          rm_object_free(&ch->engines[i].object);
@@ -307,6 +328,11 @@ int channel_create(nv_channel** out, rm_device* dev, const nv_channel_desc* desc
    ch->pushbuffer_bytes = pb_bytes;
    ch->ring_offset = PB_RING_OFFSET;
    ch->command_offset = PB_COMMAND_OFFSET;
+   ch->entries = calloc(entries, sizeof *ch->entries);
+   if (!ch->entries) {
+      free(ch);
+      return -ENOMEM;
+   }
    pthread_mutex_init(&ch->lock, NULL);
 
    int rc;
@@ -446,6 +472,85 @@ err:
    return rc;
 }
 
+static void clear_entry(nv_channel_entry* entry) {
+   if (entry->has_release && entry->release_semaphore) {
+      rm_semaphore_unref(entry->release_semaphore);
+   }
+   entry->has_release = false;
+   entry->release_semaphore = NULL;
+   entry->occupied = false;
+}
+
+static void reap_locked(nv_channel* ch) {
+   uint32_t index = ch->ring_get;
+   while (ch->pending && index != ch->put) {
+      nv_channel_entry* entry = &ch->entries[index];
+      if (entry->has_release && entry->release_semaphore) {
+         bool complete = false;
+         if (rm_semaphore_complete(entry->release_semaphore, entry->release_slot, entry->release_value, &complete) || !complete) {
+            break;
+         }
+         uint32_t end = (index + 1) % ch->ring_entries;
+         while (ch->ring_get != end) {
+            clear_entry(&ch->entries[ch->ring_get]);
+            ch->ring_get = (ch->ring_get + 1) % ch->ring_entries;
+            --ch->pending;
+         }
+         index = ch->ring_get;
+         continue;
+      }
+      index = (index + 1) % ch->ring_entries;
+   }
+}
+
+static int submit_locked(nv_channel* ch, const uint32_t* words, size_t count, const uint32_t* tail, size_t tail_count);
+
+static int prepare_locked(nv_channel* ch, bool reserved) {
+   reap_locked(ch);
+   if (reserved) {
+      if (!ch->reserved) {
+         return -EINVAL;
+      }
+      --ch->reserved;
+      return 0;
+   }
+   if (ch->pending + ch->reserved >= ch->ring_entries - 1) {
+      return -EAGAIN;
+   }
+   return 0;
+}
+
+static int submit_tracked_locked(nv_channel* ch, const uint32_t* words, size_t count, const uint32_t* tail, size_t tail_count, rm_semaphore* release_semaphore,
+                                 uint32_t release_slot, uint32_t release_value, bool reserved) {
+   int rc = prepare_locked(ch, reserved);
+   if (rc) {
+      return rc;
+   }
+   uint32_t index = ch->put;
+   rc = submit_locked(ch, words, count, tail, tail_count);
+   if (rc) {
+      if (reserved) {
+         ++ch->reserved;
+      }
+      return rc;
+   }
+   nv_channel_entry* entry = &ch->entries[index];
+   clear_entry(entry);
+   entry->occupied = true;
+   if (release_semaphore) {
+      if (rm_semaphore_ref(release_semaphore)) {
+         entry->occupied = false;
+         return -EINVAL;
+      }
+      entry->has_release = true;
+      entry->release_semaphore = release_semaphore;
+      entry->release_slot = release_slot;
+      entry->release_value = release_value;
+   }
+   ++ch->pending;
+   return 0;
+}
+
 static int submit_locked(nv_channel* ch, const uint32_t* words, size_t count, const uint32_t* tail, size_t tail_count) {
    size_t total = count + tail_count;
    if (!ch || !total || (!count ? false : !words) || (tail_count > 0 && !tail)) {
@@ -489,14 +594,64 @@ static int submit_locked(nv_channel* ch, const uint32_t* words, size_t count, co
    return 0;
 }
 
-int channel_submit(nv_channel* ch, const uint32_t* words, size_t count) {
+int channel_submit_with_point(nv_channel* ch, const uint32_t* words, size_t count, rm_semaphore* release_semaphore, uint32_t release_slot,
+                              uint32_t release_value) {
    if (!ch) {
       return -EINVAL;
    }
    pthread_mutex_lock(&ch->lock);
-   int rc = submit_locked(ch, words, count, NULL, 0);
+   int rc = submit_tracked_locked(ch, words, count, NULL, 0, release_semaphore, release_slot, release_value, false);
    pthread_mutex_unlock(&ch->lock);
    return rc;
+}
+
+int channel_submit_reserved_with_point(nv_channel* ch, const uint32_t* words, size_t count, rm_semaphore* release_semaphore, uint32_t release_slot,
+                                       uint32_t release_value) {
+   if (!ch) {
+      return -EINVAL;
+   }
+   pthread_mutex_lock(&ch->lock);
+   int rc = submit_tracked_locked(ch, words, count, NULL, 0, release_semaphore, release_slot, release_value, true);
+   pthread_mutex_unlock(&ch->lock);
+   return rc;
+}
+
+int channel_reserve(nv_channel* ch) {
+   if (!ch) {
+      return -EINVAL;
+   }
+   pthread_mutex_lock(&ch->lock);
+   reap_locked(ch);
+   int rc = ch->pending + ch->reserved >= ch->ring_entries - 1 ? -EAGAIN : 0;
+   if (!rc) {
+      ++ch->reserved;
+   }
+   pthread_mutex_unlock(&ch->lock);
+   return rc;
+}
+
+void channel_unreserve(nv_channel* ch) {
+   if (!ch) {
+      return;
+   }
+   pthread_mutex_lock(&ch->lock);
+   if (ch->reserved) {
+      --ch->reserved;
+   }
+   pthread_mutex_unlock(&ch->lock);
+}
+
+void channel_reap(nv_channel* ch) {
+   if (!ch) {
+      return;
+   }
+   pthread_mutex_lock(&ch->lock);
+   reap_locked(ch);
+   pthread_mutex_unlock(&ch->lock);
+}
+
+int channel_submit(nv_channel* ch, const uint32_t* words, size_t count) {
+   return channel_submit_with_point(ch, words, count, NULL, 0, 0);
 }
 
 int channel_submit_with_release(nv_channel* ch, const uint32_t* words, size_t count, uint32_t subch, enum nv_semaphore_method method, rm_semaphore* semaphore,
@@ -517,7 +672,7 @@ int channel_submit_with_release(nv_channel* ch, const uint32_t* words, size_t co
       return rc;
    }
    pthread_mutex_lock(&ch->lock);
-   rc = submit_locked(ch, words, count, tail, writer.count);
+   rc = submit_tracked_locked(ch, words, count, tail, writer.count, semaphore, slot, value, false);
    pthread_mutex_unlock(&ch->lock);
    return rc;
 }
@@ -577,7 +732,7 @@ int channel_set_engine(nv_channel* ch, uint32_t subch, uint32_t cls, const void*
       }
    }
    ch->step = "submit engine setup";
-   rc = submit_locked(ch, setup, writer.count, NULL, 0);
+   rc = submit_tracked_locked(ch, setup, writer.count, NULL, 0, NULL, 0, 0, false);
    if (rc) {
       goto err_engine;
    }

@@ -55,6 +55,8 @@ typedef struct nv_engine {
    bool valid;
 } nv_engine;
 
+struct nv_channel_entry;
+
 typedef struct nv_channel {
    rm_device* dev;
    const rm_profile* profile;
@@ -84,6 +86,10 @@ typedef struct nv_channel {
    uint32_t ring_offset;
    uint32_t command_offset;
    uint32_t put;
+   uint32_t ring_get;
+   uint32_t pending;
+   uint32_t reserved;
+   struct nv_channel_entry* entries;
    uint32_t token;
 
    volatile uint32_t* gpput;
@@ -116,8 +122,17 @@ int channel_stop(nv_channel* ch, bool immediate);
 int channel_destroy(nv_channel* ch);
 
 int channel_submit(nv_channel* ch, const uint32_t* words, size_t count);
+/* Submit whose entry is reusable once the given release point completes. */
+int channel_submit_with_point(nv_channel* ch, const uint32_t* words, size_t count, rm_semaphore* release_semaphore, uint32_t release_slot,
+                              uint32_t release_value);
 int channel_submit_with_release(nv_channel* ch, const uint32_t* words, size_t count, uint32_t subch, enum nv_semaphore_method method, rm_semaphore* semaphore,
                                 uint32_t slot, uint32_t value);
+/* Reserve ring capacity before taking surface locks; returns -EAGAIN if full. */
+int channel_reserve(nv_channel* ch);
+void channel_unreserve(nv_channel* ch);
+int channel_submit_reserved_with_point(nv_channel* ch, const uint32_t* words, size_t count, rm_semaphore* release_semaphore, uint32_t release_slot,
+                                       uint32_t release_value);
+void channel_reap(nv_channel* ch);
 int channel_signal(nv_channel* ch, uint32_t subch, enum nv_semaphore_method method, rm_semaphore* semaphore, uint32_t slot, uint32_t value);
 int channel_invalidate_tlb(nv_channel* ch, uint64_t va, uint64_t size);
 

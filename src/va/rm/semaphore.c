@@ -159,9 +159,6 @@ int rm_semaphore_wait(rm_semaphore* semaphore, uint32_t slot, uint32_t value, ui
    if (!ptr) {
       return -EINVAL;
    }
-   if (!timeout_ms) {
-      timeout_ms = 2000;
-   }
    struct timespec start = {0};
    clock_gettime(CLOCK_MONOTONIC, &start);
    const struct timespec interval = {.tv_nsec = 1000000};

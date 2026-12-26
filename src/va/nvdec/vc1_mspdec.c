@@ -40,7 +40,7 @@ static uint32_t align_unit(uint32_t n)
 }
 
 static int vc1_mspdec_decode(nv_decoder *dec, const nv_picture *picture,
-                             const nv_bindings *bindings)
+                             const nv_bindings *bindings, nv_job *result)
 {
     const nv_picture_vc1 *pic = (const nv_picture_vc1 *)picture;
     const nvdec_vc1_pic_s *p = &pic->setup;
@@ -144,7 +144,7 @@ static int vc1_mspdec_decode(nv_decoder *dec, const nv_picture *picture,
         mspdec_write(&job.present, MSPPP_VC1_RANGE_MAP, range_map);
         mspdec_address(&job.present, MSPPP_COMM, base + config.comm);
     }
-    return mspdec_submit(dec, &job);
+    return mspdec_submit(dec, &job, result);
 }
 
 const nv_decoder_ops nv_vc1_mspdec_ops = {
