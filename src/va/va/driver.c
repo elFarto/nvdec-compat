@@ -115,6 +115,13 @@ int nv_driver_open(VADriverContextP ctx, nv_driver** out) {
       log_gpu_selection_error(rc, nvd_gpu, nvidia_fd ? &info : NULL);
       return rc;
    }
+
+   for (size_t i = 0; i < inventory.count; ++i) {
+      const rm_card_info* card = &inventory.cards[i];
+      NV_LOG(NV_LOG_DEBUG, "card %u: %s (gpu_id 0x%x)%s", card->minor_number, card->name[0] ? card->name : "name unavailable", card->gpu_id,
+             card == selection.card ? " [selected]" : "");
+   }
+
    NV_LOG(NV_LOG_INFO, "selected decode gpu_id 0x%x (minor %u) via %s; presentation %s", selection.card->gpu_id, selection.card->minor_number, selection.source,
           nv_presentation_mode_name(selection.presentation));
 

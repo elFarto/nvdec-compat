@@ -16,6 +16,32 @@
 #include "memory.h"
 #include "transport.h"
 
+static void query_card_name(rm_card_info* card) {
+   char path[128];
+   snprintf(path, sizeof path, "/proc/driver/nvidia/gpus/%04x:%02x:%02x.%x/information", card->pci.domain, card->pci.bus, card->pci.slot,
+            card->pci.function);
+   FILE* file = fopen(path, "r");
+   if (!file) {
+      return;
+   }
+   char line[256];
+   while (fgets(line, sizeof line, file)) {
+      if (strncmp(line, "Model:", 6) != 0) {
+         continue;
+      }
+      char* name = line + 6;
+      while (*name == ' ' || *name == '\t') {
+         ++name;
+      }
+      name[strcspn(name, "\r\n")] = '\0';
+      if (*name) {
+         snprintf(card->name, sizeof card->name, "%.*s", (int)sizeof card->name - 1, name);
+      }
+      break;
+   }
+   fclose(file);
+}
+
 int rm_query_cards(rm_inventory* out) {
    if (!out) {
       return -EINVAL;
@@ -51,6 +77,7 @@ int rm_query_cards(rm_inventory* out) {
       card->minor_number = cards[i].minor_number;
       card->pci = cards[i].pci_info;
       card->raw = cards[i];
+      query_card_name(card);
    }
    return 0;
 }

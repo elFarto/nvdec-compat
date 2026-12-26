@@ -33,6 +33,7 @@ typedef struct rm_card_info {
    uint32_t minor_number;
    nv_pci_info_t pci;
    nv_ioctl_card_info_t raw;
+   char name[128];
 } rm_card_info;
 
 typedef struct rm_inventory {
