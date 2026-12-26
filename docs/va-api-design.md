@@ -1238,8 +1238,9 @@ The job and fence foundation is now in place:
 - Decoder input workspaces come from a decoder-owned pool (`video/input.{c,h}`). All NVDEC and MSPDEC backends acquire a job-owned input, which returns to the pool after retirement instead of remapping every frame. Failed-channel quarantine can detach an in-use input into the decoder guard so its mappings stay alive until RM teardown.
 - MPEG-2 NVDEC opts into the asynchronous submit path (`async_safe`). Its `vaEndPicture` returns after queueing and publishing pending state; retirement is triggered lazily by `vaSyncSurface`/status queries. Other codecs remain on the synchronous compatibility wait.
 - Jobs record strong dependencies on pending producer jobs (including second-field targets). Retirement recursively retires producers first; a failed producer fails dependent queued jobs without committing their own codec state. Dependency references are dropped after retirement so long streams do not retain old jobs.
+- `vaGetImage`, `vaExportSurfaceHandle`, and `vaQuerySurfaceError` retire a pending surface write outside the surface lock before inspecting content or copying/exporting it. The shared `nv_va_surface_lock_ready()` helper re-locks and returns only when no pending generation remains.
 
-Still to do before widening the asynchronous path: per-job auxiliary storage, readback/export retirement for pending surfaces, codec state visibility at submission (including VP9's host-side probability adaptation), cross-channel reader tracking, and full teardown draining for arbitrary pending jobs.
+Still to do before widening the asynchronous path: per-job auxiliary storage, codec state visibility at submission (including VP9's host-side probability adaptation), cross-channel reader tracking, and full teardown draining for arbitrary pending jobs.
 
 ### Later asynchronous submission
 

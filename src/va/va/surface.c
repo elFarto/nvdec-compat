@@ -931,6 +931,24 @@ static VADecodeErrorType va_decode_error_type(nv_decode_error_type type) {
    }
 }
 
+VAStatus nv_va_surface_lock_ready(nv_va_surface_pool* pool, nv_surface* surface) {
+   if (!pool || !surface) {
+      return VA_STATUS_ERROR_INVALID_SURFACE;
+   }
+   for (;;) {
+      pthread_mutex_lock(&surface->lock);
+      uint64_t pending_job = surface->pending_job;
+      if (!pending_job) {
+         return VA_STATUS_SUCCESS;
+      }
+      pthread_mutex_unlock(&surface->lock);
+      if (!pool->drv || !pool->retire_job) {
+         return VA_STATUS_ERROR_OPERATION_FAILED;
+      }
+      (void)pool->retire_job(pool->drv, pending_job);
+   }
+}
+
 VAStatus nv_va_surface_query_error(nv_va_surface_pool* pool, VASurfaceID id, VAStatus error_status, void** error_info) {
    if (!pool || !error_info) {
       return VA_STATUS_ERROR_INVALID_PARAMETER;
@@ -944,7 +962,11 @@ VAStatus nv_va_surface_query_error(nv_va_surface_pool* pool, VASurfaceID id, VAS
    if (!surface) {
       return VA_STATUS_ERROR_INVALID_SURFACE;
    }
-   pthread_mutex_lock(&surface->lock);
+   VAStatus lock_status = nv_va_surface_lock_ready(pool, surface);
+   if (lock_status != VA_STATUS_SUCCESS) {
+      surface_unref(surface);
+      return lock_status;
+   }
    nv_surface_error error = surface->error;
    pthread_mutex_unlock(&surface->lock);
    surface_unref(surface);

@@ -410,8 +410,12 @@ VAStatus nv_va_image_get(nv_driver* drv, VASurfaceID surface_id, int x, int y, u
       image_unref(image);
       return VA_STATUS_ERROR_INVALID_SURFACE;
    }
-   VAStatus status = VA_STATUS_SUCCESS;
-   pthread_mutex_lock(&surface->lock);
+   VAStatus status = nv_va_surface_lock_ready(&drv->surfaces, surface);
+   if (status != VA_STATUS_SUCCESS) {
+      surface_unref(surface);
+      image_unref(image);
+      return status;
+   }
    if (nv_surface_decode_failed(surface)) {
       status = VA_STATUS_ERROR_DECODING_ERROR;
    } else if (!surface->decode && !surface->display) {

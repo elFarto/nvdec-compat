@@ -372,6 +372,33 @@ static void check_display_target(nv_va_context *ctx, nv_decoder_ops *ops)
     pic->target = saved_target;
     pic->display_target = saved_display;
     ops->async_safe = false;
+
+    /* Error queries retire a pending write before reporting its error. */
+    ops->plan = nvdec_plan_nv12;
+    ops->decode = compare_any;
+    ops->retire = fake_retire;
+    ops->async_safe = true;
+    pic->display_target = NULL;
+    pic->target = surfaces[2];
+    pic->refs[0] = NULL;
+    pic->part = NV_FRAME;
+    fail_retire_once = true;
+    before = retire_calls;
+    CHECK(nv_va_submit_picture(ctx, pic) == VA_STATUS_SUCCESS);
+    CHECK(surfaces[2]->pending_job != 0);
+    void *error_info = NULL;
+    CHECK(vt.vaQuerySurfaceError(&va, targets[2], VA_STATUS_ERROR_DECODING_ERROR,
+                                 &error_info) == VA_STATUS_SUCCESS);
+    VASurfaceDecodeMBErrors *records = error_info;
+    CHECK(records && records[0].status == 1 &&
+          records[0].decode_error_type == VADecodeMBError &&
+          records[1].status == -1);
+    CHECK(retire_calls == before + 1);
+    CHECK(surfaces[2]->content == NV_CONTENT_FAILED &&
+          surfaces[2]->pending_job == 0);
+    pic->target = saved_target;
+    pic->display_target = saved_display;
+    ops->async_safe = false;
 }
 
 static void check_mspdec_workspace(void)

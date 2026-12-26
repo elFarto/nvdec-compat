@@ -42,5 +42,7 @@ VAStatus nv_va_surface_get_attributes(const rm_profile* profile, const nv_va_pro
                                       VASurfaceAttrib* attrib_list, unsigned num_attribs);
 VAStatus nv_va_surface_query_error(nv_va_surface_pool* pool, VASurfaceID id, VAStatus error_status, void** error_info);
 VAStatus nv_va_surface_wait(nv_va_surface_pool* pool, VASurfaceID id, uint64_t timeout_ns, VASurfaceStatus* status);
+/* Wait/retire any pending write, then return with surface->lock held. */
+VAStatus nv_va_surface_lock_ready(nv_va_surface_pool* pool, nv_surface* surface);
 
 #endif

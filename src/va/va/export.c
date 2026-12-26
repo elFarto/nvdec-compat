@@ -35,7 +35,10 @@ static VAStatus build_export(nv_driver* drv, nv_surface* surface, uint32_t mem_t
       return VA_STATUS_ERROR_INVALID_DISPLAY;
    }
 
-   pthread_mutex_lock(&surface->lock);
+   VAStatus lock_status = nv_va_surface_lock_ready(&drv->surfaces, surface);
+   if (lock_status != VA_STATUS_SUCCESS) {
+      return lock_status;
+   }
    nv_surface_plan plan;
    int rc = nv_surface_plan_export(&drv->presentation, surface, false, &plan);
    if (rc) {
