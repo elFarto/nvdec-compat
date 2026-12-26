@@ -34,7 +34,7 @@ static uint8_t bytes[1024 * 1024];
 static uint32_t offsets[4096];
 static unsigned submissions;
 
-static unsigned opens, closes;
+static unsigned opens, closes, retire_calls;
 static bool reject_picture;
 
 static int fake_open(nv_decoder *dec)
@@ -54,6 +54,7 @@ static int fake_retire(nv_decoder *dec, nv_job *job)
 {
     (void)dec;
     (void)job;
+    ++retire_calls;
     return 0;
 }
 
@@ -312,6 +313,17 @@ static void check_display_target(nv_va_context *ctx, nv_decoder_ops *ops)
     CHECK(surfaces[1]->writer_id == context && surfaces[1]->generation == generation + 2);
     CHECK(!surfaces[1]->decode && surfaces[1]->display == surfaces[1]->presentation);
     CHECK(surfaces[0]->decode && !surfaces[0]->display);
+
+    /* The async path publishes pending state and retires on vaSyncSurface. */
+    ops->async_safe = true;
+    unsigned before = retire_calls;
+    CHECK(nv_va_submit_picture(ctx, pic) == VA_STATUS_SUCCESS);
+    CHECK(retire_calls == before);
+    CHECK(surfaces[1]->content == NV_CONTENT_PENDING && surfaces[1]->pending_job != 0);
+    CHECK(vt.vaSyncSurface(&va, targets[1]) == VA_STATUS_SUCCESS);
+    CHECK(retire_calls == before + 1);
+    CHECK(surfaces[1]->content == NV_CONTENT_READY && surfaces[1]->pending_job == 0);
+    ops->async_safe = false;
 }
 
 static void check_mspdec_workspace(void)
@@ -440,6 +452,7 @@ int main(int argc, char **argv)
     fake.close = fake_close;
     fake.decode = compare_picture;
     fake.retire = fake_retire;
+    fake.async_safe = false;
     ctx->decoder.ops = &fake;
     if (argc > 1) {
         fixture(argv[1]);

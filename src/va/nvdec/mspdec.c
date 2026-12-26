@@ -135,7 +135,12 @@ void mspdec_bind_pictures(mspdec_batch* batch, uint64_t target, uint64_t forward
    mspdec_address(batch, MSPDEC_BACKWARD, backward);
 }
 
-static int mspdec_execute(nv_decoder* dec, nv_channel* channel, enum mspdec_stage stage, const mspdec_batch* batch) {
+static int mspdec_execute(nv_decoder* dec, nv_channel* channel, enum mspdec_stage stage, const mspdec_batch* batch,
+                          nv_channel_reservation* reservation) {
+   if (reservation && reservation->active) {
+      return channel_submit_reserved_with_release(channel, reservation, batch->words, batch->writer.count, MSPDEC_SUBCHANNEL,
+                                                  NV_SEM_METHOD_VIDEO_EXECUTE, dec->done, stage, dec->sequence);
+   }
    return channel_submit_with_release(channel, batch->words, batch->writer.count, MSPDEC_SUBCHANNEL, NV_SEM_METHOD_VIDEO_EXECUTE, dec->done, stage,
                                       dec->sequence);
 }
@@ -153,17 +158,22 @@ int mspdec_submit(nv_decoder* dec, const mspdec_job* job, nv_job* result) {
    ++dec->sequence;
    nv_channel* queued[3];
    unsigned queued_count = 0;
-   int rc = mspdec_execute(dec, dec->channel, MSPDEC_PARSED, &job->parse);
+   nv_channel_reservation* reservations[3] = {
+       result->channel_reservation_count > 0 ? &result->channel_reservations[0] : NULL,
+       result->channel_reservation_count > 1 ? &result->channel_reservations[1] : NULL,
+       result->channel_reservation_count > 2 ? &result->channel_reservations[2] : NULL,
+   };
+   int rc = mspdec_execute(dec, dec->channel, MSPDEC_PARSED, &job->parse, reservations[0]);
    if (rc) {
       /* Nothing was queued; keep every channel for a later frame. */
       return rc;
    }
    result->gpu_queued = true;
    queued[queued_count++] = dec->channel;
-   rc = mspdec_execute(dec, dec->reconstruct, MSPDEC_RECONSTRUCTED, &job->reconstruct);
+   rc = mspdec_execute(dec, dec->reconstruct, MSPDEC_RECONSTRUCTED, &job->reconstruct, reservations[1]);
    if (!rc) {
       queued[queued_count++] = dec->reconstruct;
-      rc = mspdec_execute(dec, dec->present, MSPDEC_PRESENTED, &job->present);
+      rc = mspdec_execute(dec, dec->present, MSPDEC_PRESENTED, &job->present, reservations[2]);
       if (!rc) {
          queued[queued_count++] = dec->present;
       }
@@ -179,6 +189,7 @@ int mspdec_submit(nv_decoder* dec, const mspdec_job* job, nv_job* result) {
    }
    if (rc) {
       /* A partially queued job may still own the picture. */
+      nv_job_cancel_channel_reservations(result);
       nv_decoder_cancel(dec, queued, queued_count);
    }
    return rc;

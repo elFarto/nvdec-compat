@@ -280,7 +280,13 @@ int nvdec_submit(nv_decoder* dec, const nv_cmd_writer* writer, const nv_bindings
       }
    }
 
-   int rc = channel_submit_with_release(dec->channel, writer->words, writer->count, NVDEC_SUBCHANNEL, NV_SEM_METHOD_VIDEO, dec->done, NVDEC_DECODED, value);
+   int rc;
+   if (job->channel_reservation_count && job->channel_reservations[0].active) {
+      rc = channel_submit_reserved_with_release(dec->channel, &job->channel_reservations[0], writer->words, writer->count, NVDEC_SUBCHANNEL,
+                                                NV_SEM_METHOD_VIDEO, dec->done, NVDEC_DECODED, value);
+   } else {
+      rc = channel_submit_with_release(dec->channel, writer->words, writer->count, NVDEC_SUBCHANNEL, NV_SEM_METHOD_VIDEO, dec->done, NVDEC_DECODED, value);
+   }
    if (rc) {
       /* Nothing was queued; keep the channel for a later frame. */
       return rc;
@@ -292,6 +298,7 @@ int nvdec_submit(nv_decoder* dec, const nv_cmd_writer* writer, const nv_bindings
    rc = nv_fence_assign(&decoded, dec->done, NVDEC_DECODED, value);
    bool copy_queued = false;
    if (rc) {
+      nv_job_cancel_channel_reservations(job);
       nv_channel* queued[] = {dec->channel};
       nv_decoder_cancel(dec, queued, 1);
       return rc;
@@ -299,7 +306,11 @@ int nvdec_submit(nv_decoder* dec, const nv_cmd_writer* writer, const nv_bindings
    if (needs_copy) {
       rc = nv_fence_assign(&copy_done, dec->done, NVDEC_COPIED, value);
       if (!rc) {
-         rc = nv_copy_submit(dec->copy, regions, region_count, &decoded, &copy_done);
+         if (job->copy_reservation.active) {
+            rc = nv_copy_submit_reserved(dec->copy, regions, region_count, &decoded, &copy_done, &job->copy_reservation);
+         } else {
+            rc = nv_copy_submit(dec->copy, regions, region_count, &decoded, &copy_done);
+         }
       }
       if (!rc) {
          copy_queued = true;
@@ -331,6 +342,7 @@ int nvdec_submit(nv_decoder* dec, const nv_cmd_writer* writer, const nv_bindings
    nv_fence_clear(&copy_done);
    nv_fence_clear(&final);
    if (rc) {
+      nv_job_cancel_channel_reservations(job);
       int copy_rc = 0;
       if (copy_queued) {
          copy_rc = nv_copy_cancel(dec->copy);

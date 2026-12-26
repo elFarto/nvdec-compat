@@ -33,8 +33,12 @@ bool nv_copy_supports_444_planar(const rm_profile* profile, const nv_surface_all
 int nv_copy_init(nv_copy_context* ctx, rm_device* dev);
 void nv_copy_close(nv_copy_context* ctx);
 int nv_copy_reserve_fence(nv_copy_context* ctx, nv_fence* fence);
+int nv_copy_context_reserve(nv_copy_context* ctx, nv_channel_reservation* reservation);
+int nv_copy_context_reserve_wait(nv_copy_context* ctx, nv_channel_reservation* reservation, uint32_t timeout_ms);
 int nv_copy_submit(nv_copy_context* ctx, const nv_copy_region* regions, unsigned count, const nv_fence* wait,
                    const nv_fence* done);
+int nv_copy_submit_reserved(nv_copy_context* ctx, const nv_copy_region* regions, unsigned count, const nv_fence* wait,
+                            const nv_fence* done, nv_channel_reservation* reservation);
 int nv_copy_cancel(nv_copy_context* ctx);
 bool nv_copy_context_quarantined(const nv_copy_context* ctx);
 

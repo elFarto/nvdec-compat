@@ -127,11 +127,20 @@ int channel_submit_with_point(nv_channel* ch, const uint32_t* words, size_t coun
                               uint32_t release_value);
 int channel_submit_with_release(nv_channel* ch, const uint32_t* words, size_t count, uint32_t subch, enum nv_semaphore_method method, rm_semaphore* semaphore,
                                 uint32_t slot, uint32_t value);
+typedef struct nv_channel_reservation {
+   nv_channel* channel;
+   bool active;
+} nv_channel_reservation;
+
 /* Reserve ring capacity before taking surface locks; returns -EAGAIN if full. */
-int channel_reserve(nv_channel* ch);
-void channel_unreserve(nv_channel* ch);
-int channel_submit_reserved_with_point(nv_channel* ch, const uint32_t* words, size_t count, rm_semaphore* release_semaphore, uint32_t release_slot,
-                                       uint32_t release_value);
+int channel_reserve(nv_channel* ch, nv_channel_reservation* reservation);
+/* Wait up to timeout_ms for ring capacity; returns -ETIMEDOUT on expiry. */
+int channel_reserve_wait(nv_channel* ch, nv_channel_reservation* reservation, uint32_t timeout_ms);
+void channel_reservation_cancel(nv_channel_reservation* reservation);
+int channel_submit_reserved_with_point(nv_channel* ch, nv_channel_reservation* reservation, const uint32_t* words, size_t count,
+                                       rm_semaphore* release_semaphore, uint32_t release_slot, uint32_t release_value);
+int channel_submit_reserved_with_release(nv_channel* ch, nv_channel_reservation* reservation, const uint32_t* words, size_t count, uint32_t subch,
+                                         enum nv_semaphore_method method, rm_semaphore* semaphore, uint32_t slot, uint32_t value);
 void channel_reap(nv_channel* ch);
 int channel_signal(nv_channel* ch, uint32_t subch, enum nv_semaphore_method method, rm_semaphore* semaphore, uint32_t slot, uint32_t value);
 int channel_invalidate_tlb(nv_channel* ch, uint64_t va, uint64_t size);

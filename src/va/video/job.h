@@ -6,6 +6,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "rm/channel.h"
 #include "video/fence.h"
 #include "video/picture.h"
 
@@ -57,6 +58,10 @@ typedef struct nv_job {
    nv_surface_storage* storages[NV_JOB_MAX_STORAGES];
    unsigned storage_count;
 
+   nv_channel_reservation channel_reservations[3];
+   unsigned channel_reservation_count;
+   nv_channel_reservation copy_reservation;
+
    nv_decoder_input* input;
    void* backend;
    nv_job_retire_fn retire;
@@ -75,6 +80,7 @@ void nv_job_ref(nv_job* job);
 void nv_job_unref(nv_job* job);
 int nv_job_add_surface(nv_job* job, nv_surface* surface);
 int nv_job_add_storage(nv_job* job, nv_surface_storage* storage);
+void nv_job_cancel_channel_reservations(nv_job* job);
 const nv_fence* nv_job_target_fence(const nv_job* job, unsigned index);
 
 void nv_job_registry_init(nv_job_registry* registry);

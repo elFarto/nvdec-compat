@@ -61,6 +61,8 @@ typedef struct nv_decoder_ops {
    /* Validate status and commit CPU state after job->completion. */
    int (*retire)(nv_decoder* dec, nv_job* job);
    void (*close)(nv_decoder* dec);
+   /* True when queued submissions only need job-owned input and GPU ordering. */
+   bool async_safe;
 } nv_decoder_ops;
 
 /* Detached GPU-visible decoder allocations retained when RM could not prove

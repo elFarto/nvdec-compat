@@ -481,8 +481,52 @@ int nv_copy_reserve_fence(nv_copy_context* ctx, nv_fence* fence) {
    return rc;
 }
 
-int nv_copy_submit(nv_copy_context* ctx, const nv_copy_region* regions, unsigned count, const nv_fence* wait,
-                   const nv_fence* done) {
+int nv_copy_context_reserve(nv_copy_context* ctx, nv_channel_reservation* reservation) {
+   if (!ctx || !ctx->dev || !reservation) {
+      return -EINVAL;
+   }
+   *reservation = (nv_channel_reservation){0};
+   pthread_mutex_lock(&ctx->lock);
+   int rc = 0;
+   if (ctx->quarantined) {
+      rc = -EIO;
+   } else if (!ctx->channel) {
+      rc = copy_open(ctx);
+   }
+   if (!rc && !nv_copy_class_supported(ctx->dev->profile.copy_class)) {
+      rc = -ENOTSUP;
+   }
+   if (!rc) {
+      rc = channel_reserve(ctx->channel, reservation);
+   }
+   pthread_mutex_unlock(&ctx->lock);
+   return rc;
+}
+
+int nv_copy_context_reserve_wait(nv_copy_context* ctx, nv_channel_reservation* reservation, uint32_t timeout_ms) {
+   if (!ctx || !ctx->dev || !reservation) {
+      return -EINVAL;
+   }
+   *reservation = (nv_channel_reservation){0};
+   pthread_mutex_lock(&ctx->lock);
+   int rc = 0;
+   if (ctx->quarantined) {
+      rc = -EIO;
+   } else if (!ctx->channel) {
+      rc = copy_open(ctx);
+   }
+   if (!rc && !nv_copy_class_supported(ctx->dev->profile.copy_class)) {
+      rc = -ENOTSUP;
+   }
+   if (!rc) {
+      rc = channel_reserve_wait(ctx->channel, reservation, timeout_ms);
+   }
+   pthread_mutex_unlock(&ctx->lock);
+   return rc;
+}
+
+static int copy_submit_common(nv_copy_context* ctx, const nv_copy_region* regions, unsigned count, const nv_fence* wait,
+                              const nv_fence* done, nv_channel_reservation* reservation) {
    if (!ctx || !ctx->dev || !regions || !count || count > NV_COPY_MAX_REGIONS || !nv_fence_valid(done) ||
        (wait && !nv_fence_valid(wait))) {
       return -EINVAL;
@@ -517,10 +561,27 @@ int nv_copy_submit(nv_copy_context* ctx, const nv_copy_region* regions, unsigned
       rc = nv_copy_encode_regions(&ctx->dev->profile, &writer, regions, count, done_address, done->value, true);
    }
    if (!rc) {
-      rc = channel_submit_with_point(ctx->channel, writer.words, writer.count, done->semaphore, done->slot, done->value);
+      if (reservation) {
+         rc = channel_submit_reserved_with_point(ctx->channel, reservation, writer.words, writer.count, done->semaphore, done->slot, done->value);
+      } else {
+         rc = channel_submit_with_point(ctx->channel, writer.words, writer.count, done->semaphore, done->slot, done->value);
+      }
    }
    pthread_mutex_unlock(&ctx->lock);
    return rc;
+}
+
+int nv_copy_submit(nv_copy_context* ctx, const nv_copy_region* regions, unsigned count, const nv_fence* wait,
+                   const nv_fence* done) {
+   return copy_submit_common(ctx, regions, count, wait, done, NULL);
+}
+
+int nv_copy_submit_reserved(nv_copy_context* ctx, const nv_copy_region* regions, unsigned count, const nv_fence* wait,
+                            const nv_fence* done, nv_channel_reservation* reservation) {
+   if (!reservation || !reservation->active) {
+      return -EINVAL;
+   }
+   return copy_submit_common(ctx, regions, count, wait, done, reservation);
 }
 
 int nv_copy_cancel(nv_copy_context* ctx) {

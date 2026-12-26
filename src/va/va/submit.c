@@ -205,6 +205,54 @@ int nv_va_retire_job(nv_driver* drv, uint64_t job_id) {
    return result;
 }
 
+static VAStatus validate_picture_locked(nv_va_context* ctx, nv_decoder* dec, const nv_picture* pic, nv_surface* const* outputs) {
+   for (unsigned i = 0; i < 2 && outputs[i]; ++i) {
+      const nv_surface* target = outputs[i];
+      if (target->width < pic->coded.width || target->height < pic->coded.height ||
+          (pic->part == NV_SECOND_FIELD && (!target->first_field || target->writer_id != ctx->id || target->writer_sequence != dec->sequence ||
+                                            nv_surface_decode_failed(target) || target->coded_width != pic->coded.width || target->coded_height != pic->coded.height))) {
+         return VA_STATUS_ERROR_INVALID_SURFACE;
+      }
+   }
+   for (unsigned i = 0; i < NV_MAX_REFERENCES; ++i) {
+      const nv_surface* ref = pic->refs[i];
+      if (ref && (ref == pic->target || ref == pic->display_target || !ref->decode || ref->first_field || nv_surface_decode_failed(ref) || ref->writer_id != ctx->id ||
+                  ref->coded_width != pic->coded.width || ref->coded_height != pic->coded.height)) {
+         return VA_STATUS_ERROR_INVALID_SURFACE;
+      }
+   }
+   return VA_STATUS_SUCCESS;
+}
+
+static int reserve_decoder_channels(nv_decoder* dec, nv_job* job) {
+   nv_channel* channels[3];
+   unsigned count = 0;
+   if (dec->reconstruct || dec->present) {
+      if (dec->channel) {
+         channels[count++] = dec->channel;
+      }
+      if (dec->reconstruct) {
+         channels[count++] = dec->reconstruct;
+      }
+      if (dec->present) {
+         channels[count++] = dec->present;
+      }
+   } else if (dec->channel) {
+      channels[count++] = dec->channel;
+   }
+   for (unsigned i = 0; i < count; ++i) {
+      int rc = channel_reserve_wait(channels[i], &job->channel_reservations[i], 2000);
+      if (rc) {
+         for (unsigned j = 0; j < i; ++j) {
+            channel_reservation_cancel(&job->channel_reservations[j]);
+         }
+         return rc;
+      }
+      job->channel_reservation_count = i + 1;
+   }
+   return 0;
+}
+
 VAStatus nv_va_submit_picture(nv_va_context* ctx, const nv_picture* pic) {
    nv_decoder* dec = &ctx->decoder;
    nv_surface* outputs[] = {pic->target, pic->display_target};
@@ -220,46 +268,17 @@ VAStatus nv_va_submit_picture(nv_va_context* ctx, const nv_picture* pic) {
    }
    nv_surface* locked[NV_MAX_REFERENCES + 2];
    unsigned count = lock_picture(pic, locked);
-   VAStatus status = VA_STATUS_SUCCESS;
-   for (unsigned i = 0; i < 2 && outputs[i]; ++i) {
-      const nv_surface* target = outputs[i];
-      if (target->width < pic->coded.width || target->height < pic->coded.height ||
-          (pic->part == NV_SECOND_FIELD && (!target->first_field || target->writer_id != ctx->id || target->writer_sequence != dec->sequence ||
-                                            nv_surface_decode_failed(target) || target->coded_width != pic->coded.width || target->coded_height != pic->coded.height))) {
-         status = VA_STATUS_ERROR_INVALID_SURFACE;
-         goto done;
-      }
+   VAStatus status = validate_picture_locked(ctx, dec, pic, outputs);
+   while (count) {
+      pthread_mutex_unlock(&locked[--count]->lock);
    }
-   for (unsigned i = 0; i < NV_MAX_REFERENCES; ++i) {
-      const nv_surface* ref = pic->refs[i];
-      if (ref && (ref == pic->target || ref == pic->display_target || !ref->decode || ref->first_field || nv_surface_decode_failed(ref) || ref->writer_id != ctx->id ||
-                  ref->coded_width != pic->coded.width || ref->coded_height != pic->coded.height)) {
-         status = VA_STATUS_ERROR_INVALID_SURFACE;
-         goto done;
-      }
-   }
-
-   nv_bindings bindings;
-   nv_picture_update update;
-   int rc = nv_prepare_picture_locked(&ctx->drv->presentation, dec, pic, &bindings, &update);
-   if (rc) {
-      NV_LOG(NV_LOG_ERROR, "prepare %s: %s (%d)", dec->ops->name, rm_error_string(rc), rc);
-      status = rc == -ENOTSUP ? VA_STATUS_ERROR_UNIMPLEMENTED : rc == -EINVAL ? VA_STATUS_ERROR_INVALID_SURFACE : VA_STATUS_ERROR_ALLOCATION_FAILED;
-      goto done;
-   }
-   rc = nv_decoder_start(dec);
-   if (rc) {
-      nv_finish_picture_locked(&update, false);
-      NV_LOG(NV_LOG_ERROR, "open %s: %s (%d)", dec->ops->name, rm_error_string(rc), rc);
-      status = VA_STATUS_ERROR_OPERATION_FAILED;
-      goto done;
+   if (status != VA_STATUS_SUCCESS) {
+      return status;
    }
 
    nv_job* job = nv_job_create();
    if (!job) {
-      nv_finish_picture_locked(&update, false);
-      status = VA_STATUS_ERROR_ALLOCATION_FAILED;
-      goto done;
+      return VA_STATUS_ERROR_ALLOCATION_FAILED;
    }
    job->drv = ctx->drv;
    job->ctx = ctx;
@@ -267,12 +286,77 @@ VAStatus nv_va_submit_picture(nv_va_context* ctx, const nv_picture* pic) {
    job->context_unref = nv_va_context_unref;
    job->coded = pic->coded;
    nv_va_context_ref(ctx);
+   int rc = nv_decoder_start(dec);
+   if (rc) {
+      NV_LOG(NV_LOG_ERROR, "open %s: %s (%d)", dec->ops->name, rm_error_string(rc), rc);
+      nv_job_unref(job);
+      return VA_STATUS_ERROR_OPERATION_FAILED;
+   }
+   rc = reserve_decoder_channels(dec, job);
+   if (rc) {
+      status = rc == -ETIMEDOUT ? VA_STATUS_ERROR_TIMEDOUT : VA_STATUS_ERROR_OPERATION_FAILED;
+      nv_job_unref(job);
+      return status;
+   }
+
+   count = 0;
+   nv_bindings bindings;
+   nv_picture_update update;
+   bool update_staged = false;
+   bool copy_reserved = false;
+
+   for (;;) {
+      count = lock_picture(pic, locked);
+      status = validate_picture_locked(ctx, dec, pic, outputs);
+      if (status != VA_STATUS_SUCCESS) {
+         goto done;
+      }
+
+      rc = nv_prepare_picture_locked(&ctx->drv->presentation, dec, pic, &bindings, &update);
+      if (rc) {
+         NV_LOG(NV_LOG_ERROR, "prepare %s: %s (%d)", dec->ops->name, rm_error_string(rc), rc);
+         status = rc == -ENOTSUP ? VA_STATUS_ERROR_UNIMPLEMENTED : rc == -EINVAL ? VA_STATUS_ERROR_INVALID_SURFACE : VA_STATUS_ERROR_ALLOCATION_FAILED;
+         goto done;
+      }
+      update_staged = true;
+
+      bool needs_copy = bindings.output == NV_OUTPUT_COPY || bindings.clean_output == NV_OUTPUT_COPY;
+      if (needs_copy && !copy_reserved) {
+         if (!dec->copy) {
+            status = VA_STATUS_ERROR_UNIMPLEMENTED;
+            goto done;
+         }
+         rc = nv_copy_context_reserve(dec->copy, &job->copy_reservation);
+         if (rc == -EAGAIN) {
+            nv_finish_picture_locked(&update, false);
+            update_staged = false;
+            while (count) {
+               pthread_mutex_unlock(&locked[--count]->lock);
+            }
+            rc = nv_copy_context_reserve_wait(dec->copy, &job->copy_reservation, 2000);
+            if (rc) {
+               status = rc == -ETIMEDOUT ? VA_STATUS_ERROR_TIMEDOUT : VA_STATUS_ERROR_OPERATION_FAILED;
+               goto done;
+            }
+            copy_reserved = true;
+            continue;
+         }
+         if (rc) {
+            status = rc == -ENOTSUP ? VA_STATUS_ERROR_UNIMPLEMENTED : VA_STATUS_ERROR_OPERATION_FAILED;
+            goto done;
+         }
+         copy_reserved = true;
+      } else if (!needs_copy && copy_reserved) {
+         channel_reservation_cancel(&job->copy_reservation);
+         copy_reserved = false;
+      }
+      break;
+   }
+
    for (unsigned i = 0; i < 2 && outputs[i]; ++i) {
       job->target_generations[i] = outputs[i]->generation + 1;
    }
    if (pin_job(job, pic, &update)) {
-      nv_job_unref(job);
-      nv_finish_picture_locked(&update, false);
       status = VA_STATUS_ERROR_ALLOCATION_FAILED;
       goto done;
    }
@@ -288,6 +372,7 @@ VAStatus nv_va_submit_picture(nv_va_context* ctx, const nv_picture* pic) {
       }
       bool committed = job->gpu_queued || dec->failed || dec->sequence != sequence;
       nv_finish_picture_locked(&update, false);
+      update_staged = false;
       if (committed) {
          for (unsigned i = 0; i < 2 && outputs[i]; ++i) {
             nv_surface* target = outputs[i];
@@ -302,7 +387,6 @@ VAStatus nv_va_submit_picture(nv_va_context* ctx, const nv_picture* pic) {
             ++target->generation;
          }
       }
-      nv_job_unref(job);
       NV_LOG(NV_LOG_ERROR, "decode %s: %s (%d)", dec->ops->name, rm_error_string(rc), rc);
       status = VA_STATUS_ERROR_DECODING_ERROR;
       goto done;
@@ -312,22 +396,27 @@ VAStatus nv_va_submit_picture(nv_va_context* ctx, const nv_picture* pic) {
    if (!nv_job_registry_add(&ctx->drv->jobs, job)) {
       nv_channel* queued[] = {dec->channel, dec->reconstruct, dec->present};
       nv_decoder_cancel(dec, queued, 3);
-      nv_finish_picture_locked(&update, false);
-      nv_job_unref(job);
       status = VA_STATUS_ERROR_OPERATION_FAILED;
       goto done;
    }
 
    nv_finish_picture_locked(&update, true);
+   update_staged = false;
    publish_pending(job, ctx, pic);
 
-   /* Step 1 keeps the public contract synchronous, but waits outside the
-    * surface locks and retires through the job path. */
    while (count) {
       pthread_mutex_unlock(&locked[--count]->lock);
    }
    count = 0;
 
+   if (dec->ops->async_safe) {
+      nv_job_unref(job);
+      job = NULL;
+      status = VA_STATUS_SUCCESS;
+      goto done;
+   }
+
+   /* Synchronous compatibility for backends that still need the host wait. */
    int wait_rc = wait_job(job);
    int result = 0;
    if (wait_rc) {
@@ -351,6 +440,7 @@ VAStatus nv_va_submit_picture(nv_va_context* ctx, const nv_picture* pic) {
       publish_result(job, result);
       nv_job_registry_remove(&ctx->drv->jobs, job);
       nv_job_unref(job);
+      job = NULL;
       status = VA_STATUS_ERROR_DECODING_ERROR;
       goto done;
    }
@@ -364,11 +454,19 @@ VAStatus nv_va_submit_picture(nv_va_context* ctx, const nv_picture* pic) {
    }
    nv_job_registry_remove(&ctx->drv->jobs, job);
    nv_job_unref(job);
+   job = NULL;
    if (result) {
       NV_LOG(NV_LOG_ERROR, "retire %s: %s (%d)", dec->ops->name, rm_error_string(result), result);
       status = VA_STATUS_ERROR_DECODING_ERROR;
    }
 done:
+   if (update_staged) {
+      nv_finish_picture_locked(&update, false);
+   }
+   if (job) {
+      nv_job_cancel_channel_reservations(job);
+      nv_job_unref(job);
+   }
    while (count) {
       pthread_mutex_unlock(&locked[--count]->lock);
    }

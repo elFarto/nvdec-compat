@@ -2303,7 +2303,9 @@ static int test_channel_ring(void)
     }
     CHECK(ch->pending == entries - 1);
     uint32_t put = ch->put;
-    CHECK(channel_reserve(ch) == -EAGAIN);
+    nv_channel_reservation reservation = {0};
+    CHECK(channel_reserve(ch, &reservation) == -EAGAIN);
+    CHECK(!reservation.active);
     CHECK(channel_submit_with_point(ch, words, 2, sem, 0, entries + 1) == -EAGAIN);
     CHECK(ch->put == put && ch->pending == entries - 1);
 
@@ -2311,18 +2313,21 @@ static int test_channel_ring(void)
     CHECK_RC(rm_semaphore_write(sem, 0, 2));
     channel_reap(ch);
     CHECK(ch->pending == entries - 2 && ch->ring_get == (4 + 1) % entries);
-    CHECK_RC(channel_reserve(ch));
-    CHECK(ch->reserved == 1);
-    CHECK_RC(channel_submit_reserved_with_point(ch, words, 2, sem, 0, entries + 1));
+    CHECK_RC(channel_reserve(ch, &reservation));
+    CHECK(reservation.active && ch->reserved == 1);
+    CHECK_RC(channel_submit_reserved_with_point(ch, &reservation, words, 2, sem, 0, entries + 1));
+    CHECK(!reservation.active);
     CHECK(ch->pending == entries - 1 && ch->reserved == 0 && ch->put == (put + 1) % entries);
 
     /* Completing all entries drains the ring, including reserved capacity. */
     CHECK_RC(rm_semaphore_write(sem, 0, entries + 1));
     channel_reap(ch);
     CHECK(ch->pending == 0 && ch->ring_get == ch->put);
-    CHECK_RC(channel_reserve(ch));
-    channel_unreserve(ch);
-    CHECK(ch->reserved == 0);
+    CHECK_RC(channel_reserve(ch, &reservation));
+    channel_reservation_cancel(&reservation);
+    CHECK(!reservation.active && ch->reserved == 0);
+    CHECK(channel_reserve_wait(ch, &reservation, 0) == 0);
+    channel_reservation_cancel(&reservation);
 
     CHECK_RC(channel_destroy(ch));
     rm_semaphore_destroy(sem);

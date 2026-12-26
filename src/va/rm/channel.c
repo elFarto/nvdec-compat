@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <time.h>
 
 #include <alloc/alloc_channel.h>
 #include <class/cl2080.h>
@@ -605,40 +606,71 @@ int channel_submit_with_point(nv_channel* ch, const uint32_t* words, size_t coun
    return rc;
 }
 
-int channel_submit_reserved_with_point(nv_channel* ch, const uint32_t* words, size_t count, rm_semaphore* release_semaphore, uint32_t release_slot,
-                                       uint32_t release_value) {
-   if (!ch) {
+int channel_submit_reserved_with_point(nv_channel* ch, nv_channel_reservation* reservation, const uint32_t* words, size_t count,
+                                       rm_semaphore* release_semaphore, uint32_t release_slot, uint32_t release_value) {
+   if (!ch || !reservation || !reservation->active || reservation->channel != ch) {
       return -EINVAL;
    }
    pthread_mutex_lock(&ch->lock);
    int rc = submit_tracked_locked(ch, words, count, NULL, 0, release_semaphore, release_slot, release_value, true);
+   if (!rc) {
+      reservation->active = false;
+      reservation->channel = NULL;
+   }
    pthread_mutex_unlock(&ch->lock);
    return rc;
 }
 
-int channel_reserve(nv_channel* ch) {
-   if (!ch) {
+int channel_reserve(nv_channel* ch, nv_channel_reservation* reservation) {
+   if (!ch || !reservation) {
       return -EINVAL;
    }
+   *reservation = (nv_channel_reservation){0};
    pthread_mutex_lock(&ch->lock);
    reap_locked(ch);
    int rc = ch->pending + ch->reserved >= ch->ring_entries - 1 ? -EAGAIN : 0;
    if (!rc) {
       ++ch->reserved;
+      *reservation = (nv_channel_reservation){.channel = ch, .active = true};
    }
    pthread_mutex_unlock(&ch->lock);
    return rc;
 }
 
-void channel_unreserve(nv_channel* ch) {
-   if (!ch) {
+int channel_reserve_wait(nv_channel* ch, nv_channel_reservation* reservation, uint32_t timeout_ms) {
+   if (!ch || !reservation) {
+      return -EINVAL;
+   }
+   *reservation = (nv_channel_reservation){0};
+   struct timespec start = {0};
+   clock_gettime(CLOCK_MONOTONIC, &start);
+   const struct timespec interval = {.tv_nsec = 1000000};
+   for (;;) {
+      int rc = channel_reserve(ch, reservation);
+      if (rc != -EAGAIN) {
+         return rc;
+      }
+      struct timespec now = {0};
+      clock_gettime(CLOCK_MONOTONIC, &now);
+      int64_t elapsed_ms = (now.tv_sec - start.tv_sec) * 1000LL + (now.tv_nsec - start.tv_nsec) / 1000000LL;
+      if (elapsed_ms >= (int64_t)timeout_ms) {
+         return -ETIMEDOUT;
+      }
+      nanosleep(&interval, NULL);
+   }
+}
+
+void channel_reservation_cancel(nv_channel_reservation* reservation) {
+   if (!reservation || !reservation->active || !reservation->channel) {
       return;
    }
+   nv_channel* ch = reservation->channel;
    pthread_mutex_lock(&ch->lock);
    if (ch->reserved) {
       --ch->reserved;
    }
    pthread_mutex_unlock(&ch->lock);
+   *reservation = (nv_channel_reservation){0};
 }
 
 void channel_reap(nv_channel* ch) {
@@ -673,6 +705,33 @@ int channel_submit_with_release(nv_channel* ch, const uint32_t* words, size_t co
    }
    pthread_mutex_lock(&ch->lock);
    rc = submit_tracked_locked(ch, words, count, tail, writer.count, semaphore, slot, value, false);
+   pthread_mutex_unlock(&ch->lock);
+   return rc;
+}
+
+int channel_submit_reserved_with_release(nv_channel* ch, nv_channel_reservation* reservation, const uint32_t* words, size_t count, uint32_t subch,
+                                         enum nv_semaphore_method method, rm_semaphore* semaphore, uint32_t slot, uint32_t value) {
+   if (!ch || !semaphore || !reservation || !reservation->active || reservation->channel != ch) {
+      return -EINVAL;
+   }
+   uint64_t address;
+   int rc = rm_semaphore_address(semaphore, slot, &address);
+   if (rc) {
+      return rc;
+   }
+   uint32_t tail[32];
+   nv_cmd_writer writer = {0};
+   channel_writer_init(&writer, tail, sizeof tail / sizeof *tail);
+   rc = channel_encode_semaphore(ch, &writer, subch, method, NV_SEM_RELEASE, address, value);
+   if (rc) {
+      return rc;
+   }
+   pthread_mutex_lock(&ch->lock);
+   rc = submit_tracked_locked(ch, words, count, tail, writer.count, semaphore, slot, value, true);
+   if (!rc) {
+      reservation->active = false;
+      reservation->channel = NULL;
+   }
    pthread_mutex_unlock(&ch->lock);
    return rc;
 }

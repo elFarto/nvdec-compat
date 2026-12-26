@@ -21,10 +21,21 @@ void nv_job_ref(nv_job* job) {
    }
 }
 
+void nv_job_cancel_channel_reservations(nv_job* job) {
+   if (!job) {
+      return;
+   }
+   for (unsigned i = 0; i < job->channel_reservation_count && i < 3; ++i) {
+      channel_reservation_cancel(&job->channel_reservations[i]);
+   }
+   channel_reservation_cancel(&job->copy_reservation);
+}
+
 void nv_job_unref(nv_job* job) {
    if (!job || atomic_fetch_sub_explicit(&job->refs, 1, memory_order_acq_rel) != 1) {
       return;
    }
+   nv_job_cancel_channel_reservations(job);
    if (job->release_backend) {
       job->release_backend(job);
    } else {
