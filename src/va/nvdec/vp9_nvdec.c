@@ -403,18 +403,18 @@ static int vp9_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
 
    vp9_input in;
    input_build(&in, pic->frame_size);
-   rc = nv_decoder_reserve(dec, in.total);
-   if (rc) {
-      return rc;
+   nv_decoder_input* workspace = nv_decoder_acquire_input(dec, job, in.total);
+   if (!workspace) {
+      return -ENOMEM;
    }
-   uint64_t base = dec->gpu.va, aux_va = dec->aux.va;
+   uint64_t base = workspace->gpu.va, aux_va = dec->aux.va;
    uint64_t dest = bindings->target.va;
    uint64_t addresses = base | aux_va | dest | refs[0] | refs[1] | refs[2] | uv->offset;
    if (((base | aux_va) & (UNIT - 1)) || (addresses & (UNIT - 1)) || ((base + in.total - 1) >> 40) || ((aux_va + ws.total - 1) >> 40) ||
        ((dest + layout->allocation_size - 1) >> 40)) {
       return -EOVERFLOW;
    }
-   uint8_t* mem = dec->cpu.ptr;
+   uint8_t* mem = workspace->cpu.ptr;
    memset(mem, 0, in.stream);
    vp9_tile_geometry* tiles = (vp9_tile_geometry*)(mem + in.tiles);
    int tile_count = prepare_tiles(tiles, width, height, log2_cols, log2_rows, stream->data + pic->tile_offset, stream->size - pic->tile_offset);

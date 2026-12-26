@@ -73,7 +73,7 @@ uint32_t mspdec_parse_control(uint32_t codec, uint32_t count);
  * acquires for MSPDEC and MSPPP. Codecs append their own methods. Each batch
  * retains its first error for submit to check before dispatch. Submit queues
  * all three stages and waits once for MSPPP. */
-int mspdec_begin(nv_decoder* dec, const nv_bindings* bindings, const mspdec_config* config, mspdec_job* job);
+int mspdec_begin(nv_decoder* dec, const nv_bindings* bindings, const mspdec_config* config, nv_decoder_input* input, mspdec_job* job);
 void mspdec_write(mspdec_batch* batch, uint32_t method, uint32_t value);
 void mspdec_address(mspdec_batch* batch, uint32_t method, uint64_t va);
 void mspdec_bind_pictures(mspdec_batch* batch, uint64_t target, uint64_t forward, uint64_t backward);

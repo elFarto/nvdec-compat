@@ -4,6 +4,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "video/input.h"
+
 nv_job* nv_job_create(void) {
    nv_job* job = calloc(1, sizeof *job);
    if (!job) {
@@ -29,6 +31,10 @@ void nv_job_unref(nv_job* job) {
       free(job->backend);
    }
    job->backend = NULL;
+   if (job->input) {
+      nv_decoder_input_release(job->input);
+      job->input = NULL;
+   }
    nv_fence_clear(&job->decode_fence);
    nv_fence_clear(&job->completion);
    for (unsigned i = 0; i < NV_JOB_MAX_TARGETS; ++i) {

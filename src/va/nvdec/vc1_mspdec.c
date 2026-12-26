@@ -71,14 +71,15 @@ static int vc1_mspdec_decode(nv_decoder *dec, const nv_picture *picture,
         return -EINVAL;
     }
     int rc = nv_decoder_reserve_aux(dec, aux_bytes);
-    if (!rc) {
-        rc = nv_decoder_reserve(dec, input + (uint64_t)bytes);
-    }
     if (rc) {
         return rc;
     }
+    nv_decoder_input *workspace = nv_decoder_acquire_input(dec, result, input + (uint64_t)bytes);
+    if (!workspace) {
+        return -ENOMEM;
+    }
 
-    struct vc1_input *data = dec->cpu.ptr;
+    struct vc1_input *data = workspace->cpu.ptr;
     memset(data, 0, bucket);
     data->header = msvld_vc1_header(p);
     data->params = msvld_contiguous_stream(bytes);
@@ -126,11 +127,11 @@ static int vc1_mspdec_decode(nv_decoder *dec, const nv_picture *picture,
         .temp = dec->aux.va,
     };
     mspdec_job job;
-    rc = mspdec_begin(dec, bindings, &config, &job);
+    rc = mspdec_begin(dec, bindings, &config, workspace, &job);
     if (rc) {
         return rc;
     }
-    uint64_t base = dec->gpu.va;
+    uint64_t base = workspace->gpu.va;
     mspdec_address(&job.parse, MSVLD_VC1_SETUP, base + offsetof(struct vc1_input, header));
     mspdec_address(&job.parse, MSVLD_VC1_INTER, base + config.inter);
     mspdec_address(&job.parse, MSVLD_VC1_RING, base + ring);

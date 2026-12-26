@@ -473,18 +473,18 @@ static int h264_new_decode(nv_decoder* dec, const nv_picture* picture, const nv_
    uint64_t status_offset = 0x700;
    uint64_t input_offset = 0x1000;
    uint64_t input = input_offset + stream->size;
-   int rc = nv_decoder_reserve(dec, input);
-   if (rc) {
-      return rc;
-   }
    if (nv_decoder_aux_growth_blocked(dec, picture, aux_bytes)) {
       return -EINVAL;
    }
-   rc = nv_decoder_reserve_aux(dec, aux_bytes);
+   int rc = nv_decoder_reserve_aux(dec, aux_bytes);
    if (rc) {
       return rc;
    }
-   uint64_t base = dec->gpu.va, aux = dec->aux.va;
+   nv_decoder_input* workspace = nv_decoder_acquire_input(dec, job, input);
+   if (!workspace) {
+      return -ENOMEM;
+   }
+   uint64_t base = workspace->gpu.va, aux = dec->aux.va;
    if (((base | aux) & (UNIT - 1)) || ((base + input - 1) | (aux + aux_bytes - 1)) >> 40) {
       return -EOVERFLOW;
    }
@@ -502,7 +502,7 @@ static int h264_new_decode(nv_decoder* dec, const nv_picture* picture, const nv_
       }
    }
 
-   uint8_t* mem = dec->cpu.ptr;
+   uint8_t* mem = workspace->cpu.ptr;
    uint8_t* setup = mem;
    uint32_t stream_len = stream->size >= 16 ? (uint32_t)(stream->size - 16) : (uint32_t)stream->size;
    nv_h264_new_build_setup(setup, pic, &p, layout, stream_len);

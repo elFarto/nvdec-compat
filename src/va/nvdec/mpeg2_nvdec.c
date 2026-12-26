@@ -22,23 +22,24 @@ static int mpeg2_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const 
    const size_t table = 0x200;
    size_t table_bytes = (stream->count + 1) * sizeof *stream->offsets;
    uint64_t input = (table + table_bytes + 255ull) & ~255ull;
-   int rc = nv_decoder_reserve(dec, input + stream->size);
-   if (rc) {
-      return rc;
+   nv_decoder_input* workspace = nv_decoder_acquire_input(dec, job, input + stream->size);
+   if (!workspace) {
+      return -ENOMEM;
    }
    nv_image_view fwd = bindings->refs[MPEG2_FORWARD];
    nv_image_view bwd = bindings->refs[MPEG2_BACKWARD];
    uint64_t dest = bindings->target.va;
    uint64_t forward = fwd.size ? fwd.va : dest;
    uint64_t backward = bwd.size ? bwd.va : forward;
-   uint64_t setup = dec->gpu.va;
+   uint64_t setup = workspace->gpu.va;
    uint64_t addresses = dest | forward | backward | setup | (setup + input);
    if ((addresses >> 40) || (addresses & 255)) {
       return -EOVERFLOW;
    }
 
    const nv_plane *y = &layout->planes[0], *uv = &layout->planes[1];
-   nvdec_mpeg2_pic_s* p = dec->cpu.ptr;
+   int rc = 0;
+   nvdec_mpeg2_pic_s* p = workspace->cpu.ptr;
    *p = pic->setup;
    p->tileFormat = 1; /* KBL */
    p->gob_height = (uint8_t)(layout->gob_height - 1);

@@ -1235,8 +1235,9 @@ The job and fence foundation is now in place:
 - `nv_decoder_ops.decode` now builds and queues commands without waiting. A separate `retire` callback validates firmware status and commits codec state after completion. All NVDEC and MSPDEC backends have been split accordingly. `nv_va_submit_picture()` still waits and retires synchronously for now, but waits outside surface locks and uses the same job path.
 - `vaSyncSurface`/`vaQuerySurfaceStatus` understand pending job tokens and retire through the registry when needed.
 - `nv_channel` tracks one completion fence per ring entry. Entries are reclaimed from GPU release fences rather than `GPGet` (which is unavailable on Blackwell), including conservative sweeping of fence-less setup entries after a later fenced entry completes. Reservations provide `-EAGAIN` backpressure without waiting under surface locks.
+- Decoder input workspaces come from a decoder-owned pool (`video/input.{c,h}`). All NVDEC and MSPDEC backends acquire a job-owned input, which returns to the pool after retirement instead of remapping every frame. Failed-channel quarantine can detach an in-use input into the decoder guard so its mappings stay alive until RM teardown.
 
-Still to do before removing the submission wait: per-job input and auxiliary storage, multiple in-flight jobs per context, codec state visibility at submission (including VP9's host-side probability adaptation), dependency/reader tracking across channels, and full teardown draining for arbitrary pending jobs.
+Still to do before removing the submission wait: per-job auxiliary storage, multiple in-flight jobs per context, codec state visibility at submission (including VP9's host-side probability adaptation), dependency/reader tracking across channels, and full teardown draining for arbitrary pending jobs.
 
 ### Later asynchronous submission
 

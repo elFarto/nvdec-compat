@@ -6,6 +6,7 @@
 #include "rm/memory.h"
 #include "drm/device.h"
 #include "video/fence.h"
+#include "video/input.h"
 #include "video/job.h"
 #include "video/picture.h"
 
@@ -91,9 +92,7 @@ struct nv_decoder {
    uint32_t sequence;
    rm_gpu_mapping aux; /* decoder-owned VRAM, survives input growth */
    rm_cpu_mapping aux_cpu; /* optional CPU view of a coherent system aux */
-   rm_memory* memory;
-   rm_cpu_mapping cpu;
-   rm_gpu_mapping gpu;
+   nv_input_pool input_pool; /* per-job input workspaces, reused after retirement */
    bool failed;      /* no further submissions until the context is recreated */
    bool quarantined; /* guard holds resources for the driver to retain */
    nv_decoder_guard guard;
@@ -117,6 +116,7 @@ bool nv_decoder_cancel(nv_decoder* dec, nv_channel* const* queued, unsigned coun
 bool nv_decoder_aux_growth_blocked(const nv_decoder* dec, const nv_picture* pic, uint64_t bytes);
 int nv_decoder_reserve_aux(nv_decoder* dec, uint64_t bytes);
 int nv_decoder_reserve_aux_cpu(nv_decoder* dec, uint64_t bytes);
-int nv_decoder_reserve(nv_decoder* dec, uint64_t bytes);
+/* Acquire a pooled input workspace owned by job until its release. */
+nv_decoder_input* nv_decoder_acquire_input(nv_decoder* dec, nv_job* job, uint64_t bytes);
 
 #endif

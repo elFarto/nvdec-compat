@@ -201,8 +201,7 @@ uint32_t mspdec_parse_control(uint32_t codec, uint32_t count) {
    return codec | slices | MSVLD_RESET_COMM | MSVLD_WATCHDOG | MSVLD_UNKNOWN_19;
 }
 
-static void setup_parse(const nv_decoder* dec, const mspdec_config* config, mspdec_batch* parse) {
-   uint64_t base = dec->gpu.va;
+static void setup_parse(const nv_decoder* dec, const mspdec_config* config, uint64_t base, mspdec_batch* parse) {
    const rm_channel_ops* ops = dec->channel->ops;
    mspdec_write(parse, NVC9B0_SET_WATCHDOG_TIMER, ops->decoder_watchdog);
    mspdec_write(parse, NVC9B0_SET_APPLICATION_ID, config->application);
@@ -213,8 +212,7 @@ static void setup_parse(const nv_decoder* dec, const mspdec_config* config, mspd
    mspdec_write(parse, MSVLD_INDEX, dec->sequence);
 }
 
-static void setup_reconstruct(const nv_decoder* dec, const mspdec_config* config, mspdec_batch* vp) {
-   uint64_t base = dec->gpu.va;
+static void setup_reconstruct(const nv_decoder* dec, const mspdec_config* config, uint64_t base, mspdec_batch* vp) {
    const rm_channel_ops* ops = dec->channel->ops;
    uint32_t control = config->codec | MSPDEC_IRQ_RECORD | MSPDEC_WATCHDOG | MSPDEC_UNKNOWN_24;
    mspdec_write(vp, NVC9B0_SET_WATCHDOG_TIMER, ops->reconstruction_watchdog);
@@ -263,15 +261,16 @@ static void setup_present(const nv_decoder* dec, const nv_bindings* bindings, co
    mspdec_write(ppp, MSPPP_FLAGS, MSPPP_CAPS);
 }
 
-int mspdec_begin(nv_decoder* dec, const nv_bindings* bindings, const mspdec_config* config, mspdec_job* job) {
+int mspdec_begin(nv_decoder* dec, const nv_bindings* bindings, const mspdec_config* config, nv_decoder_input* input, mspdec_job* job) {
    const nv_layout* layout = bindings->target.layout;
    const nv_layout* dst = bindings->presentation.layout;
-   if (!dst || layout->planes[0].pitch != dst->planes[0].pitch || dst->planes[1].pitch != dst->planes[0].pitch) {
+   if (!input || !dst || layout->planes[0].pitch != dst->planes[0].pitch || dst->planes[1].pitch != dst->planes[0].pitch) {
       return -EINVAL;
    }
+   uint64_t base = input->gpu.va;
    uint64_t dest = bindings->target.va, output = bindings->presentation.va;
-   uint64_t addresses = dest | output | dec->gpu.va;
-   if ((addresses >> 40) || (addresses & 255) || (output + dst->allocation_size - 1) >> 40 || (dec->gpu.va + dec->gpu.region.size - 1) >> 40) {
+   uint64_t addresses = dest | output | base;
+   if ((addresses >> 40) || (addresses & 255) || (output + dst->allocation_size - 1) >> 40 || (base + input->size - 1) >> 40) {
       return -EOVERFLOW;
    }
    int rc = begin_batch(dec, dec->channel, MSPDEC_PARSED, &job->parse);
@@ -284,8 +283,8 @@ int mspdec_begin(nv_decoder* dec, const nv_bindings* bindings, const mspdec_conf
    if (rc) {
       return rc;
    }
-   setup_parse(dec, config, &job->parse);
-   setup_reconstruct(dec, config, &job->reconstruct);
+   setup_parse(dec, config, base, &job->parse);
+   setup_reconstruct(dec, config, base, &job->reconstruct);
    setup_present(dec, bindings, config, &job->present);
    return 0;
 }

@@ -58,11 +58,12 @@ static int h264_decode(nv_decoder *dec, const nv_picture *picture,
     size_t table_bytes = stream->count * sizeof *stream->offsets;
     uint64_t status_offset = table + align_unit(table_bytes);
     uint64_t input = status_offset + align_unit(sizeof(nvdec_status_s));
-    int rc = nv_decoder_reserve(dec, input + stream->size);
-    if (rc) {
-        return rc;
+    nv_decoder_input *workspace = nv_decoder_acquire_input(dec, job, input + stream->size);
+    if (!workspace) {
+        return -ENOMEM;
     }
-    nvdec_h264_pic_s *p = dec->cpu.ptr;
+    int rc = 0;
+    nvdec_h264_pic_s *p = workspace->cpu.ptr;
     *p = pic->setup;
     uint64_t bases[H264_SLOTS];
     h264_state next = {0};
@@ -81,7 +82,7 @@ static int h264_decode(nv_decoder *dec, const nv_picture *picture,
     if (rc) {
         return rc;
     }
-    uint64_t base = dec->gpu.va, aux = dec->aux.va;
+    uint64_t base = workspace->gpu.va, aux = dec->aux.va;
     if (((base | aux) & (UNIT - 1)) ||
         ((base + input + stream->size - 1) | (aux + w.bytes - 1)) >> 40) {
         return -EOVERFLOW;
@@ -99,7 +100,7 @@ static int h264_decode(nv_decoder *dec, const nv_picture *picture,
     p->chroma_bot_offset = (uv->offset + uv->pitch * uv->padded_rows / 2) / UNIT;
     p->HistBufferSize = w.history_units;
     p->mbhist_buffer_size = w.mbhist_bytes;
-    uint8_t *mem = dec->cpu.ptr;
+    uint8_t *mem = workspace->cpu.ptr;
     nvdec_status_s *status = (void *)(mem + status_offset);
     memset(status, 0, sizeof *status);
     memcpy(mem + table, stream->offsets, table_bytes);

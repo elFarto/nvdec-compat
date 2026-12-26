@@ -167,6 +167,7 @@ presentation_sources = files(
 
 decoder_sources = files(
   'src/va/video/decoder.c',
+  'src/va/video/input.c',
   'src/va/video/job.c',
   'src/va/video/submit.c',
   'src/va/nvdec/layout.c',

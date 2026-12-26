@@ -6,6 +6,7 @@
 #include "driver.h"
 #include "log.h"
 #include "quarantine.h"
+#include "video/input.h"
 #include "video/job.h"
 #include "video/submit.h"
 
@@ -58,6 +59,13 @@ static unsigned lock_outputs(nv_surface* const* outputs, unsigned count, nv_surf
       pthread_mutex_lock(&locked[i]->lock);
    }
    return locked_count;
+}
+
+static void quarantine_job_input(nv_job* job, nv_decoder* dec) {
+   if (job->input && dec->quarantined) {
+      nv_decoder_input_detach(job->input, &dec->guard.gpu, &dec->guard.cpu, &dec->guard.memory);
+      job->input = NULL;
+   }
 }
 
 static int job_retire_callback(nv_job* job) {
@@ -272,6 +280,7 @@ VAStatus nv_va_submit_picture(nv_va_context* ctx, const nv_picture* pic) {
    uint32_t sequence = dec->sequence;
    rc = dec->ops->decode(dec, pic, &bindings, job);
    if (rc) {
+      quarantine_job_input(job, dec);
       if (dec->quarantined) {
          if (nv_quarantine_add(ctx->drv, pic, &update.target, &update.display_target, &dec->guard)) {
             dec->quarantined = false;
@@ -330,6 +339,7 @@ VAStatus nv_va_submit_picture(nv_va_context* ctx, const nv_picture* pic) {
       }
       nv_channel* queued[] = {dec->channel, dec->reconstruct, dec->present};
       nv_decoder_cancel(dec, queued, 3);
+      quarantine_job_input(job, dec);
       if (dec->quarantined) {
          if (nv_quarantine_add(ctx->drv, pic, &update.target, &update.display_target, &dec->guard)) {
             dec->quarantined = false;

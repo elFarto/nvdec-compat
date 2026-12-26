@@ -364,17 +364,17 @@ static int av1_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
 
    av1_scratch_layout sl;
    scratch_layout_build(&sl, &al, pic->setup.stream_len);
-   rc = nv_decoder_reserve(dec, sl.total);
-   if (rc) {
-      return rc;
+   nv_decoder_input* workspace = nv_decoder_acquire_input(dec, job, sl.total);
+   if (!workspace) {
+      return -ENOMEM;
    }
-   uint8_t* mem = dec->cpu.ptr;
-   if (!state->scratch_valid || state->scratch_va != dec->gpu.va || state->scratch_capacity != dec->gpu.region.size ||
+   uint8_t* mem = workspace->cpu.ptr;
+   if (!state->scratch_valid || state->scratch_va != workspace->gpu.va || state->scratch_capacity != workspace->size ||
        state->scratch_width != upscaled_width || state->scratch_height != height) {
-      memset(mem, 0, dec->gpu.region.size);
+      memset(mem, 0, workspace->size);
       state->scratch_valid = true;
-      state->scratch_va = dec->gpu.va;
-      state->scratch_capacity = dec->gpu.region.size;
+      state->scratch_va = workspace->gpu.va;
+      state->scratch_capacity = workspace->size;
       state->scratch_width = upscaled_width;
       state->scratch_height = height;
    }
@@ -565,7 +565,7 @@ static int av1_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
    memcpy(mem + sl.stream, stream->data, stream->size);
    __asm__ volatile("sfence" ::: "memory");
 
-   uint64_t mem_va = dec->gpu.va, aux_va = dec->aux.va;
+   uint64_t mem_va = workspace->gpu.va, aux_va = dec->aux.va;
    uint64_t target = bindings->target.va;
    uint64_t display = grain ? bindings->display.va : target;
    const nv_plane* display_uv = grain ? &bindings->display.layout->planes[1] : uv;

@@ -236,11 +236,11 @@ static int hevc_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const n
    if (rc) {
       return rc;
    }
-   rc = nv_decoder_reserve(dec, input_bytes);
-   if (rc) {
-      return rc;
+   nv_decoder_input* workspace = nv_decoder_acquire_input(dec, job, input_bytes);
+   if (!workspace) {
+      return -ENOMEM;
    }
-   uint64_t base = dec->gpu.va, aux_va = dec->aux.va;
+   uint64_t base = workspace->gpu.va, aux_va = dec->aux.va;
    uint64_t filter_va = aux_va;
    uint64_t coloc_va = aux_va + filter_bytes;
    if (((base | aux_va) & (UNIT - 1)) || ((base + input_bytes - 1) | (aux_va + aux_bytes - 1)) >> 40) {
@@ -277,7 +277,7 @@ static int hevc_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const n
    p.v3.HevcSliceEdgeOffset = (uint32_t)sao_above_units;
    p.gptimer_timeout_value = 0x04d3f640;
 
-   uint8_t* mem = dec->cpu.ptr;
+   uint8_t* mem = workspace->cpu.ptr;
    memset(mem, 0, STREAM_OFFSET);
    memcpy(mem + SETUP_OFFSET, &p, sizeof p);
    uint32_t stride_units = p.framestride[0] / 128 + 1;

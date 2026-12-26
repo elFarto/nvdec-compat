@@ -103,19 +103,15 @@ static int mpeg2_mspdec_decode(nv_decoder* dec, const nv_picture* picture, const
    if (rc) {
       return rc;
    }
-   bool grow = dec->gpu.region.size < w.bytes;
-   rc = nv_decoder_reserve(dec, w.bytes);
-   if (rc) {
-      return rc;
+   nv_decoder_input* workspace = nv_decoder_acquire_input(dec, result, w.bytes);
+   if (!workspace) {
+      return -ENOMEM;
    }
-   if ((dec->gpu.va & (ADDRESS_UNIT - 1)) || (dec->gpu.va + w.bytes - 1) >> 40) {
+   if ((workspace->gpu.va & (ADDRESS_UNIT - 1)) || (workspace->gpu.va + w.bytes - 1) >> 40) {
       return -EOVERFLOW;
    }
-   uint8_t* mem = dec->cpu.ptr;
-   struct mpeg2_shared* shared = dec->cpu.ptr;
-   if (grow) {
-      memset(mem, 0, w.setup);
-   }
+   uint8_t* mem = workspace->cpu.ptr;
+   struct mpeg2_shared* shared = workspace->cpu.ptr;
    memset(shared->status, 0, sizeof shared->status);
    struct mpeg2_input* input = (void*)(mem + w.setup);
    memset(input, 0, w.stream - w.setup);
@@ -174,14 +170,14 @@ static int mpeg2_mspdec_decode(nv_decoder* dec, const nv_picture* picture, const
        .inter = offsetof(struct mpeg2_shared, inter),
        .status = offsetof(struct mpeg2_shared, status),
        .bucket = offsetof(struct mpeg2_shared, bucket),
-       .temp = dec->gpu.va + offsetof(struct mpeg2_shared, temp),
+       .temp = workspace->gpu.va + offsetof(struct mpeg2_shared, temp),
    };
    mspdec_job job;
-   rc = mspdec_begin(dec, bindings, &config, &job);
+   rc = mspdec_begin(dec, bindings, &config, workspace, &job);
    if (rc) {
       return rc;
    }
-   uint64_t base = dec->gpu.va;
+   uint64_t base = workspace->gpu.va;
    mspdec_address(&job.parse, MSVLD_MPEG2_SETUP, base + w.setup);
    mspdec_address(&job.parse, MSVLD_MPEG2_INTER, base + config.inter);
    mspdec_address(&job.parse, MSVLD_MPEG2_RING, base + w.ring);

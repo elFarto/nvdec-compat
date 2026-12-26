@@ -60,14 +60,15 @@ static int mpeg4_mspdec_decode(nv_decoder *dec, const nv_picture *picture,
         return -EINVAL;
     }
     int rc = nv_decoder_reserve_aux(dec, aux_bytes);
-    if (!rc) {
-        rc = nv_decoder_reserve(dec, input + (uint64_t)stream->size);
-    }
     if (rc) {
         return rc;
     }
+    nv_decoder_input *workspace = nv_decoder_acquire_input(dec, result, input + (uint64_t)stream->size);
+    if (!workspace) {
+        return -ENOMEM;
+    }
 
-    struct mpeg4_input *data = dec->cpu.ptr;
+    struct mpeg4_input *data = workspace->cpu.ptr;
     memset(data, 0, bucket);
     data->header = (struct mpeg4_bsp){
         .width = width * 16, .height = height * 16,
@@ -113,11 +114,11 @@ static int mpeg4_mspdec_decode(nv_decoder *dec, const nv_picture *picture,
         .temp = dec->aux.va,
     };
     mspdec_job job;
-    rc = mspdec_begin(dec, bindings, &config, &job);
+    rc = mspdec_begin(dec, bindings, &config, workspace, &job);
     if (rc) {
         return rc;
     }
-    uint64_t base = dec->gpu.va;
+    uint64_t base = workspace->gpu.va;
     mspdec_address(&job.parse, MSVLD_MPEG4_SETUP, base + offsetof(struct mpeg4_input, header));
     mspdec_address(&job.parse, MSVLD_MPEG4_INTER, base + config.inter);
     mspdec_address(&job.parse, MSVLD_MPEG4_RING, base + ring);

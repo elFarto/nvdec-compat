@@ -12,6 +12,7 @@
 typedef struct nv_job nv_job;
 typedef struct nv_va_context nv_va_context;
 typedef struct nv_driver nv_driver;
+typedef struct nv_decoder_input nv_decoder_input;
 
 enum nv_job_state {
    NV_JOB_NEW,
@@ -56,6 +57,7 @@ typedef struct nv_job {
    nv_surface_storage* storages[NV_JOB_MAX_STORAGES];
    unsigned storage_count;
 
+   nv_decoder_input* input;
    void* backend;
    nv_job_retire_fn retire;
    nv_job_release_fn release_backend;

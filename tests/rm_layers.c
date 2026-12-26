@@ -1891,45 +1891,48 @@ static int test_decoder_reserve(void)
     CHECK_RC(rm_va_space_create(&dev, &dev.va_space));
     nv_decoder dec = { .dev = &dev };
 
-    CHECK_RC(nv_decoder_reserve(&dec, 0x2000));
-    CHECK(dec.memory && dec.cpu.ptr && dec.gpu.va);
-    CHECK(dec.gpu.region.size == 0x10000);
-    rm_memory *old_memory = dec.memory;
-    rm_gpu_mapping old_gpu = dec.gpu;
-    void *old_cpu = dec.cpu.base;
-    memset(dec.cpu.ptr, 0x5a, 0x2000);
+    nv_decoder_input *first = nv_input_pool_acquire(&dec.input_pool, &dev, 0x2000);
+    CHECK(first && first->memory && first->cpu.ptr && first->gpu.va);
+    CHECK(first->size == 0x10000);
+    memset(first->cpu.ptr, 0x5a, 0x2000);
+    nv_decoder_input *second = nv_input_pool_acquire(&dec.input_pool, &dev, 0x2000);
+    CHECK(second && second != first && second->gpu.va != first->gpu.va);
 
-    /* A failed input growth leaves the old mapping and its contents intact. */
+    /* Released inputs are reused without remapping or clearing their contents. */
+    nv_decoder_input_release(first);
+    CHECK(dec.input_pool.idle == first);
+    uint32_t maps = fake.map_dma_count;
+    nv_decoder_input *reused = nv_input_pool_acquire(&dec.input_pool, &dev, 0x2000);
+    CHECK(reused == first && fake.map_dma_count == maps);
+    CHECK(((uint8_t *)reused->cpu.ptr)[0] == 0x5a);
+
+    /* A failed growth leaves existing idle mappings intact. */
+    nv_decoder_input_release(reused);
     fake.fail_allocation = fake.alloc_count + 1;
-    CHECK(nv_decoder_reserve(&dec, 0x20000) == -ENOMEM);
+    CHECK(nv_input_pool_acquire(&dec.input_pool, &dev, 0x20000) == NULL);
     fake.fail_allocation = 0;
-    CHECK(dec.memory == old_memory && dec.cpu.base == old_cpu);
-    CHECK(dec.gpu.va == old_gpu.va && dec.gpu.region.size == 0x10000);
-    CHECK(((uint8_t *)dec.cpu.ptr)[0] == 0x5a);
+    CHECK(dec.input_pool.idle == first);
+    CHECK(nv_input_pool_acquire(&dec.input_pool, &dev, 0x2000) == first);
+    nv_decoder_input_release(first);
 
-    uint32_t frees = fake.free_count;
     fake.fail_map_cpu = fake.map_cpu_count + 1;
-    CHECK(nv_decoder_reserve(&dec, 0x20000) == -ENOMEM);
+    CHECK(nv_input_pool_acquire(&dec.input_pool, &dev, 0x20000) == NULL);
     fake.fail_map_cpu = 0;
-    CHECK(dec.memory == old_memory && dec.cpu.base == old_cpu);
-    CHECK(dec.gpu.va == old_gpu.va && fake.free_count == frees + 1);
-
-    frees = fake.free_count;
+    CHECK(dec.input_pool.idle == first);
     fake.fail_map_dma = fake.map_dma_count + 1;
-    CHECK(nv_decoder_reserve(&dec, 0x20000) == -ENOMEM);
+    CHECK(nv_input_pool_acquire(&dec.input_pool, &dev, 0x20000) == NULL);
     fake.fail_map_dma = 0;
-    CHECK(dec.memory == old_memory && dec.cpu.base == old_cpu);
-    CHECK(dec.gpu.va == old_gpu.va && fake.free_count == frees + 1);
+    CHECK(dec.input_pool.idle == first);
 
-    uint32_t unmaps = fake.unmap_dma_count;
-    CHECK_RC(nv_decoder_reserve(&dec, 0x20000));
-    CHECK(dec.memory != old_memory && dec.cpu.base != old_cpu);
-    CHECK(dec.gpu.va != old_gpu.va && dec.gpu.region.size == 0x20000);
-    CHECK(fake.unmap_dma_count == unmaps + 1);
+    nv_decoder_input *large = nv_input_pool_acquire(&dec.input_pool, &dev, 0x20000);
+    CHECK(large && large->size == 0x20000 && large != first);
+    nv_decoder_input_release(large);
+    nv_decoder_input_release(second);
 
     CHECK_RC(nv_decoder_reserve_aux(&dec, 0x4000));
     CHECK(dec.aux.va && dec.aux.region.size == 0x10000);
     rm_gpu_mapping old_aux = dec.aux;
+    uint32_t frees, unmaps;
 
     fake.fail_allocation = fake.alloc_count + 1;
     CHECK(nv_decoder_reserve_aux(&dec, 0x20000) == -ENOMEM);
@@ -1978,7 +1981,8 @@ static int test_mapping_moves(void)
 
     /* Moving a decoder's mappings must keep the VA-space list linked. */
     nv_decoder dec = { .dev = &dev };
-    CHECK_RC(nv_decoder_reserve(&dec, 0x2000));
+    nv_decoder_input *input = nv_input_pool_acquire(&dec.input_pool, &dev, 0x2000);
+    CHECK(input);
     CHECK_RC(nv_decoder_reserve_aux(&dec, 0x2000));
     rm_memory *live_memory = NULL;
     CHECK_RC(rm_memory_alloc(&dev, RM_MEMORY_KIND_LOCAL, 0x1000, 0x1000,
@@ -1991,6 +1995,7 @@ static int test_mapping_moves(void)
     CHECK(dev.va_space->mappings == &live);
 
     uint32_t unmaps = fake.unmap_dma_count;
+    nv_decoder_input_release(input);
     nv_decoder_release(&dec);
     CHECK(dev.va_space->mappings == &live);
     CHECK(!live.prev && !live.next);
@@ -2001,12 +2006,14 @@ static int test_mapping_moves(void)
 
     /* Detaching and quarantining move both decoder mappings intact. */
     nv_decoder held = { .dev = &dev };
-    CHECK_RC(nv_decoder_reserve(&held, 0x2000));
+    nv_decoder_input *held_input = nv_input_pool_acquire(&held.input_pool, &dev, 0x2000);
+    CHECK(held_input);
     CHECK_RC(nv_decoder_reserve_aux(&held, 0x2000));
     nv_decoder_guard first = {0};
     nv_decoder_guard second = {0};
     nv_decoder_detach(&held, &first);
-    CHECK(!held.gpu.va && !held.aux.va);
+    nv_decoder_input_detach(held_input, &first.gpu, &first.cpu, &first.memory);
+    CHECK(!held.aux.va && first.gpu.va && first.memory);
     CHECK(dev.va_space->mappings == &first.aux);
     CHECK(first.aux.next == &first.gpu && first.gpu.prev == &first.aux);
 
@@ -2435,7 +2442,10 @@ static int test_mspdec_batches(void)
         .present = &present_ch,
         .done = done,
         .sequence = 5,
+    };
+    nv_decoder_input input = {
         .gpu = { .va = 0x10000000, .region = { .size = 0x10000 } },
+        .size = 0x10000,
     };
     nv_layout target = {
         .width = 640, .height = 360, .plane_count = 2,
@@ -2465,7 +2475,7 @@ static int test_mspdec_batches(void)
         .presentation_app = 3,
     };
     mspdec_job job = {0};
-    CHECK_RC(mspdec_begin(&dec, &bindings, &config, &job));
+    CHECK_RC(mspdec_begin(&dec, &bindings, &config, &input, &job));
     const mspdec_batch *batches[] = { &job.parse, &job.reconstruct, &job.present };
     for (size_t b = 0; b < sizeof batches / sizeof *batches; ++b) {
         CHECK(!batches[b]->error);
@@ -2504,7 +2514,7 @@ static int test_mspdec_batches(void)
 
     presentation.modifier = DRM_FORMAT_MOD_NVIDIA_BLOCK_LINEAR_2D(0, 1, 0, 0xfe, 1);
     mspdec_job tiled_job = {0};
-    CHECK_RC(mspdec_begin(&dec, &bindings, &config, &tiled_job));
+    CHECK_RC(mspdec_begin(&dec, &bindings, &config, &input, &tiled_job));
     CHECK(batch_value(&tiled_job.present.writer, MSPPP_OUTPUT_LAYOUT) == 0x2c2c1400);
     CHECK(batch_value(&tiled_job.present.writer, MSPPP_OUT_Y_TOP) == 0x300000);
     CHECK(batch_value(&tiled_job.present.writer, MSPPP_OUT_Y_BOTTOM) == 0x300000);

@@ -81,12 +81,12 @@ static int vc1_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
    uint64_t table = align_unit(sizeof pic->setup);
    uint64_t status_offset = table + align_unit(table_bytes);
    uint64_t input = status_offset + align_unit(sizeof(nvdec_status_s));
-   rc = nv_decoder_reserve(dec, input + stream->size);
-   if (rc) {
-      return rc;
+   nv_decoder_input* input_buffer = nv_decoder_acquire_input(dec, job, input + stream->size);
+   if (!input_buffer) {
+      return -ENOMEM;
    }
 
-   uint64_t base = dec->gpu.va, aux = dec->aux.va;
+   uint64_t base = input_buffer->gpu.va, aux = dec->aux.va;
    uint64_t dest = bindings->target.va;
    nv_image_view past = bindings->refs[VC1_FORWARD];
    nv_image_view future = bindings->refs[VC1_BACKWARD];
@@ -102,8 +102,8 @@ static int vc1_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
 
    const nv_plane* y = &bindings->target.layout->planes[0];
    const nv_plane* uv = &bindings->target.layout->planes[1];
-   uint8_t* mem = dec->cpu.ptr;
-   nvdec_vc1_pic_s* p = dec->cpu.ptr;
+   uint8_t* mem = input_buffer->cpu.ptr;
+   nvdec_vc1_pic_s* p = input_buffer->cpu.ptr;
    *p = pic->setup;
    p->tileFormat = 1; /* KBL */
    p->gob_height = (uint8_t)(bindings->target.layout->gob_height - 1);
