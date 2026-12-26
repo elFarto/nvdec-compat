@@ -56,12 +56,9 @@ void nv_decoder_guard_move(nv_decoder_guard* dst, nv_decoder_guard* src) {
    }
    rm_device* dev = src->dev;
    if (dev) {
-      rm_memory_gpu_move(dev, &dst->aux, &src->aux);
       rm_memory_gpu_move(dev, &dst->gpu, &src->gpu);
    } else {
-      dst->aux = src->aux;
       dst->gpu = src->gpu;
-      src->aux = (rm_gpu_mapping){0};
       src->gpu = (rm_gpu_mapping){0};
    }
    dst->dev = src->dev;
@@ -69,7 +66,7 @@ void nv_decoder_guard_move(nv_decoder_guard* dst, nv_decoder_guard* src) {
    dst->reconstruct = src->reconstruct;
    dst->channel = src->channel;
    dst->done = src->done;
-   dst->aux_cpu = src->aux_cpu;
+   dst->aux = src->aux;
    dst->memory = src->memory;
    dst->cpu = src->cpu;
    *src = (nv_decoder_guard){0};
@@ -85,23 +82,25 @@ void nv_decoder_detach(nv_decoder* dec, nv_decoder_guard* guard) {
        .reconstruct = dec->reconstruct,
        .channel = dec->channel,
        .done = dec->done,
-       .aux_cpu = dec->aux_cpu,
+       .aux = dec->aux,
    };
-   if (dec->dev) {
-      rm_memory_gpu_move(dec->dev, &guard->aux, &dec->aux);
-   } else {
-      guard->aux = dec->aux;
-      dec->aux = (rm_gpu_mapping){0};
-   }
    dec->present = NULL;
    dec->reconstruct = NULL;
    dec->channel = NULL;
    dec->done = NULL;
-   dec->aux_cpu = (rm_cpu_mapping){0};
+   dec->aux = NULL;
 }
 
 void nv_decoder_guard_release(nv_decoder_guard* guard) {
-   if (!guard || !guard->dev) {
+   if (!guard) {
+      return;
+   }
+   if (guard->aux) {
+      nv_decoder_aux_unref(guard->aux);
+      guard->aux = NULL;
+   }
+   if (!guard->dev) {
+      *guard = (nv_decoder_guard){0};
       return;
    }
    rm_device* dev = guard->dev;
@@ -117,16 +116,6 @@ void nv_decoder_guard_release(nv_decoder_guard* guard) {
    if (guard->done) {
       rm_semaphore_destroy(guard->done);
    }
-   rm_memory* aux_memory = guard->aux.region.memory;
-   if (guard->aux.va) {
-      rm_memory_gpu_unmap(dev, &guard->aux);
-   }
-   if (guard->aux_cpu.base) {
-      rm_memory_cpu_unmap(aux_memory, &guard->aux_cpu);
-   }
-   if (aux_memory) {
-      rm_memory_unref(aux_memory);
-   }
    if (guard->gpu.va) {
       rm_memory_gpu_unmap(dev, &guard->gpu);
    }
@@ -139,85 +128,52 @@ void nv_decoder_guard_release(nv_decoder_guard* guard) {
    *guard = (nv_decoder_guard){0};
 }
 
-static void release_aux(nv_decoder* dec) {
-   rm_memory* memory = dec->aux.region.memory;
-   if (dec->aux.va) {
-      rm_memory_gpu_unmap(dec->dev, &dec->aux);
-   }
-   if (dec->aux_cpu.base) {
-      rm_memory_cpu_unmap(memory, &dec->aux_cpu);
-   }
-   if (memory) {
-      rm_memory_unref(memory);
-   }
-   dec->aux = (rm_gpu_mapping){0};
-   dec->aux_cpu = (rm_cpu_mapping){0};
-}
-
 bool nv_decoder_aux_growth_blocked(const nv_decoder* dec, const nv_picture* pic, uint64_t bytes) {
-   return (nv_picture_has_references(pic) || pic->part == NV_SECOND_FIELD) && dec->aux.region.size < bytes;
+   return (nv_picture_has_references(pic) || pic->part == NV_SECOND_FIELD) && (!dec->aux || dec->aux->size < bytes);
 }
 
 int nv_decoder_reserve_aux(nv_decoder* dec, uint64_t bytes) {
-   if (dec->aux.region.size >= bytes) {
+   if (dec->aux && dec->aux->size >= bytes) {
       return 0;
    }
    if (bytes > UINT64_MAX - 0xffff) {
       return -EOVERFLOW;
    }
    bytes = (bytes + 0xffff) & ~0xffffull;
-   rm_memory* memory = NULL;
-   int rc = rm_memory_alloc(dec->dev, RM_MEMORY_KIND_LOCAL, bytes, 65536, RM_MEMORY_CONTIGUOUS | RM_MEMORY_PERSISTENT | RM_MEMORY_IGNORE_BANK, &memory);
+   nv_decoder_aux* aux = NULL;
+   int rc = nv_decoder_aux_alloc_local(dec->dev, bytes, &aux);
    if (rc) {
       return rc;
    }
-   rm_gpu_mapping aux = {0};
-   rm_region region = {.memory = memory, .size = bytes};
-   rc = rm_memory_gpu_map(dec->dev, region, RM_GPU_MAP_4KB | RM_GPU_MAP_DEFER_TLB, &aux);
-   if (rc) {
-      rm_memory_unref(memory);
-      return rc;
-   }
-   /* Previous jobs are synchronous and already complete. Keep the old
-    * region until the replacement is fully allocated and mapped. */
-   release_aux(dec);
-   rm_memory_gpu_move(dec->dev, &dec->aux, &aux);
+   nv_decoder_aux_unref(dec->aux);
+   dec->aux = aux;
    return 0;
 }
 
 int nv_decoder_reserve_aux_cpu(nv_decoder* dec, uint64_t bytes) {
-   if (dec->aux.region.size >= bytes && dec->aux_cpu.base) {
+   if (dec->aux && dec->aux->size >= bytes && dec->aux->cpu.base) {
       return 0;
    }
    if (bytes > UINT64_MAX - 0xffff) {
       return -EOVERFLOW;
    }
    bytes = (bytes + 0xffff) & ~0xffffull;
-   rm_memory* memory = NULL;
-   int rc = rm_memory_alloc(dec->dev, RM_MEMORY_KIND_SYSTEM, bytes, 0, RM_MEMORY_NONCONTIGUOUS | RM_MEMORY_CACHED, &memory);
+   nv_decoder_aux* aux = NULL;
+   int rc = nv_decoder_aux_alloc_cpu(dec->dev, bytes, &aux);
    if (rc) {
       return rc;
    }
-   rm_cpu_mapping cpu = {0};
-   rc = rm_memory_cpu_map(memory, 0, bytes, &cpu);
-   if (rc) {
-      rm_memory_unref(memory);
-      return rc;
-   }
-   rm_gpu_mapping aux = {0};
-   rm_region region = {.memory = memory, .size = bytes};
-   rc = rm_memory_gpu_map(dec->dev, region, RM_GPU_MAP_4KB | RM_GPU_MAP_COHERENT | RM_GPU_MAP_DEFER_TLB, &aux);
-   if (rc) {
-      rm_memory_cpu_unmap(memory, &cpu);
-      rm_memory_unref(memory);
-      return rc;
-   }
-   /* Previous jobs are synchronous and already complete. Keep the old
-    * region until the replacement is fully allocated and mapped. */
-   release_aux(dec);
-   dec->aux_cpu = cpu;
-   rm_memory_gpu_move(dec->dev, &dec->aux, &aux);
+   nv_decoder_aux_unref(dec->aux);
+   dec->aux = aux;
    return 0;
+}
+
+void nv_decoder_aux_pin(nv_decoder* dec, nv_job* job) {
+   if (!dec || !job || !dec->aux || job->aux) {
+      return;
+   }
+   nv_decoder_aux_ref(dec->aux);
+   job->aux = dec->aux;
 }
 
 void nv_decoder_release(nv_decoder* dec) {

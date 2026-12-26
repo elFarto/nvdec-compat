@@ -44,6 +44,7 @@ static int mpeg4_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const 
    if (rc) {
       return rc;
    }
+   nv_decoder_aux_pin(dec, job);
    nv_decoder_input* workspace = nv_decoder_acquire_input(dec, job, input + (uint64_t)stream->size);
    if (!workspace) {
       return -ENOMEM;
@@ -54,8 +55,8 @@ static int mpeg4_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const 
    uint64_t forward = fwd.size ? fwd.va : dest;
    uint64_t backward = bwd.size ? bwd.va : dest;
    uint64_t setup = workspace->gpu.va;
-   uint64_t addresses = dec->aux.va | dest | forward | backward | setup | (setup + input);
-   if (((dec->aux.va + dec->aux.region.size - 1) >> 40) || (addresses >> 40) || (addresses & 255)) {
+   uint64_t addresses = dec->aux->gpu.va | dest | forward | backward | setup | (setup + input);
+   if (((dec->aux->gpu.va + dec->aux->size - 1) >> 40) || (addresses >> 40) || (addresses & 255)) {
       return -EOVERFLOW;
    }
 
@@ -85,9 +86,9 @@ static int mpeg4_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const 
        {NVC9B0_SET_CONTROL_PARAMS, control},
        {NVC9B0_SET_IN_BUF_BASE_OFFSET, (setup + input) >> 8},
        {NVC9B0_SET_DRV_PIC_SETUP_OFFSET, setup >> 8},
-       {NVC9B0_SET_PIC_SCRATCH_BUF_OFFSET, dec->aux.va >> 8},
-       {NVC9B0_SET_HISTORY_OFFSET, (dec->aux.va + scratch) >> 8},
-       {NVC9B0_SET_COLOC_DATA_OFFSET, (dec->aux.va + coloc) >> 8},
+       {NVC9B0_SET_PIC_SCRATCH_BUF_OFFSET, dec->aux->gpu.va >> 8},
+       {NVC9B0_SET_HISTORY_OFFSET, (dec->aux->gpu.va + scratch) >> 8},
+       {NVC9B0_SET_COLOC_DATA_OFFSET, (dec->aux->gpu.va + coloc) >> 8},
        {NVC9B0_SET_NVDEC_STATUS_OFFSET, (setup + status_offset) >> 8},
        {NVC9B0_SET_PICTURE_LUMA_OFFSET0, dest >> 8},
        {NVC9B0_SET_PICTURE_CHROMA_OFFSET0, dest >> 8},

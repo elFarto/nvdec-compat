@@ -63,6 +63,7 @@ static int mpeg4_mspdec_decode(nv_decoder *dec, const nv_picture *picture,
     if (rc) {
         return rc;
     }
+    nv_decoder_aux_pin(dec, result);
     nv_decoder_input *workspace = nv_decoder_acquire_input(dec, result, input + (uint64_t)stream->size);
     if (!workspace) {
         return -ENOMEM;
@@ -111,7 +112,7 @@ static int mpeg4_mspdec_decode(nv_decoder *dec, const nv_picture *picture,
         .inter = offsetof(struct mpeg4_input, inter),
         .status = offsetof(struct mpeg4_input, status),
         .bucket = bucket + bucket_bytes,
-        .temp = dec->aux.va,
+        .temp = dec->aux->gpu.va,
     };
     mspdec_job job;
     rc = mspdec_begin(dec, bindings, &config, workspace, &job);

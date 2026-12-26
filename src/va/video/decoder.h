@@ -5,6 +5,7 @@
 #include "rm/decode_caps.h"
 #include "rm/memory.h"
 #include "drm/device.h"
+#include "video/aux.h"
 #include "video/fence.h"
 #include "video/input.h"
 #include "video/job.h"
@@ -72,8 +73,8 @@ typedef struct nv_decoder_guard {
    rm_device* dev;
    nv_channel *present, *reconstruct, *channel;
    rm_semaphore* done;
-   rm_gpu_mapping aux, gpu;
-   rm_cpu_mapping aux_cpu;
+   nv_decoder_aux* aux;
+   rm_gpu_mapping gpu;
    rm_memory* memory;
    rm_cpu_mapping cpu;
 } nv_decoder_guard;
@@ -92,8 +93,7 @@ struct nv_decoder {
    nv_copy_context* copy;   /* device-owned DMA copy channel */
    rm_semaphore* done;
    uint32_t sequence;
-   rm_gpu_mapping aux; /* decoder-owned VRAM, survives input growth */
-   rm_cpu_mapping aux_cpu; /* optional CPU view of a coherent system aux */
+   nv_decoder_aux* aux; /* decoder-owned state, pinned by in-flight jobs */
    nv_input_pool input_pool; /* per-job input workspaces, reused after retirement */
    bool failed;      /* no further submissions until the context is recreated */
    bool quarantined; /* guard holds resources for the driver to retain */
@@ -118,6 +118,8 @@ bool nv_decoder_cancel(nv_decoder* dec, nv_channel* const* queued, unsigned coun
 bool nv_decoder_aux_growth_blocked(const nv_decoder* dec, const nv_picture* pic, uint64_t bytes);
 int nv_decoder_reserve_aux(nv_decoder* dec, uint64_t bytes);
 int nv_decoder_reserve_aux_cpu(nv_decoder* dec, uint64_t bytes);
+/* Pin the decoder's current auxiliary allocation to the job. */
+void nv_decoder_aux_pin(nv_decoder* dec, nv_job* job);
 /* Acquire a pooled input workspace owned by job until its release. */
 nv_decoder_input* nv_decoder_acquire_input(nv_decoder* dec, nv_job* job, uint64_t bytes);
 

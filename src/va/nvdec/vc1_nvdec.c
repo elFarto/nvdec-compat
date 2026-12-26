@@ -76,6 +76,7 @@ static int vc1_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
    if (rc) {
       return rc;
    }
+   nv_decoder_aux_pin(dec, job);
 
    size_t table_bytes = stream->count * sizeof *stream->offsets;
    uint64_t table = align_unit(sizeof pic->setup);
@@ -86,7 +87,7 @@ static int vc1_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
       return -ENOMEM;
    }
 
-   uint64_t base = input_buffer->gpu.va, aux = dec->aux.va;
+   uint64_t base = input_buffer->gpu.va, aux = dec->aux->gpu.va;
    uint64_t dest = bindings->target.va;
    nv_image_view past = bindings->refs[VC1_FORWARD];
    nv_image_view future = bindings->refs[VC1_BACKWARD];

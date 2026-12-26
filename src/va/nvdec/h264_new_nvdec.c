@@ -480,11 +480,12 @@ static int h264_new_decode(nv_decoder* dec, const nv_picture* picture, const nv_
    if (rc) {
       return rc;
    }
+   nv_decoder_aux_pin(dec, job);
    nv_decoder_input* workspace = nv_decoder_acquire_input(dec, job, input);
    if (!workspace) {
       return -ENOMEM;
    }
-   uint64_t base = workspace->gpu.va, aux = dec->aux.va;
+   uint64_t base = workspace->gpu.va, aux = dec->aux->gpu.va;
    if (((base | aux) & (UNIT - 1)) || ((base + input - 1) | (aux + aux_bytes - 1)) >> 40) {
       return -EOVERFLOW;
    }

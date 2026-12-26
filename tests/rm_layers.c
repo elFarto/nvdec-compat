@@ -1930,37 +1930,50 @@ static int test_decoder_reserve(void)
     nv_decoder_input_release(second);
 
     CHECK_RC(nv_decoder_reserve_aux(&dec, 0x4000));
-    CHECK(dec.aux.va && dec.aux.region.size == 0x10000);
-    rm_gpu_mapping old_aux = dec.aux;
+    CHECK(dec.aux && dec.aux->gpu.va && dec.aux->size == 0x10000);
+    nv_decoder_aux *old_aux = dec.aux;
     uint32_t frees, unmaps;
 
     fake.fail_allocation = fake.alloc_count + 1;
     CHECK(nv_decoder_reserve_aux(&dec, 0x20000) == -ENOMEM);
     fake.fail_allocation = 0;
-    CHECK(dec.aux.va == old_aux.va && dec.aux.region.size == 0x10000);
+    CHECK(dec.aux == old_aux && dec.aux->gpu.va && dec.aux->size == 0x10000);
 
     frees = fake.free_count;
     fake.fail_map_dma = fake.map_dma_count + 1;
     CHECK(nv_decoder_reserve_aux(&dec, 0x20000) == -ENOMEM);
     fake.fail_map_dma = 0;
-    CHECK(dec.aux.va == old_aux.va && fake.free_count == frees + 1);
+    CHECK(dec.aux == old_aux && fake.free_count == frees + 1);
 
     unmaps = fake.unmap_dma_count;
     CHECK_RC(nv_decoder_reserve_aux(&dec, 0x20000));
-    CHECK(dec.aux.va != old_aux.va && dec.aux.region.size == 0x20000);
+    CHECK(dec.aux != old_aux && dec.aux->gpu.va && dec.aux->size == 0x20000);
+    CHECK(fake.unmap_dma_count == unmaps + 1);
+
+    /* A job pin keeps the old aux allocation alive across growth. */
+    nv_job *aux_job = nv_job_create();
+    CHECK(aux_job);
+    nv_decoder_aux_pin(&dec, aux_job);
+    nv_decoder_aux *pinned = dec.aux;
+    CHECK(aux_job->aux == pinned);
+    unmaps = fake.unmap_dma_count;
+    CHECK_RC(nv_decoder_reserve_aux(&dec, 0x40000));
+    CHECK(dec.aux != pinned && dec.aux->size == 0x40000);
+    CHECK(pinned->gpu.va && fake.unmap_dma_count == unmaps);
+    nv_job_unref(aux_job);
     CHECK(fake.unmap_dma_count == unmaps + 1);
 
     nv_surface ref = {0};
     nv_picture pic = { .coded = { 320, 240 } };
+    CHECK(!nv_decoder_aux_growth_blocked(&dec, &pic, 0x80000));
     CHECK(!nv_decoder_aux_growth_blocked(&dec, &pic, 0x40000));
-    CHECK(!nv_decoder_aux_growth_blocked(&dec, &pic, 0x20000));
     pic.part = NV_SECOND_FIELD;
-    CHECK(nv_decoder_aux_growth_blocked(&dec, &pic, 0x40000));
-    CHECK(!nv_decoder_aux_growth_blocked(&dec, &pic, 0x20000));
+    CHECK(nv_decoder_aux_growth_blocked(&dec, &pic, 0x80000));
+    CHECK(!nv_decoder_aux_growth_blocked(&dec, &pic, 0x40000));
     pic.part = NV_FRAME;
     pic.refs[7] = &ref;
-    CHECK(nv_decoder_aux_growth_blocked(&dec, &pic, 0x40000));
-    CHECK(!nv_decoder_aux_growth_blocked(&dec, &pic, 0x20000));
+    CHECK(nv_decoder_aux_growth_blocked(&dec, &pic, 0x80000));
+    CHECK(!nv_decoder_aux_growth_blocked(&dec, &pic, 0x40000));
 
     nv_decoder_release(&dec);
     rm_va_space_destroy(dev.va_space);
@@ -2013,15 +2026,15 @@ static int test_mapping_moves(void)
     nv_decoder_guard second = {0};
     nv_decoder_detach(&held, &first);
     nv_decoder_input_detach(held_input, &first.gpu, &first.cpu, &first.memory);
-    CHECK(!held.aux.va && first.gpu.va && first.memory);
-    CHECK(dev.va_space->mappings == &first.aux);
-    CHECK(first.aux.next == &first.gpu && first.gpu.prev == &first.aux);
+    CHECK(!held.aux && first.aux && first.aux->gpu.va && first.gpu.va && first.memory);
+    CHECK(dev.va_space->mappings == &first.aux->gpu);
+    CHECK(first.aux->gpu.next == &first.gpu && first.gpu.prev == &first.aux->gpu);
 
     nv_decoder_guard_move(&second, &first);
-    CHECK(!first.dev && !first.aux.va && !first.gpu.va);
+    CHECK(!first.dev && !first.aux && !first.gpu.va);
     CHECK(second.dev == &dev);
-    CHECK(dev.va_space->mappings == &second.aux);
-    CHECK(second.aux.next == &second.gpu && second.gpu.prev == &second.aux);
+    CHECK(dev.va_space->mappings == &second.aux->gpu);
+    CHECK(second.aux->gpu.next == &second.gpu && second.gpu.prev == &second.aux->gpu);
     unmaps = fake.unmap_dma_count;
     nv_decoder_guard_release(&second);
     CHECK(!dev.va_space->mappings);

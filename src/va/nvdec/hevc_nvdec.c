@@ -236,11 +236,12 @@ static int hevc_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const n
    if (rc) {
       return rc;
    }
+   nv_decoder_aux_pin(dec, job);
    nv_decoder_input* workspace = nv_decoder_acquire_input(dec, job, input_bytes);
    if (!workspace) {
       return -ENOMEM;
    }
-   uint64_t base = workspace->gpu.va, aux_va = dec->aux.va;
+   uint64_t base = workspace->gpu.va, aux_va = dec->aux->gpu.va;
    uint64_t filter_va = aux_va;
    uint64_t coloc_va = aux_va + filter_bytes;
    if (((base | aux_va) & (UNIT - 1)) || ((base + input_bytes - 1) | (aux_va + aux_bytes - 1)) >> 40) {

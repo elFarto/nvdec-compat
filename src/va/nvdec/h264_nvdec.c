@@ -82,7 +82,8 @@ static int h264_decode(nv_decoder *dec, const nv_picture *picture,
     if (rc) {
         return rc;
     }
-    uint64_t base = workspace->gpu.va, aux = dec->aux.va;
+    nv_decoder_aux_pin(dec, job);
+    uint64_t base = workspace->gpu.va, aux = dec->aux->gpu.va;
     if (((base | aux) & (UNIT - 1)) ||
         ((base + input + stream->size - 1) | (aux + w.bytes - 1)) >> 40) {
         return -EOVERFLOW;

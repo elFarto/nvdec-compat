@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "video/aux.h"
 #include "video/input.h"
 
 nv_job* nv_job_create(void) {
@@ -46,6 +47,10 @@ void nv_job_unref(nv_job* job) {
    if (job->input) {
       nv_decoder_input_release(job->input);
       job->input = NULL;
+   }
+   if (job->aux) {
+      nv_decoder_aux_unref(job->aux);
+      job->aux = NULL;
    }
    nv_fence_clear(&job->decode_fence);
    nv_fence_clear(&job->completion);

@@ -277,17 +277,18 @@ static int vp9_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
 
    vp9_workspace ws;
    workspace_build(&ws, width, height);
-   bool grow = dec->aux.region.size < ws.total || !dec->aux_cpu.base;
+   bool grow = dec->aux->size < ws.total || !dec->aux->cpu.base;
    if (grow) {
       int rc = nv_decoder_reserve_aux_cpu(dec, ws.total);
       if (rc) {
          return rc;
       }
    }
+   nv_decoder_aux_pin(dec, job);
    bool layout_changed = grow || !state->workspace_valid || state->ws_width != width || state->ws_height != height || state->ws_fmax != ws.fmax;
-   uint8_t* aux = dec->aux_cpu.ptr;
+   uint8_t* aux = dec->aux->cpu.ptr;
    if (layout_changed) {
-      memset(aux, 0, dec->aux.region.size);
+      memset(aux, 0, dec->aux->size);
    }
 
    vp9_state next = *state;
@@ -407,7 +408,7 @@ static int vp9_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
    if (!workspace) {
       return -ENOMEM;
    }
-   uint64_t base = workspace->gpu.va, aux_va = dec->aux.va;
+   uint64_t base = workspace->gpu.va, aux_va = dec->aux->gpu.va;
    uint64_t dest = bindings->target.va;
    uint64_t addresses = base | aux_va | dest | refs[0] | refs[1] | refs[2] | uv->offset;
    if (((base | aux_va) & (UNIT - 1)) || (addresses & (UNIT - 1)) || ((base + in.total - 1) >> 40) || ((aux_va + ws.total - 1) >> 40) ||

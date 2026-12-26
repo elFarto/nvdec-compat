@@ -349,10 +349,11 @@ static int av1_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
    if (rc) {
       return rc;
    }
+   nv_decoder_aux_pin(dec, job);
    bool layout_changed = !state->layout_valid || state->width != upscaled_width || state->height != height ||
                          state->mv_size != al.mv_size || state->seg_size != al.seg_size;
    if (layout_changed) {
-      memset(dec->aux_cpu.ptr, 0, dec->aux.region.size);
+      memset(dec->aux->cpu.ptr, 0, dec->aux->size);
       memset(state->entries, 0, sizeof state->entries);
       state->layout_valid = true;
       state->width = upscaled_width;
@@ -360,7 +361,7 @@ static int av1_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
       state->mv_size = al.mv_size;
       state->seg_size = al.seg_size;
    }
-   uint8_t* aux = dec->aux_cpu.ptr;
+   uint8_t* aux = dec->aux->cpu.ptr;
 
    av1_scratch_layout sl;
    scratch_layout_build(&sl, &al, pic->setup.stream_len);
@@ -565,7 +566,7 @@ static int av1_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
    memcpy(mem + sl.stream, stream->data, stream->size);
    __asm__ volatile("sfence" ::: "memory");
 
-   uint64_t mem_va = workspace->gpu.va, aux_va = dec->aux.va;
+   uint64_t mem_va = workspace->gpu.va, aux_va = dec->aux->gpu.va;
    uint64_t target = bindings->target.va;
    uint64_t display = grain ? bindings->display.va : target;
    const nv_plane* display_uv = grain ? &bindings->display.layout->planes[1] : uv;

@@ -37,7 +37,7 @@ static uint64_t align_unit(uint64_t bytes) {
 
 static int initialize_context(nv_decoder* dec) {
    rm_cpu_mapping map = {0};
-   int rc = rm_memory_cpu_map(dec->aux.region.memory, 0, CONTEXT_BYTES, &map);
+   int rc = rm_memory_cpu_map(dec->aux->memory, 0, CONTEXT_BYTES, &map);
    if (rc) {
       return rc;
    }
@@ -56,7 +56,7 @@ static int initialize_context(nv_decoder* dec) {
       memcpy(table->motion[axis], vp8_default_mv_probs[axis], sizeof vp8_default_mv_probs[axis]);
    }
    __asm__ volatile("sfence" ::: "memory");
-   rm_memory_cpu_unmap(dec->aux.region.memory, &map);
+   rm_memory_cpu_unmap(dec->aux->memory, &map);
    return 0;
 }
 
@@ -85,7 +85,7 @@ static int vp8_nvdec_retire(nv_decoder* dec, nv_job* job) {
 static int vp8_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv_bindings* bindings, nv_job* job) {
    const nv_picture_vp8* pic = (const nv_picture_vp8*)picture;
    const nv_bitstream* stream = &picture->stream;
-   if (dec->aux.region.size < CONTEXT_BYTES || !stream->size) {
+   if (dec->aux->size < CONTEXT_BYTES || !stream->size) {
       return -EINVAL;
    }
    uint64_t status_offset = align_unit(sizeof pic->setup);
@@ -94,6 +94,7 @@ static int vp8_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
    if (!workspace) {
       return -ENOMEM;
    }
+   nv_decoder_aux_pin(dec, job);
 
    bool key = pic->setup.keyFrame != 0;
    uint64_t dest = bindings->target.va;
@@ -108,7 +109,7 @@ static int vp8_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
    uint64_t last_va = key ? dest : last.va;
    const nv_plane* y = &bindings->target.layout->planes[0];
    const nv_plane* uv = &bindings->target.layout->planes[1];
-   uint64_t base = workspace->gpu.va, aux = dec->aux.va;
+   uint64_t base = workspace->gpu.va, aux = dec->aux->gpu.va;
    uint64_t surfaces = dest | golden_va | alt_va | last_va;
    uint64_t chroma_surfaces = (dest + uv->offset) | (golden_va + uv->offset) | (alt_va + uv->offset) | (last_va + uv->offset);
    if (((base | aux | surfaces | uv->offset) & (UNIT - 1)) || (y->pitch & 15) || (uv->pitch != y->pitch) ||

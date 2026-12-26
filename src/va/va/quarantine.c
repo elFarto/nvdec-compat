@@ -13,6 +13,7 @@ enum { NV_QUARANTINE_MAX_STORAGES = NV_JOB_MAX_STORAGES };
 typedef struct nv_quarantine_node {
    struct nv_quarantine_node* next;
    nv_decoder_guard decoder;
+   nv_decoder_aux* aux;
    nv_surface* surfaces[NV_MAX_REFERENCES + 2];
    unsigned surface_count;
    nv_surface_storage* storages[NV_QUARANTINE_MAX_STORAGES];
@@ -121,6 +122,10 @@ bool nv_quarantine_add_job(nv_driver* drv, nv_job* job, nv_decoder_guard* guard)
    if (!node->decoder.dev) {
       node->decoder.dev = drv->rm;
    }
+   if (job->aux) {
+      nv_decoder_aux_ref(job->aux);
+      node->aux = job->aux;
+   }
    if (job->input) {
       nv_decoder_input_detach(job->input, &node->decoder.gpu, &node->decoder.cpu, &node->decoder.memory);
       job->input = NULL;
@@ -171,6 +176,7 @@ void nv_quarantine_release_all(nv_driver* drv) {
    while (node) {
       nv_quarantine_node* next = node->next;
       nv_decoder_guard_release(&node->decoder);
+      nv_decoder_aux_unref(node->aux);
       for (unsigned i = 0; i < node->storage_count; ++i) {
          surface_storage_unref(node->storages[i]);
       }
