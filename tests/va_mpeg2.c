@@ -37,6 +37,8 @@ static unsigned submissions;
 static unsigned opens, closes, retire_calls;
 static bool reject_picture;
 static bool fail_retire_once;
+static bool pending_teardown;
+static unsigned pending_teardown_retire;
 
 static int fake_open(nv_decoder *dec)
 {
@@ -398,6 +400,24 @@ static void check_display_target(nv_va_context *ctx, nv_decoder_ops *ops)
           surfaces[2]->pending_job == 0);
     pic->target = saved_target;
     pic->display_target = saved_display;
+
+    /* Leave one async job pending for context destruction to drain. */
+    ops->plan = nvdec_plan_nv12;
+    ops->decode = compare_any;
+    ops->retire = fake_retire;
+    ops->async_safe = true;
+    pic->display_target = NULL;
+    pic->target = surfaces[2];
+    pic->refs[0] = NULL;
+    pic->part = NV_FRAME;
+    fail_retire_once = false;
+    before = retire_calls;
+    CHECK(nv_va_submit_picture(ctx, pic) == VA_STATUS_SUCCESS);
+    CHECK(surfaces[2]->pending_job != 0);
+    pending_teardown = true;
+    pending_teardown_retire = before + 1;
+    pic->target = saved_target;
+    pic->display_target = saved_display;
     ops->async_safe = false;
 }
 
@@ -536,6 +556,11 @@ int main(int argc, char **argv)
         check_display_target(ctx, &fake);
     }
     CHECK(vt.vaDestroyContext(&va, context) == 0);
+    if (pending_teardown) {
+        CHECK(retire_calls == pending_teardown_retire);
+        CHECK(surfaces[2]->content == NV_CONTENT_READY &&
+              surfaces[2]->pending_job == 0);
+    }
     CHECK(opens == 1 && closes == 1);
     for (int i = 0; i < 3; ++i) {
         CHECK(surfaces[i]->refs == 2);

@@ -5,14 +5,17 @@
 
 #include "driver.h"
 #include "log.h"
+#include "video/input.h"
 #include "video/surface.h"
+
+enum { NV_QUARANTINE_MAX_STORAGES = NV_JOB_MAX_STORAGES };
 
 typedef struct nv_quarantine_node {
    struct nv_quarantine_node* next;
    nv_decoder_guard decoder;
    nv_surface* surfaces[NV_MAX_REFERENCES + 2];
    unsigned surface_count;
-   nv_surface_storage* storages[6];
+   nv_surface_storage* storages[NV_QUARANTINE_MAX_STORAGES];
    unsigned storage_count;
 } nv_quarantine_node;
 
@@ -38,7 +41,7 @@ bool nv_quarantine_add(nv_driver* drv, const nv_picture* pic, const nv_surface_u
       }
    }
 
-   nv_surface_storage* storages[6];
+   nv_surface_storage* storages[NV_QUARANTINE_MAX_STORAGES];
    unsigned storage_count = 0;
    const nv_surface_update* updates[] = {target, display_target};
    for (unsigned i = 0; i < sizeof updates / sizeof *updates; ++i) {
@@ -71,6 +74,9 @@ bool nv_quarantine_add(nv_driver* drv, const nv_picture* pic, const nv_surface_u
       surface_storage_ref(storages[i]);
    }
    nv_decoder_guard_move(&node->decoder, guard);
+   if (!node->decoder.dev) {
+      node->decoder.dev = drv->rm;
+   }
    node->surface_count = surface_count;
    node->storage_count = storage_count;
    memcpy(node->surfaces, surfaces, surface_count * sizeof *surfaces);
@@ -84,8 +90,52 @@ bool nv_quarantine_add(nv_driver* drv, const nv_picture* pic, const nv_surface_u
    return true;
 }
 
+bool nv_quarantine_add_job(nv_driver* drv, nv_job* job, nv_decoder_guard* guard) {
+   if (!drv || !job || !guard) {
+      return false;
+   }
+   nv_quarantine_node* node = calloc(1, sizeof *node);
+   if (!node) {
+      NV_LOG(NV_LOG_ERROR, "failed to track quarantined job resources; retaining decoder guard");
+      return false;
+   }
+   unsigned surface_count = 0;
+   for (unsigned i = 0; i < job->target_count; ++i) {
+      if (job->targets[i]) {
+         surface_ref(job->targets[i]);
+         node->surfaces[surface_count++] = job->targets[i];
+      }
+   }
+   for (unsigned i = 0; i < NV_MAX_REFERENCES; ++i) {
+      if (job->references[i]) {
+         surface_ref(job->references[i]);
+         node->surfaces[surface_count++] = job->references[i];
+      }
+   }
+   for (unsigned i = 0; i < job->storage_count; ++i) {
+      surface_storage_ref(job->storages[i]);
+      node->storages[i] = job->storages[i];
+   }
+   node->storage_count = job->storage_count;
+   nv_decoder_guard_move(&node->decoder, guard);
+   if (!node->decoder.dev) {
+      node->decoder.dev = drv->rm;
+   }
+   if (job->input) {
+      nv_decoder_input_detach(job->input, &node->decoder.gpu, &node->decoder.cpu, &node->decoder.memory);
+      job->input = NULL;
+   }
+   node->surface_count = surface_count;
+   pthread_mutex_lock(&drv->lock);
+   node->next = drv->quarantine;
+   drv->quarantine = node;
+   pthread_mutex_unlock(&drv->lock);
+   NV_LOG(NV_LOG_ERROR, "quarantined failed job until teardown (%u surface(s), %u storage(s))", surface_count, node->storage_count);
+   return true;
+}
+
 bool nv_quarantine_add_storages(nv_driver* drv, nv_surface_storage* const* storages, unsigned count) {
-   if (!drv || !storages || !count || count > 6) {
+   if (!drv || !storages || !count || count > NV_QUARANTINE_MAX_STORAGES) {
       return false;
    }
    for (unsigned i = 0; i < count; ++i) {

@@ -13,6 +13,7 @@
 
 #include "drm/device.h"
 #include "log.h"
+#include "submit.h"
 
 static const char* profile_name(enum rm_profile_kind kind) {
    switch (kind) {
@@ -235,6 +236,7 @@ void nv_driver_close(nv_driver* drv) {
    if (drv->export_drm_fd >= 0) {
       close(drv->export_drm_fd);
    }
+   nv_va_drain_all_jobs(drv);
    nv_va_pool_fini(&drv->contexts, nv_va_context_free);
    nv_job_registry_fini(&drv->jobs);
    nv_va_pool_fini(&drv->images, nv_va_image_free);

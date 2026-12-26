@@ -11,6 +11,8 @@ typedef struct nv_driver nv_driver;
  * Takes ownership of the detached decoder guard. */
 bool nv_quarantine_add(nv_driver* drv, const nv_picture* pic, const nv_surface_update* target, const nv_surface_update* display_target,
                        nv_decoder_guard* guard);
+/* Retain a failed job's pinned surfaces, storages, input and detached guard. */
+bool nv_quarantine_add_job(nv_driver* drv, nv_job* job, nv_decoder_guard* guard);
 /* Retain storage wrappers whose GPU access could not be proven stopped, with
  * no decoder guard attached. */
 bool nv_quarantine_add_storages(nv_driver* drv, nv_surface_storage* const* storages, unsigned count);

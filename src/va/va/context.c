@@ -193,6 +193,7 @@ VAStatus nv_va_context_pool_destroy(nv_driver* drv, VAContextID context) {
    if (!obj) {
       return VA_STATUS_ERROR_INVALID_CONTEXT;
    }
+   nv_va_drain_context_jobs(drv, obj);
    nv_va_context_unref(obj);
    return VA_STATUS_SUCCESS;
 }

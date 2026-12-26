@@ -63,6 +63,9 @@ static unsigned lock_outputs(nv_surface* const* outputs, unsigned count, nv_surf
 
 static void quarantine_job_input(nv_job* job, nv_decoder* dec) {
    if (job->input && dec->quarantined) {
+      if (!dec->guard.dev) {
+         dec->guard.dev = dec->dev;
+      }
       nv_decoder_input_detach(job->input, &dec->guard.gpu, &dec->guard.cpu, &dec->guard.memory);
       job->input = NULL;
    }
@@ -196,6 +199,39 @@ static int wait_job(nv_job* job) {
    return nv_fence_wait(&job->completion, 2000);
 }
 
+static int fail_queued_job(nv_job* job, int result) {
+   nv_va_context* ctx = job->ctx;
+   nv_decoder* dec = ctx ? &ctx->decoder : NULL;
+   if (dec) {
+      bool copy_failed = false;
+      if (dec->copy) {
+         int copy_rc = nv_copy_cancel(dec->copy);
+         if (copy_rc) {
+            copy_failed = true;
+         }
+      }
+      nv_channel* queued[] = {dec->channel, dec->reconstruct, dec->present};
+      nv_decoder_cancel(dec, queued, 3);
+      if (copy_failed) {
+         dec->quarantined = true;
+      }
+      quarantine_job_input(job, dec);
+      if (dec->quarantined && job->drv) {
+         if (nv_quarantine_add_job(job->drv, job, &dec->guard)) {
+            dec->quarantined = false;
+         }
+      }
+   }
+   job->result = result;
+   job->state = NV_JOB_FAILED;
+   publish_result(job, result);
+   nv_job_release_dependencies(job);
+   if (job->drv) {
+      nv_job_registry_remove(&job->drv->jobs, job);
+   }
+   return result;
+}
+
 static int retire_job_locked(nv_job* job) {
    if (!job) {
       return 0;
@@ -215,10 +251,10 @@ static int retire_job_locked(nv_job* job) {
    }
    int wait_rc = wait_job(job);
    if (wait_rc) {
-      if (!result) {
-         result = wait_rc == -ETIMEDOUT ? -ETIMEDOUT : -EIO;
-      }
-   } else if (!result) {
+      int fail_result = result ? result : (wait_rc == -ETIMEDOUT ? -ETIMEDOUT : -EIO);
+      return fail_queued_job(job, fail_result);
+   }
+   if (!result) {
       result = job->retire ? job->retire(job) : 0;
    }
    job->result = result;
@@ -232,6 +268,71 @@ static int retire_job_locked(nv_job* job) {
       nv_job_registry_remove(&job->drv->jobs, job);
    }
    return result;
+}
+
+static nv_job* registry_find_context_job(nv_driver* drv, nv_va_context* ctx) {
+   nv_job* found = NULL;
+   pthread_mutex_lock(&drv->jobs.lock);
+   for (nv_job* job = drv->jobs.head; job; job = job->next) {
+      if (job->ctx == ctx) {
+         nv_job_ref(job);
+         found = job;
+         break;
+      }
+   }
+   pthread_mutex_unlock(&drv->jobs.lock);
+   return found;
+}
+
+void nv_va_drain_context_jobs(nv_driver* drv, nv_va_context* ctx) {
+   if (!drv || !ctx) {
+      return;
+   }
+   for (;;) {
+      nv_job* job = registry_find_context_job(drv, ctx);
+      if (!job) {
+         return;
+      }
+      pthread_mutex_lock(&ctx->lock);
+      if (job->state == NV_JOB_QUEUED) {
+         (void)retire_job_locked(job);
+      } else if (job->drv) {
+         nv_job_registry_remove(&job->drv->jobs, job);
+      }
+      pthread_mutex_unlock(&ctx->lock);
+      nv_job_unref(job);
+   }
+}
+
+void nv_va_drain_all_jobs(nv_driver* drv) {
+   if (!drv) {
+      return;
+   }
+   for (;;) {
+      nv_job* job = NULL;
+      pthread_mutex_lock(&drv->jobs.lock);
+      if (drv->jobs.head) {
+         job = drv->jobs.head;
+         nv_job_ref(job);
+      }
+      pthread_mutex_unlock(&drv->jobs.lock);
+      if (!job) {
+         return;
+      }
+      nv_va_context* ctx = job->ctx;
+      if (ctx) {
+         pthread_mutex_lock(&ctx->lock);
+         if (job->state == NV_JOB_QUEUED) {
+            (void)retire_job_locked(job);
+         } else if (job->drv) {
+            nv_job_registry_remove(&job->drv->jobs, job);
+         }
+         pthread_mutex_unlock(&ctx->lock);
+      } else if (job->drv) {
+         nv_job_registry_remove(&job->drv->jobs, job);
+      }
+      nv_job_unref(job);
+   }
 }
 
 int nv_va_retire_job(nv_driver* drv, uint64_t job_id) {
@@ -474,14 +575,18 @@ VAStatus nv_va_submit_picture(nv_va_context* ctx, const nv_picture* pic) {
    int wait_rc = wait_job(job);
    int result = 0;
    if (wait_rc) {
+      bool copy_failed = false;
       if (dec->copy) {
          int copy_rc = nv_copy_cancel(dec->copy);
          if (copy_rc) {
-            dec->quarantined = true;
+            copy_failed = true;
          }
       }
       nv_channel* queued[] = {dec->channel, dec->reconstruct, dec->present};
       nv_decoder_cancel(dec, queued, 3);
+      if (copy_failed) {
+         dec->quarantined = true;
+      }
       quarantine_job_input(job, dec);
       if (dec->quarantined) {
          if (nv_quarantine_add(ctx->drv, pic, &update.target, &update.display_target, &dec->guard)) {
