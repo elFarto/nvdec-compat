@@ -171,6 +171,90 @@ static void test_separate(void)
         CHECK(out.layers[i].num_planes == 1);
         CHECK(out.layers[i].offset[0] == i * 0x1000);
     }
+
+    nv_layout q416 = {0};
+    q416.width = 64;
+    q416.height = 64;
+    q416.fourcc = DRM_FORMAT_S416;
+    q416.plane_count = 3;
+    q416.object_count = 1;
+    q416.planes[0] = (nv_plane){ .pitch = 128, .padded_rows = 64, .offset = 0 };
+    q416.planes[1] = (nv_plane){ .pitch = 128, .padded_rows = 64, .offset = 0x2000 };
+    q416.planes[2] = (nv_plane){ .pitch = 128, .padded_rows = 64, .offset = 0x4000 };
+    CHECK(nv_va_export_fill_descriptor(&q416, VA_FOURCC_Q416,
+                                       VA_EXPORT_SURFACE_COMPOSED_LAYERS,
+                                       &(nv_export_object){ 5, 0x6000 }, &policy, &out) == 0);
+    CHECK(out.fourcc == VA_FOURCC_Q416 && out.num_layers == 1);
+    CHECK(out.layers[0].drm_format == DRM_FORMAT_S416 && out.layers[0].num_planes == 3);
+    CHECK(nv_va_export_fill_descriptor(&q416, VA_FOURCC_Q416,
+                                       VA_EXPORT_SURFACE_SEPARATE_LAYERS,
+                                       &(nv_export_object){ 5, 0x6000 }, &policy, &out) == 0);
+    CHECK(out.fourcc == VA_FOURCC_Q416 && out.num_layers == 3);
+    for (uint32_t i = 0; i < 3; ++i) {
+        CHECK(out.layers[i].drm_format == DRM_FORMAT_R16);
+        CHECK(out.layers[i].num_planes == 1);
+        CHECK(out.layers[i].offset[0] == i * 0x2000);
+        CHECK(out.layers[i].pitch[0] == 128);
+    }
+
+    nv_layout nv24 = {0};
+    nv24.width = 64;
+    nv24.height = 64;
+    nv24.fourcc = DRM_FORMAT_NV24;
+    nv24.plane_count = 2;
+    nv24.object_count = 1;
+    nv24.planes[0] = (nv_plane){ .pitch = 64, .padded_rows = 64, .offset = 0 };
+    nv24.planes[1] = (nv_plane){ .pitch = 128, .padded_rows = 64, .offset = 0x1000 };
+    CHECK(nv_va_export_fill_descriptor(&nv24, VA_FOURCC_NV24,
+                                       VA_EXPORT_SURFACE_COMPOSED_LAYERS,
+                                       &(nv_export_object){ 5, 0x4000 }, &policy, &out) == 0);
+    CHECK(out.fourcc == VA_FOURCC_NV24 && out.num_layers == 1);
+    CHECK(out.layers[0].drm_format == DRM_FORMAT_NV24 && out.layers[0].num_planes == 2);
+    CHECK(out.layers[0].pitch[0] == 64 && out.layers[0].pitch[1] == 128);
+    CHECK(out.layers[0].offset[1] == 0x1000);
+    CHECK(nv_va_export_fill_descriptor(&nv24, VA_FOURCC_NV24,
+                                       VA_EXPORT_SURFACE_SEPARATE_LAYERS,
+                                       &(nv_export_object){ 5, 0x4000 }, &policy, &out) == 0);
+    CHECK(out.fourcc == VA_FOURCC_NV24 && out.num_layers == 2);
+    CHECK(out.layers[0].drm_format == DRM_FORMAT_R8 && out.layers[0].pitch[0] == 64);
+    CHECK(out.layers[1].drm_format == DRM_FORMAT_GR88 && out.layers[1].pitch[0] == 128);
+    nv24.modifier = DRM_FORMAT_MOD_NVIDIA_BLOCK_LINEAR_2D(0, 1, 2, 6, 1);
+    CHECK(nv_va_export_fill_descriptor(&nv24, VA_FOURCC_NV24,
+                                       VA_EXPORT_SURFACE_SEPARATE_LAYERS,
+                                       &(nv_export_object){ 5, 0x4000 }, &policy, &out) == 0);
+    CHECK(out.layers[1].drm_format == DRM_FORMAT_RG88);
+
+    nv_layout p410 = {0};
+    p410.width = 64;
+    p410.height = 64;
+    p410.fourcc = DRM_FORMAT_P410;
+    p410.plane_count = 2;
+    p410.object_count = 1;
+    p410.planes[0] = (nv_plane){ .pitch = 128, .padded_rows = 64, .offset = 0 };
+    p410.planes[1] = (nv_plane){ .pitch = 256, .padded_rows = 64, .offset = 0x2000 };
+    CHECK(nv_va_export_fill_descriptor(&p410, VA_FOURCC_P410,
+                                       VA_EXPORT_SURFACE_COMPOSED_LAYERS,
+                                       &(nv_export_object){ 6, 0x8000 }, &policy, &out) == 0);
+    CHECK(out.fourcc == VA_FOURCC_P410 && out.layers[0].drm_format == DRM_FORMAT_P410);
+    CHECK(out.layers[0].num_planes == 2 && out.layers[0].pitch[1] == 256);
+    CHECK(nv_va_export_fill_descriptor(&p410, VA_FOURCC_P410,
+                                       VA_EXPORT_SURFACE_SEPARATE_LAYERS,
+                                       &(nv_export_object){ 6, 0x8000 }, &policy, &out) == 0);
+    CHECK(out.fourcc == VA_FOURCC_P410 && out.num_layers == 2);
+    CHECK(out.layers[0].drm_format == DRM_FORMAT_R16 && out.layers[0].pitch[0] == 128);
+    CHECK(out.layers[1].drm_format == DRM_FORMAT_GR1616 && out.layers[1].pitch[0] == 256);
+    p410.modifier = nv24.modifier;
+    CHECK(nv_va_export_fill_descriptor(&p410, VA_FOURCC_P410,
+                                       VA_EXPORT_SURFACE_SEPARATE_LAYERS,
+                                       &(nv_export_object){ 6, 0x8000 }, &policy, &out) == 0);
+    CHECK(out.layers[1].drm_format == DRM_FORMAT_RG1616);
+
+    nv_layout p412 = p410;
+    p412.fourcc = DRM_FORMAT_P412;
+    CHECK(nv_va_export_fill_descriptor(&p412, VA_FOURCC_P412,
+                                       VA_EXPORT_SURFACE_COMPOSED_LAYERS,
+                                       &(nv_export_object){ 6, 0x8000 }, &policy, &out) == 0);
+    CHECK(out.fourcc == VA_FOURCC_P412 && out.layers[0].drm_format == DRM_FORMAT_P412);
 }
 
 static void test_split(void)

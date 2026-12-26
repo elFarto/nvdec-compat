@@ -21,6 +21,7 @@ typedef struct nvdec_config {
    bool extended_setup; /* AV1 and high-bit-depth VP9 layout fields */
    bool vp9_firmware_parser;
    bool chroma_422; /* H.264 High 4:2:2 and HEVC Main 4:2:2 */
+   bool chroma_444; /* HEVC Main 4:4:4 */
 } nvdec_config;
 
 enum rm_profile_kind {

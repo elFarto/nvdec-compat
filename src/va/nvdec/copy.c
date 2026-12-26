@@ -59,8 +59,8 @@ bool nv_copy_class_supported(uint32_t copy_class) {
    return copy_class == KEPLER_DMA_COPY_A || copy_class == PASCAL_DMA_COPY_B || copy_class == BLACKWELL_DMA_COPY_B;
 }
 
-bool nv_copy_supports_nv12(const rm_profile* profile, const nv_surface_alloc* dst) {
-   if (!profile || !dst || !nv_copy_class_supported(profile->copy_class) || dst->layout.fourcc != DRM_FORMAT_NV12 ||
+bool nv_copy_supports_semiplanar(const rm_profile* profile, const nv_surface_alloc* dst) {
+   if (!profile || !dst || !nv_copy_class_supported(profile->copy_class) || !nv_format_is_yuv_semiplanar(dst->layout.fourcc) ||
        (dst->kind != RM_MEMORY_KIND_LOCAL && dst->kind != RM_MEMORY_KIND_SYSTEM && dst->kind != RM_MEMORY_KIND_SHARED)) {
       return false;
    }
@@ -71,6 +71,21 @@ bool nv_copy_supports_nv12(const rm_profile* profile, const nv_surface_alloc* ds
       return dst->kind == RM_MEMORY_KIND_LOCAL && (dst->memory_flags & RM_MEMORY_BLOCK_LINEAR);
    }
    return dst->layout.image_kind == NV_IMAGE_LINEAR && !(dst->memory_flags & RM_MEMORY_BLOCK_LINEAR) && dst->layout.modifier == DRM_FORMAT_MOD_LINEAR;
+}
+
+bool nv_copy_supports_nv12(const rm_profile* profile, const nv_surface_alloc* dst) {
+   return dst && dst->layout.fourcc == DRM_FORMAT_NV12 && nv_copy_supports_semiplanar(profile, dst);
+}
+
+bool nv_copy_supports_444_planar(const rm_profile* profile, const nv_surface_alloc* dst) {
+   if (!profile || !dst || !nv_copy_class_supported(profile->copy_class) || !nv_format_is_444_planar(dst->layout.fourcc)) {
+      return false;
+   }
+   if (dst->layout.image_kind != NV_IMAGE_LINEAR || (dst->memory_flags & RM_MEMORY_BLOCK_LINEAR) ||
+       dst->layout.modifier != DRM_FORMAT_MOD_LINEAR) {
+      return false;
+   }
+   return dst->kind == RM_MEMORY_KIND_LOCAL || dst->kind == RM_MEMORY_KIND_SYSTEM || dst->kind == RM_MEMORY_KIND_SHARED;
 }
 
 static uint32_t ceil_div(uint32_t value, uint32_t divisor) {
@@ -114,7 +129,7 @@ static bool has_separate_origin(const rm_profile* profile) {
 }
 
 static int write_block(const rm_profile* profile, nv_cmd_writer* writer, bool destination, const nv_layout* layout,
-                       const nv_plane* plane, uint32_t plane_height, uint32_t origin_x, uint32_t origin_y, unsigned plane_bpp) {
+                       uint32_t plane_width, uint32_t plane_height, uint32_t origin_x, uint32_t origin_y, unsigned plane_bpp) {
    uint32_t kind = block_bpp_kind(profile, plane_bpp);
    if (kind == UINT32_MAX) {
       return -ENOTSUP;
@@ -128,11 +143,11 @@ static int write_block(const rm_profile* profile, nv_cmd_writer* writer, bool de
    uint32_t method = destination ? NVC1B5_SET_DST_BLOCK_SIZE : NVC1B5_SET_SRC_BLOCK_SIZE;
    uint32_t origin_x_method = destination ? NVC1B5_DST_ORIGIN_X : NVC1B5_SRC_ORIGIN_X;
 
-   /* Block-linear surface setup: block width uses the row stride in bytes
-    * (the copy engine has no separate tile-width field), while the actual
-    * copied width/height are LINE_LENGTH_IN/LINE_COUNT below. */
+   /* Block-linear surface setup: block width uses the row stride in bytes,
+    * or the pixel width when component remapping makes each component one
+    * block. LINE_LENGTH_IN/LINE_COUNT describe the copied rectangle. */
    if (has_separate_origin(profile)) {
-      const uint32_t block_words[] = {block, plane->pitch, plane_height, 1, 0};
+      const uint32_t block_words[] = {block, plane_width, plane_height, 1, 0};
       int rc = write_values(writer, method, block_words, 5);
       if (!rc) {
          const uint32_t origins[] = {origin_x, origin_y};
@@ -145,7 +160,7 @@ static int write_block(const rm_profile* profile, nv_cmd_writer* writer, bool de
    }
    const uint32_t block_words[] = {
        block,
-       plane->pitch,
+       plane_width,
        plane_height,
        1,
        0,
@@ -154,25 +169,53 @@ static int write_block(const rm_profile* profile, nv_cmd_writer* writer, bool de
    return write_values(writer, method, block_words, 6);
 }
 
-static int copy_plane(const rm_profile* profile, nv_cmd_writer* writer, const nv_image_view* src, const nv_image_view* dst,
-                      const nv_format* format, uint32_t plane_index, nv_rect rect, uint64_t done, uint32_t value, bool release) {
-   const nv_plane_format* pf = &format->planes[plane_index];
-   const nv_plane* src_plane = &src->layout->planes[plane_index];
-   const nv_plane* dst_plane = &dst->layout->planes[plane_index];
-   if (!src_plane->pitch || !dst_plane->pitch || (rect.x % pf->x_divisor) || (rect.y % pf->y_divisor)) {
+static int copy_plane_ex(const rm_profile* profile, nv_cmd_writer* writer, const nv_image_view* src, const nv_plane* src_plane,
+                         const nv_plane_format* src_pf, const nv_image_view* dst, const nv_plane* dst_plane, const nv_plane_format* dst_pf,
+                         int remap_component, nv_rect rect, uint64_t done, uint32_t value, bool release) {
+   if (!src_plane->pitch || !dst_plane->pitch || (rect.x % src_pf->x_divisor) || (rect.y % src_pf->y_divisor)) {
       return -EINVAL;
    }
-   unsigned bpp = (unsigned)pf->channels * pf->bytes_per_channel;
-   if (!bpp || bpp > 4) {
+   unsigned src_bpp = (unsigned)src_pf->channels * src_pf->bytes_per_channel;
+   unsigned dst_bpp = (unsigned)dst_pf->channels * dst_pf->bytes_per_channel;
+   if (!src_bpp || src_bpp > 4 || !dst_bpp || dst_bpp > 4) {
       return -ENOTSUP;
    }
-   uint32_t row_bytes = ceil_div(rect.width, pf->x_divisor) * bpp;
-   uint32_t rows = ceil_div(rect.height, pf->y_divisor);
-   uint32_t sx = rect.x / pf->x_divisor;
-   uint32_t sy = rect.y / pf->y_divisor;
-   if (!row_bytes || !rows || row_bytes > src_plane->pitch || row_bytes > dst_plane->pitch || sy + rows > src_plane->padded_rows ||
-       rows > dst_plane->padded_rows) {
-      return -EINVAL;
+   bool remap = remap_component >= 0;
+   uint32_t row_bytes, line_length, rows, sx, sy;
+   if (remap) {
+      if (src_pf->channels != 2 || dst_pf->channels != 1 || src_pf->bytes_per_channel != dst_pf->bytes_per_channel ||
+          src_pf->x_divisor != 1 || src_pf->y_divisor != 1 || dst_pf->x_divisor != 1 || dst_pf->y_divisor != 1 || remap_component > 1 ||
+          src_pf->bytes_per_channel > 2) {
+         return -ENOTSUP;
+      }
+      if (rect.x || rect.y) {
+         return -EINVAL;
+      }
+      sx = 0;
+      sy = 0;
+      rows = rect.height;
+      /* With component remapping enabled, LINE_LENGTH_IN counts blocks
+       * (one component per block) and both pitches stay in bytes. */
+      line_length = rect.width;
+      row_bytes = rect.width * src_bpp;
+      if (!line_length || !rows || row_bytes > src_plane->pitch || rows > src_plane->padded_rows || rect.width * dst_bpp > dst_plane->pitch ||
+          rows > dst_plane->padded_rows) {
+         return -EINVAL;
+      }
+   } else {
+      if (src_pf->x_divisor != dst_pf->x_divisor || src_pf->y_divisor != dst_pf->y_divisor || src_pf->channels != dst_pf->channels ||
+          src_pf->bytes_per_channel != dst_pf->bytes_per_channel) {
+         return -EINVAL;
+      }
+      row_bytes = ceil_div(rect.width, src_pf->x_divisor) * src_bpp;
+      line_length = row_bytes;
+      rows = ceil_div(rect.height, src_pf->y_divisor);
+      sx = rect.x / src_pf->x_divisor;
+      sy = rect.y / src_pf->y_divisor;
+      if (!row_bytes || !rows || row_bytes > src_plane->pitch || row_bytes > dst_plane->pitch || sy + rows > src_plane->padded_rows ||
+          rows > dst_plane->padded_rows) {
+         return -EINVAL;
+      }
    }
    if (src_plane->offset > src->size || dst_plane->offset > dst->size ||
        (uint64_t)src_plane->padded_rows * src_plane->pitch > src->size - src_plane->offset ||
@@ -182,12 +225,15 @@ static int copy_plane(const rm_profile* profile, nv_cmd_writer* writer, const nv
 
    bool src_block = src->layout->image_kind == NV_IMAGE_BLOCK_LINEAR;
    bool dst_block = dst->layout->image_kind == NV_IMAGE_BLOCK_LINEAR;
+   if (remap && dst_block) {
+      return -ENOTSUP;
+   }
    uint64_t src_addr = src->va + src_plane->offset;
    uint64_t dst_addr = dst->va + dst_plane->offset;
-   uint32_t origin_x = sx * bpp;
+   uint32_t origin_x = sx * src_bpp;
    uint32_t origin_y = sy;
    if (!src_block) {
-      src_addr += (uint64_t)sy * src_plane->pitch + origin_x;
+      src_addr += (uint64_t)sy * src_plane->pitch + (uint64_t)origin_x;
       origin_x = 0;
       origin_y = 0;
    }
@@ -200,13 +246,30 @@ static int copy_plane(const rm_profile* profile, nv_cmd_writer* writer, const nv
    }
 
    int rc = 0;
+   if (remap) {
+      uint32_t dst_x = remap_component == 0 ? DRF_DEF(C1B5, _SET_REMAP_COMPONENTS, _DST_X, _SRC_X)
+                                            : DRF_DEF(C1B5, _SET_REMAP_COMPONENTS, _DST_X, _SRC_Y);
+      uint32_t component = src_pf->bytes_per_channel == 1 ? DRF_DEF(C1B5, _SET_REMAP_COMPONENTS, _COMPONENT_SIZE, _ONE)
+                                                          : DRF_DEF(C1B5, _SET_REMAP_COMPONENTS, _COMPONENT_SIZE, _TWO);
+      uint32_t remap_word = dst_x | DRF_DEF(C1B5, _SET_REMAP_COMPONENTS, _DST_Y, _NO_WRITE) |
+                            DRF_DEF(C1B5, _SET_REMAP_COMPONENTS, _DST_Z, _NO_WRITE) |
+                            DRF_DEF(C1B5, _SET_REMAP_COMPONENTS, _DST_W, _NO_WRITE) | component |
+                            DRF_DEF(C1B5, _SET_REMAP_COMPONENTS, _NUM_SRC_COMPONENTS, _TWO) |
+                            DRF_DEF(C1B5, _SET_REMAP_COMPONENTS, _NUM_DST_COMPONENTS, _ONE);
+      rc = write_method(writer, NVC1B5_SET_REMAP_COMPONENTS, remap_word);
+      if (rc) {
+         return rc;
+      }
+   }
    /* SET_SRC/DST_WIDTH/HEIGHT describe the block-linear surface extent;
     * LINE_LENGTH_IN/LINE_COUNT below describe the actual copied rectangle. */
    if (src_block) {
-      rc = write_block(profile, writer, false, src->layout, src_plane, src_plane->padded_rows, origin_x, origin_y, bpp);
+      uint32_t block_width = remap ? rect.width : src_plane->pitch;
+      rc = write_block(profile, writer, false, src->layout, block_width, src_plane->padded_rows, origin_x, origin_y, src_bpp);
    }
    if (!rc && dst_block) {
-      rc = write_block(profile, writer, true, dst->layout, dst_plane, dst_plane->padded_rows, 0, 0, bpp);
+      uint32_t block_width = remap ? rect.width : dst_plane->pitch;
+      rc = write_block(profile, writer, true, dst->layout, block_width, dst_plane->padded_rows, 0, 0, dst_bpp);
    }
    if (rc) {
       return rc;
@@ -221,7 +284,7 @@ static int copy_plane(const rm_profile* profile, nv_cmd_writer* writer, const nv
        (uint32_t)dst_addr,
        src_plane->pitch,
        dst_plane->pitch,
-       row_bytes,
+       line_length,
        rows,
    };
    rc = write_values(writer, NVC1B5_OFFSET_IN_UPPER, transfer, sizeof transfer / sizeof *transfer);
@@ -239,6 +302,9 @@ static int copy_plane(const rm_profile* profile, nv_cmd_writer* writer, const nv
                      (release ? DRF_DEF(C1B5, _LAUNCH_DMA, _SEMAPHORE_TYPE, _RELEASE_ONE_WORD_SEMAPHORE)
                               : DRF_DEF(C1B5, _LAUNCH_DMA, _SEMAPHORE_TYPE, _NONE)) |
                      DRF_DEF(C1B5, _LAUNCH_DMA, _MULTI_LINE_ENABLE, _TRUE);
+   if (remap) {
+      launch |= DRF_DEF(C1B5, _LAUNCH_DMA, _REMAP_ENABLE, _TRUE);
+   }
    launch |= src_block ? DRF_DEF(C1B5, _LAUNCH_DMA, _SRC_MEMORY_LAYOUT, _BLOCKLINEAR)
                        : DRF_DEF(C1B5, _LAUNCH_DMA, _SRC_MEMORY_LAYOUT, _PITCH);
    launch |= dst_block ? DRF_DEF(C1B5, _LAUNCH_DMA, _DST_MEMORY_LAYOUT, _BLOCKLINEAR)
@@ -266,13 +332,13 @@ int nv_copy_encode_regions(const rm_profile* profile, nv_cmd_writer* writer, con
       }
       const nv_layout* src_layout = src->layout;
       const nv_layout* dst_layout = dst->layout;
-      if (!nv_layout_valid(src_layout) || !nv_layout_valid(dst_layout) || src_layout->fourcc != dst_layout->fourcc ||
-          src_layout->plane_count != dst_layout->plane_count || src_layout->image_kind == NV_IMAGE_MSPDEC_FIELDS ||
+      if (!nv_layout_valid(src_layout) || !nv_layout_valid(dst_layout) || src_layout->image_kind == NV_IMAGE_MSPDEC_FIELDS ||
           dst_layout->image_kind == NV_IMAGE_MSPDEC_FIELDS) {
          return -EINVAL;
       }
-      const nv_format* format = nv_format_find(src_layout->fourcc);
-      if (!format || format->plane_count != src_layout->plane_count) {
+      const nv_format* src_format = nv_format_find(src_layout->fourcc);
+      const nv_format* dst_format = nv_format_find(dst_layout->fourcc);
+      if (!src_format || !dst_format || src_format->plane_count != src_layout->plane_count || dst_format->plane_count != dst_layout->plane_count) {
          return -ENOTSUP;
       }
       nv_rect rect = region->rect;
@@ -280,12 +346,40 @@ int nv_copy_encode_regions(const rm_profile* profile, nv_cmd_writer* writer, con
           (uint64_t)rect.y + rect.height > src_layout->height || !nv_layout_covers(dst_layout, rect.width, rect.height)) {
          return -EINVAL;
       }
-      for (uint32_t p = 0; p < format->plane_count; ++p) {
-         bool release = release_at_end && i + 1 == count && p + 1 == format->plane_count;
-         int rc = copy_plane(profile, writer, src, dst, format, p, rect, done_address, done_value, release);
+      bool last_region = release_at_end && i + 1 == count;
+      if (src_layout->fourcc == dst_layout->fourcc) {
+         if (src_layout->plane_count != dst_layout->plane_count) {
+            return -EINVAL;
+         }
+         for (uint32_t p = 0; p < src_format->plane_count; ++p) {
+            bool release = last_region && p + 1 == src_format->plane_count;
+            int rc = copy_plane_ex(profile, writer, src, &src_layout->planes[p], &src_format->planes[p], dst, &dst_layout->planes[p],
+                                   &dst_format->planes[p], -1, rect, done_address, done_value, release);
+            if (rc) {
+               return rc;
+            }
+         }
+      } else if (src_layout->plane_count == 2 && dst_layout->plane_count == 3 && nv_format_is_444_semiplanar(src_layout->fourcc) &&
+                 nv_format_is_444_planar(dst_layout->fourcc) && src_format->planes[0].bytes_per_channel == dst_format->planes[0].bytes_per_channel &&
+                 src_format->planes[1].bytes_per_channel == dst_format->planes[1].bytes_per_channel &&
+                 src_format->planes[1].bytes_per_channel == src_format->planes[0].bytes_per_channel) {
+         /* NVDEC HEVC 4:4:4 reconstructs Y plus interleaved UV; the VA surface
+          * is three-planar. Copy Y directly and split U/V with component remap. */
+         int rc = copy_plane_ex(profile, writer, src, &src_layout->planes[0], &src_format->planes[0], dst, &dst_layout->planes[0],
+                                &dst_format->planes[0], -1, rect, done_address, done_value, false);
+         if (!rc) {
+            rc = copy_plane_ex(profile, writer, src, &src_layout->planes[1], &src_format->planes[1], dst, &dst_layout->planes[1],
+                               &dst_format->planes[1], 0, rect, done_address, done_value, false);
+         }
+         if (!rc) {
+            rc = copy_plane_ex(profile, writer, src, &src_layout->planes[1], &src_format->planes[1], dst, &dst_layout->planes[2],
+                               &dst_format->planes[2], 1, rect, done_address, done_value, last_region);
+         }
          if (rc) {
             return rc;
          }
+      } else {
+         return -EINVAL;
       }
    }
    return 0;

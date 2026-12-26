@@ -29,6 +29,11 @@ static const nv_va_image_format_desc image_formats[] = {
     {{.fourcc = VA_FOURCC_P208, .byte_order = VA_LSB_FIRST, .bits_per_pixel = 16, .depth = 8}, DRM_FORMAT_NV16},
     {{.fourcc = VA_FOURCC_P210, .byte_order = VA_LSB_FIRST, .bits_per_pixel = 24, .depth = 10}, DRM_FORMAT_P210},
     {{.fourcc = VA_FOURCC_P212, .byte_order = VA_LSB_FIRST, .bits_per_pixel = 24, .depth = 12}, DRM_FORMAT_P212},
+    {{.fourcc = VA_FOURCC_444P, .byte_order = VA_LSB_FIRST, .bits_per_pixel = 24, .depth = 8}, DRM_FORMAT_YUV444},
+    {{.fourcc = VA_FOURCC_Q416, .byte_order = VA_LSB_FIRST, .bits_per_pixel = 48, .depth = 16}, DRM_FORMAT_S416},
+    {{.fourcc = VA_FOURCC_NV24, .byte_order = VA_LSB_FIRST, .bits_per_pixel = 24, .depth = 8}, DRM_FORMAT_NV24},
+    {{.fourcc = VA_FOURCC_P410, .byte_order = VA_LSB_FIRST, .bits_per_pixel = 48, .depth = 10}, DRM_FORMAT_P410},
+    {{.fourcc = VA_FOURCC_P412, .byte_order = VA_LSB_FIRST, .bits_per_pixel = 48, .depth = 12}, DRM_FORMAT_P412},
 };
 
 static const nv_va_image_format_desc* find_image_format(uint32_t va_fourcc) {
@@ -61,6 +66,10 @@ static VAStatus status_from_rc(int rc) {
       default:
          return VA_STATUS_ERROR_OPERATION_FAILED;
    }
+}
+
+unsigned nv_va_image_format_count(void) {
+   return (unsigned)(sizeof image_formats / sizeof *image_formats);
 }
 
 VAStatus nv_va_image_query_formats(const rm_profile* profile, VAImageFormat* format_list, int* num_formats) {

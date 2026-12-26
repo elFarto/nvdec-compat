@@ -307,9 +307,12 @@ GB205 rejected GR88 with EGL_BAD_MATCH and returned the expected UV bytes
 with RG88. Round UV dimensions up after division by two on both axes. P010
 and P012 use R16 and GR1616 with different valid bit counts. NV16/P208,
 P210 and P212 retain full chroma height for 4:2:2. P212 uses the local guarded
-DRM FourCC fallback matching NVIDIA's kernel driver. Keep format geometry
-independent of the device-specific pitch, padded rows, offsets and modifiers
-in `nv_layout`.
+DRM FourCC fallback matching NVIDIA's kernel driver. For 4:4:4, planar YUV444
+(R8) and S416 (three R16 planes) are complemented by the native semiplanar
+NV24/P410/P412 forms, which use an interleaved full-width chroma plane with its
+own stride and guarded DRM/VA fallbacks matching NVIDIA's kernel driver. Keep
+format geometry independent of the device-specific pitch, padded rows, offsets
+and modifiers in `nv_layout`.
 
 Use these records for capability queries, allocation, import validation,
 image readback and both export layer arrangements. Filter the table by the
@@ -321,6 +324,11 @@ A surface ID identifies an image with fixed dimensions, format and usage
 constraints. The context's render target list is a hint. A different context
 can reuse a surface as a fresh target. Defer allocation until import, export
 or decode establishes the first storage requirement.
+
+Native semiplanar 4:4:4 surfaces share the block-linear decode, reference and
+presentation allocation on the same GPU. Planar 4:4:4 surfaces keep a private
+semiplanar reconstruction and use the copy engine to split UV into planar
+presentation planes.
 
 The driver initialises a [presentation policy](../src/va/video/presentation.c)
 once per display from the RM profile and the selected consumer. The
@@ -1092,8 +1100,9 @@ The older driver's `vaGetImage` is not directly portable: it copies from
 CUDA arrays with `cuMemcpy2D` and assumes matching image/surface formats.
 Its NV12-to-ARGB conversion belongs to the VideoProc path, not the image
 API. The implemented image path is plane-preserving and matching-format
-only: NV12, P010, P012, NV16/P208, P210 and P212 are exposed when supported
-by the device; a format mismatch returns `VA_STATUS_ERROR_INVALID_IMAGE_FORMAT`.
+only: NV12, P010, P012, NV16/P208, P210, P212, 444P/Q416 and
+NV24/P410/P412 are exposed when supported by the device; a format mismatch
+returns `VA_STATUS_ERROR_INVALID_IMAGE_FORMAT`.
 
 A `VAImage` is a tightly packed pitch-linear `RM_MEMORY_KIND_SYSTEM`
 buffer with a CPU mapping, described by its `VAImage` pitches, offsets and

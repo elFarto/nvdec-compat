@@ -42,6 +42,7 @@ static const uint32_t modern_formats[] = {
     DRM_FORMAT_P210,
     DRM_FORMAT_P212,
     DRM_FORMAT_YUV444,
+    DRM_FORMAT_S416,
 };
 
 static void set_formats(rm_profile *profile, const uint32_t *formats,
@@ -214,11 +215,10 @@ int main(void)
     CHECK(!caps.codecs[NV_DECODE_CODEC_AV1].supported);
 
     dev.profile = (rm_profile){ .decoder = NVC9B0_VIDEO_DECODER };
-    set_formats(&dev.profile, modern_formats, 7);
+    set_formats(&dev.profile, modern_formats, 8);
     CHECK(nv_va_profiles_resolve(&profiles, &dev.profile, &caps, false) == 0);
     CHECK(profiles.count == 17);
-    CHECK(profiles.hardware.codecs[NV_DECODE_CODEC_HEVC].chroma ==
-          (NV_DECODE_CHROMA_420 | NV_DECODE_CHROMA_444));
+    CHECK(profiles.hardware.codecs[NV_DECODE_CODEC_HEVC].chroma == NV_DECODE_CHROMA_420);
     CHECK(has_profile(&profiles, VAProfileHEVCMain));
     CHECK(has_profile(&profiles, VAProfileHEVCMain10));
     CHECK(has_profile(&profiles, VAProfileHEVCMain12));
@@ -369,7 +369,7 @@ int main(void)
     CHECK(profiles.hardware.codecs[NV_DECODE_CODEC_H264].chroma ==
           (NV_DECODE_CHROMA_420 | NV_DECODE_CHROMA_422));
     CHECK(profiles.hardware.codecs[NV_DECODE_CODEC_HEVC].chroma ==
-          (NV_DECODE_CHROMA_420 | NV_DECODE_CHROMA_422 | NV_DECODE_CHROMA_444));
+          (NV_DECODE_CHROMA_420 | NV_DECODE_CHROMA_422));
     CHECK(has_profile(&profiles, VAProfileH264High422));
     CHECK(has_profile(&profiles, VAProfileAV1Profile0));
     CHECK(has_profile(&profiles, VAProfileHEVCMain422_10));
@@ -391,6 +391,33 @@ int main(void)
         CHECK(nv_va_config_attrib_value(h264_422, &dev.profile, &profiles.hardware,
                                         VAConfigAttribRTFormat, &value) == 0);
         CHECK(value == (VA_RT_FORMAT_YUV422 | VA_RT_FORMAT_YUV422_10));
+    }
+
+    /* 4:4:4 profiles require the Blackwell 4:4:4 capability and S416 surfaces. */
+    dev.profile.video.chroma_444 = true;
+    CHECK(nv_va_profiles_resolve(&profiles, &dev.profile, &caps, false) == 0);
+    CHECK(profiles.count == 25);
+    CHECK(profiles.hardware.codecs[NV_DECODE_CODEC_HEVC].chroma ==
+          (NV_DECODE_CHROMA_420 | NV_DECODE_CHROMA_422 | NV_DECODE_CHROMA_444));
+    CHECK(has_profile(&profiles, VAProfileHEVCMain444));
+    CHECK(has_profile(&profiles, VAProfileHEVCMain444_10));
+    CHECK(has_profile(&profiles, VAProfileHEVCMain444_12));
+    check_no_duplicates(&profiles);
+    {
+        const nv_va_profile_desc* hevc444 = nv_va_profile_find(VAProfileHEVCMain444, VAEntrypointVLD);
+        const nv_va_profile_desc* hevc444_10 = nv_va_profile_find(VAProfileHEVCMain444_10, VAEntrypointVLD);
+        const nv_va_profile_desc* hevc444_12 = nv_va_profile_find(VAProfileHEVCMain444_12, VAEntrypointVLD);
+        uint32_t value = 0;
+        CHECK(hevc444 != NULL && hevc444_10 != NULL && hevc444_12 != NULL);
+        CHECK(nv_va_config_attrib_value(hevc444, &dev.profile, &profiles.hardware,
+                                        VAConfigAttribRTFormat, &value) == 0);
+        CHECK(value == VA_RT_FORMAT_YUV444);
+        CHECK(nv_va_config_attrib_value(hevc444_10, &dev.profile, &profiles.hardware,
+                                        VAConfigAttribRTFormat, &value) == 0);
+        CHECK(value == (VA_RT_FORMAT_YUV444 | VA_RT_FORMAT_YUV444_10));
+        CHECK(nv_va_config_attrib_value(hevc444_12, &dev.profile, &profiles.hardware,
+                                        VAConfigAttribRTFormat, &value) == 0);
+        CHECK(value == VA_RT_FORMAT_YUV444_12);
     }
 
     {

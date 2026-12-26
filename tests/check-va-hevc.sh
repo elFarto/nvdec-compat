@@ -18,6 +18,12 @@ compare() {
         p208) reference_pix_fmt=nv16; nv_test_format=p208 ;;
         p210) reference_pix_fmt=p210le; nv_test_format=p210 ;;
         p212) reference_pix_fmt=p212le; nv_test_format=p212 ;;
+        444p) reference_pix_fmt=yuv444p; nv_test_format=444p ;;
+        q416-10) reference_pix_fmt=yuv444p10msble; nv_test_format=q416-10 ;;
+        q416-12) reference_pix_fmt=yuv444p12msble; nv_test_format=q416-12 ;;
+        nv24) reference_pix_fmt=nv24; nv_test_format=nv24 ;;
+        p410-10) reference_pix_fmt=p410le; nv_test_format=p410-10 ;;
+        p412-12) reference_pix_fmt=p412le; nv_test_format=p412-12 ;;
         *) echo "unknown format $format" >&2; exit 2 ;;
     esac
     ffmpeg -nostdin -v error -xerror -i "$input" -map 0:v:0 \
@@ -111,6 +117,41 @@ if [[ $high_422 == 1 ]]; then
     fi
 else
     echo "Skipping HEVC 4:2:2 fixtures (hardware does not advertise VAProfileHEVCMain422_10)" >&2
+fi
+
+high_444=${NV_TEST_MAIN444:-}
+if [[ -z $high_444 ]] && command -v vainfo >/dev/null 2>&1; then
+    if LIBVA_DRIVER_NAME=nvidia LIBVA_DRIVERS_PATH="$build" \
+        vainfo --display drm --device "$node" 2>/dev/null | grep -q "VAProfileHEVCMain444"; then
+        high_444=1
+    else
+        high_444=0
+    fi
+fi
+if [[ $high_444 == 1 ]]; then
+    encode main444_8 640x360 24 yuv444p main444-8 444p \
+        'ref=3:bframes=3:b-adapt=0:keyint=24:min-keyint=24:scenecut=0'
+    encode main444_8_nv24 640x360 24 yuv444p main444-8 nv24 \
+        'ref=3:bframes=3:b-adapt=0:keyint=24:min-keyint=24:scenecut=0'
+    encode main444_10 640x360 24 yuv444p10le main444-10 q416-10 \
+        'ref=3:bframes=3:b-adapt=0:keyint=24:min-keyint=24:scenecut=0'
+    encode main444_10_p410 640x360 24 yuv444p10le main444-10 p410-10 \
+        'ref=3:bframes=3:b-adapt=0:keyint=24:min-keyint=24:scenecut=0'
+    encode main444_10_p410_odd 398x258 16 yuv444p10le main444-10 p410-10 \
+        'ref=2:bframes=2:b-adapt=0:keyint=16:min-keyint=16:scenecut=0'
+    encode main444_10_q416_odd 398x258 16 yuv444p10le main444-10 q416-10 \
+        'ref=2:bframes=2:b-adapt=0:keyint=16:min-keyint=16:scenecut=0'
+    if LIBVA_DRIVER_NAME=nvidia LIBVA_DRIVERS_PATH="$build" \
+        vainfo --display drm --device "$node" 2>/dev/null | grep -q "VAProfileHEVCMain444_12"; then
+        encode main444_12 640x360 12 yuv444p12le main444-12 q416-12 \
+            'ref=2:bframes=2:b-adapt=0:keyint=12:min-keyint=12:scenecut=0'
+        encode main444_12_p412 640x360 12 yuv444p12le main444-12 p412-12 \
+            'ref=2:bframes=2:b-adapt=0:keyint=12:min-keyint=12:scenecut=0'
+    else
+        echo "Skipping HEVC Main 4:4:4 12 fixtures (hardware does not advertise VAProfileHEVCMain444_12)" >&2
+    fi
+else
+    echo "Skipping HEVC 4:4:4 fixtures (hardware does not advertise VAProfileHEVCMain444)" >&2
 fi
 
 # Multi-slice pictures are optional because the encoder is hardware-specific.

@@ -20,7 +20,7 @@ typedef struct hevc_picture {
 } hevc_picture;
 
 static VAStatus hevc_surface_attributes(const nv_decode_codec_caps* caps, VASurfaceAttrib* attrs, unsigned* count) {
-   uint32_t formats[6];
+   uint32_t formats[11];
    unsigned format_count = 0;
    if (caps->chroma & NV_DECODE_CHROMA_420) {
       formats[format_count++] = VA_FOURCC_NV12;
@@ -38,6 +38,17 @@ static VAStatus hevc_surface_attributes(const nv_decode_codec_caps* caps, VASurf
       }
       if (caps->max_bit_depth >= 12) {
          formats[format_count++] = VA_FOURCC_P212;
+      }
+   }
+   if (caps->chroma & NV_DECODE_CHROMA_444) {
+      formats[format_count++] = VA_FOURCC_444P;
+      formats[format_count++] = VA_FOURCC_NV24;
+      if (caps->max_bit_depth >= 10) {
+         formats[format_count++] = VA_FOURCC_Q416;
+         formats[format_count++] = VA_FOURCC_P410;
+      }
+      if (caps->max_bit_depth >= 12) {
+         formats[format_count++] = VA_FOURCC_P412;
       }
    }
    unsigned required = format_count;
@@ -60,7 +71,10 @@ static VAStatus hevc_surface_attributes(const nv_decode_codec_caps* caps, VASurf
 
 static VAStatus begin(nv_va_context* ctx) {
    uint32_t fourcc = ctx->picture->target->fourcc;
-   return nv_format_is_420_8_10_12(fourcc) || nv_format_is_422_8_10_12(fourcc) ? VA_STATUS_SUCCESS : VA_STATUS_ERROR_INVALID_SURFACE;
+   return nv_format_is_420_8_10_12(fourcc) || nv_format_is_422_8_10_12(fourcc) || nv_format_is_444_planar(fourcc) ||
+                  nv_format_is_444_semiplanar(fourcc)
+              ? VA_STATUS_SUCCESS
+              : VA_STATUS_ERROR_INVALID_SURFACE;
 }
 
 static VAStatus parameters(nv_va_context* ctx, const VAPictureParameterBufferHEVC* va, const VAPictureParameterBufferHEVCRext* rext) {
@@ -75,8 +89,8 @@ static VAStatus parameters(nv_va_context* ctx, const VAPictureParameterBufferHEV
    if (width > pic->base.target->width || height > pic->base.target->height) {
       return VA_STATUS_ERROR_INVALID_SURFACE;
    }
-   if (va->bit_depth_luma_minus8 != va->bit_depth_chroma_minus8 || (flags.chroma_format_idc != 1 && flags.chroma_format_idc != 2) ||
-       flags.separate_colour_plane_flag) {
+   if (va->bit_depth_luma_minus8 != va->bit_depth_chroma_minus8 || flags.separate_colour_plane_flag ||
+       (flags.chroma_format_idc != 1 && flags.chroma_format_idc != 2 && flags.chroma_format_idc != 3)) {
       return VA_STATUS_ERROR_UNIMPLEMENTED;
    }
    if (va->bit_depth_luma_minus8 != 0 && va->bit_depth_luma_minus8 != 2 && va->bit_depth_luma_minus8 != 4) {
@@ -90,8 +104,11 @@ static VAStatus parameters(nv_va_context* ctx, const VAPictureParameterBufferHEV
    if (bit_depth > caps->max_bit_depth) {
       return VA_STATUS_ERROR_UNIMPLEMENTED;
    }
-   uint32_t fourcc = flags.chroma_format_idc == 2 ? nv_fourcc_for_422_depth((uint8_t)bit_depth) : nv_fourcc_for_420_depth((uint8_t)bit_depth);
-   if (!fourcc || pic->base.target->fourcc != fourcc) {
+   uint32_t fourcc = flags.chroma_format_idc == 3 ? nv_fourcc_for_444_surface_depth((uint8_t)bit_depth)
+                     : flags.chroma_format_idc == 2 ? nv_fourcc_for_422_depth((uint8_t)bit_depth)
+                                                    : nv_fourcc_for_420_depth((uint8_t)bit_depth);
+   uint32_t alt_fourcc = flags.chroma_format_idc == 3 ? nv_fourcc_for_444_decode_depth((uint8_t)bit_depth) : fourcc;
+   if (!fourcc || !alt_fourcc || (pic->base.target->fourcc != fourcc && pic->base.target->fourcc != alt_fourcc)) {
       return VA_STATUS_ERROR_INVALID_SURFACE;
    }
    if (va->CurrPic.flags & (VA_PICTURE_HEVC_FIELD_PIC | VA_PICTURE_HEVC_BOTTOM_FIELD)) {
@@ -127,7 +144,7 @@ static VAStatus parameters(nv_va_context* ctx, const VAPictureParameterBufferHEV
       if (ref->flags & (VA_PICTURE_HEVC_FIELD_PIC | VA_PICTURE_HEVC_BOTTOM_FIELD | VA_PICTURE_HEVC_LONG_TERM_REFERENCE)) {
          return VA_STATUS_ERROR_UNIMPLEMENTED;
       }
-      nv_surface* surface = nv_va_reference(ctx, ref->picture_id, fourcc);
+      nv_surface* surface = nv_va_reference_alt(ctx, ref->picture_id, fourcc, alt_fourcc);
       if (!surface) {
          return VA_STATUS_ERROR_INVALID_SURFACE;
       }

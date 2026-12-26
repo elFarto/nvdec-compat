@@ -12,6 +12,7 @@
 #include "decode/vp8.h"
 #include "decode/vp9.h"
 #include "driver.h"
+#include "drm/fourcc.h"
 
 #include "drm/layout.h"
 
@@ -40,6 +41,9 @@ static const nv_va_profile_desc profile_descs[] = {
     PROFILE_DESC(VAProfileHEVCMain12, NV_DECODE_CODEC_HEVC, 12, NV_DECODE_CHROMA_420, VA_RT_FORMAT_YUV420_12),
     PROFILE_DESC(VAProfileHEVCMain422_10, NV_DECODE_CODEC_HEVC, 10, NV_DECODE_CHROMA_422, VA_RT_FORMAT_YUV422 | VA_RT_FORMAT_YUV422_10),
     PROFILE_DESC(VAProfileHEVCMain422_12, NV_DECODE_CODEC_HEVC, 12, NV_DECODE_CHROMA_422, VA_RT_FORMAT_YUV422_12),
+    PROFILE_DESC(VAProfileHEVCMain444, NV_DECODE_CODEC_HEVC, 8, NV_DECODE_CHROMA_444, VA_RT_FORMAT_YUV444),
+    PROFILE_DESC(VAProfileHEVCMain444_10, NV_DECODE_CODEC_HEVC, 10, NV_DECODE_CHROMA_444, VA_RT_FORMAT_YUV444 | VA_RT_FORMAT_YUV444_10),
+    PROFILE_DESC(VAProfileHEVCMain444_12, NV_DECODE_CODEC_HEVC, 12, NV_DECODE_CHROMA_444, VA_RT_FORMAT_YUV444_12),
     PROFILE_DESC(VAProfileAV1Profile0, NV_DECODE_CODEC_AV1, 8, NV_DECODE_CHROMA_420, VA_RT_FORMAT_YUV420 | VA_RT_FORMAT_YUV420_10),
     PROFILE_DESC(VAProfileAV1Profile1, NV_DECODE_CODEC_AV1, 8, NV_DECODE_CHROMA_444, VA_RT_FORMAT_YUV444 | VA_RT_FORMAT_YUV444_10),
     PROFILE_DESC(VAProfileH264High10, NV_DECODE_CODEC_H264, 10, NV_DECODE_CHROMA_420, VA_RT_FORMAT_YUV420_10),
@@ -59,7 +63,7 @@ static bool rt_format_supported(const rm_profile* profile, uint32_t rt_format) {
 
       bool is_420 = format->plane_count >= 2 && format->planes[1].x_divisor == 2 && format->planes[1].y_divisor == 2;
       bool is_422 = format->plane_count >= 2 && format->planes[1].x_divisor == 2 && format->planes[1].y_divisor == 1;
-      bool is_444 = format->plane_count >= 3 && format->planes[1].x_divisor == 1 && format->planes[1].y_divisor == 1;
+      bool is_444 = format->planes[1].x_divisor == 1 && format->planes[1].y_divisor == 1;
       switch (rt_format) {
          case VA_RT_FORMAT_YUV420:
             if (format->bit_depth == 8 && is_420) {
@@ -87,7 +91,7 @@ static bool rt_format_supported(const rm_profile* profile, uint32_t rt_format) {
             }
             break;
          case VA_RT_FORMAT_YUV444_10:
-            if (format->bit_depth == 10 && is_444) {
+            if ((format->bit_depth == 10 || format->fourcc == DRM_FORMAT_S416) && is_444) {
                return true;
             }
             break;
@@ -102,7 +106,7 @@ static bool rt_format_supported(const rm_profile* profile, uint32_t rt_format) {
             }
             break;
          case VA_RT_FORMAT_YUV444_12:
-            if (format->bit_depth == 12 && is_444) {
+            if ((format->bit_depth == 12 || format->fourcc == DRM_FORMAT_S416) && is_444) {
                return true;
             }
             break;
@@ -131,6 +135,11 @@ int nv_va_profiles_resolve(nv_va_profiles* out, const rm_profile* profile, const
    if (!profile->video.chroma_422) {
       for (unsigned i = 0; i < NV_DECODE_CODEC_COUNT; ++i) {
          out->hardware.codecs[i].chroma &= ~NV_DECODE_CHROMA_422;
+      }
+   }
+   if (!profile->video.chroma_444) {
+      for (unsigned i = 0; i < NV_DECODE_CODEC_COUNT; ++i) {
+         out->hardware.codecs[i].chroma &= ~NV_DECODE_CHROMA_444;
       }
    }
    static const nv_va_codec_ops* const adapters[NV_DECODE_CODEC_COUNT] = {

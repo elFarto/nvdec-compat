@@ -24,14 +24,18 @@ VAStatus nv_va_set_display_target(nv_va_context* ctx, VASurfaceID id) {
    return VA_STATUS_SUCCESS;
 }
 
-nv_surface* nv_va_reference(nv_va_context* ctx, VASurfaceID id, uint32_t fourcc) {
+nv_surface* nv_va_reference_alt(nv_va_context* ctx, VASurfaceID id, uint32_t fourcc, uint32_t alt_fourcc) {
    nv_surface* ref = nv_va_surface_pool_get(&ctx->drv->surfaces, id);
-   if (!ref || ref == ctx->picture->target || ref->fourcc != fourcc || ref->width < ctx->picture->coded.width ||
-       ref->height < ctx->picture->coded.height) {
+   if (!ref || ref == ctx->picture->target || (ref->fourcc != fourcc && ref->fourcc != alt_fourcc) ||
+       ref->width < ctx->picture->coded.width || ref->height < ctx->picture->coded.height) {
       surface_unref(ref);
       return NULL;
    }
    return ref;
+}
+
+nv_surface* nv_va_reference(nv_va_context* ctx, VASurfaceID id, uint32_t fourcc) {
+   return nv_va_reference_alt(ctx, id, fourcc, fourcc);
 }
 
 nv_surface* nv_va_nv12_reference(nv_va_context* ctx, VASurfaceID id) {

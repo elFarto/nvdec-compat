@@ -86,6 +86,34 @@ static const nv_format formats[] = {
         .plane_count = 3,
         .planes = {NV_PLANE(1, 1, 1, 1), NV_PLANE(1, 1, 1, 1), NV_PLANE(1, 1, 1, 1)},
     },
+    {
+        .fourcc = DRM_FORMAT_S416,
+        .bit_depth = 16,
+        .container_bits = 16,
+        .plane_count = 3,
+        .planes = {NV_PLANE(1, 2, 1, 1), NV_PLANE(1, 2, 1, 1), NV_PLANE(1, 2, 1, 1)},
+    },
+    {
+        .fourcc = DRM_FORMAT_NV24,
+        .bit_depth = 8,
+        .container_bits = 8,
+        .plane_count = 2,
+        .planes = {NV_PLANE(1, 1, 1, 1), NV_PLANE(2, 1, 1, 1)},
+    },
+    {
+        .fourcc = DRM_FORMAT_P410,
+        .bit_depth = 10,
+        .container_bits = 16,
+        .plane_count = 2,
+        .planes = {NV_PLANE(1, 2, 1, 1), NV_PLANE(2, 2, 1, 1)},
+    },
+    {
+        .fourcc = DRM_FORMAT_P412,
+        .bit_depth = 12,
+        .container_bits = 16,
+        .plane_count = 2,
+        .planes = {NV_PLANE(1, 2, 1, 1), NV_PLANE(2, 2, 1, 1)},
+    },
 };
 
 const nv_format* nv_format_find(uint32_t fourcc) {
@@ -130,6 +158,31 @@ uint32_t nv_fourcc_for_422_depth(uint8_t bit_depth) {
    }
 }
 
+uint32_t nv_fourcc_for_444_decode_depth(uint8_t bit_depth) {
+   switch (bit_depth) {
+      case 8:
+         return DRM_FORMAT_NV24;
+      case 10:
+         return DRM_FORMAT_P410;
+      case 12:
+         return DRM_FORMAT_P412;
+      default:
+         return 0;
+   }
+}
+
+uint32_t nv_fourcc_for_444_surface_depth(uint8_t bit_depth) {
+   switch (bit_depth) {
+      case 8:
+         return DRM_FORMAT_YUV444;
+      case 10:
+      case 12:
+         return DRM_FORMAT_S416;
+      default:
+         return 0;
+   }
+}
+
 bool nv_format_is_420_8_10_12(uint32_t fourcc) {
    return fourcc == DRM_FORMAT_NV12 || fourcc == DRM_FORMAT_P010 || fourcc == DRM_FORMAT_P012;
 }
@@ -138,8 +191,16 @@ bool nv_format_is_422_8_10_12(uint32_t fourcc) {
    return fourcc == DRM_FORMAT_NV16 || fourcc == DRM_FORMAT_P210 || fourcc == DRM_FORMAT_P212;
 }
 
+bool nv_format_is_444_semiplanar(uint32_t fourcc) {
+   return fourcc == DRM_FORMAT_NV24 || fourcc == DRM_FORMAT_P410 || fourcc == DRM_FORMAT_P412;
+}
+
+bool nv_format_is_444_planar(uint32_t fourcc) {
+   return fourcc == DRM_FORMAT_YUV444 || fourcc == DRM_FORMAT_S416;
+}
+
 bool nv_format_is_yuv_semiplanar(uint32_t fourcc) {
-   return nv_format_is_420_8_10_12(fourcc) || nv_format_is_422_8_10_12(fourcc);
+   return nv_format_is_420_8_10_12(fourcc) || nv_format_is_422_8_10_12(fourcc) || nv_format_is_444_semiplanar(fourcc);
 }
 
 static bool add_overflow(uint64_t a, uint64_t b, uint64_t* out) {

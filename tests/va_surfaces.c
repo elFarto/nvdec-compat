@@ -28,13 +28,14 @@ static int failures;
 static const uint32_t test_formats[] = {
     DRM_FORMAT_NV12, DRM_FORMAT_NV21, DRM_FORMAT_NV16,
     DRM_FORMAT_P010, DRM_FORMAT_P210, DRM_FORMAT_P212, DRM_FORMAT_YUV444,
+    DRM_FORMAT_S416, DRM_FORMAT_NV24, DRM_FORMAT_P410, DRM_FORMAT_P412,
 };
 
 static void init_device(rm_device *dev)
 {
     *dev = (rm_device){0};
     dev->profile.surface_fourccs = test_formats;
-    dev->profile.surface_fourcc_count = 7;
+    dev->profile.surface_fourcc_count = sizeof test_formats / sizeof *test_formats;
     dev->profile.max_surface_width = 4096;
     dev->profile.max_surface_height = 4096;
     pthread_mutex_init(&dev->rm_lock, NULL);
@@ -78,6 +79,45 @@ static void test_desc_parse(const rm_profile *profile)
     CHECK(nv_va_surface_desc_parse(profile, VA_RT_FORMAT_YUV444, 640, 360,
                                    attrs, 1, 0, &desc) == VA_STATUS_SUCCESS);
     CHECK(desc.fourcc == DRM_FORMAT_YUV444);
+    CHECK(nv_va_surface_desc_parse(profile, VA_RT_FORMAT_YUV444_10, 640, 360,
+                                   NULL, 0, 0, &desc) == VA_STATUS_SUCCESS);
+    CHECK(desc.fourcc == DRM_FORMAT_S416);
+    CHECK(nv_va_surface_desc_parse(profile, VA_RT_FORMAT_YUV444_12, 640, 360,
+                                   NULL, 0, 0, &desc) == VA_STATUS_SUCCESS);
+    CHECK(desc.fourcc == DRM_FORMAT_S416);
+    attrs[0] = int_attr(VASurfaceAttribPixelFormat, VA_FOURCC_Q416);
+    CHECK(nv_va_surface_desc_parse(profile, VA_RT_FORMAT_YUV444_10, 640, 360,
+                                   attrs, 1, 0, &desc) == VA_STATUS_SUCCESS);
+    CHECK(desc.fourcc == DRM_FORMAT_S416);
+    CHECK(nv_va_surface_desc_parse(profile, VA_RT_FORMAT_YUV444_12, 640, 360,
+                                   attrs, 1, 0, &desc) == VA_STATUS_SUCCESS);
+    CHECK(desc.fourcc == DRM_FORMAT_S416);
+    CHECK(nv_va_surface_desc_parse(profile, VA_RT_FORMAT_YUV444, 640, 360,
+                                   attrs, 1, 0, &desc) ==
+          VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT);
+
+    /* Semiplanar 4:4:4 maps NV24/P410/P412 to the matching DRM formats. */
+    attrs[0] = int_attr(VASurfaceAttribPixelFormat, VA_FOURCC_NV24);
+    CHECK(nv_va_surface_desc_parse(profile, VA_RT_FORMAT_YUV444, 640, 360,
+                                   attrs, 1, 0, &desc) == VA_STATUS_SUCCESS);
+    CHECK(desc.fourcc == DRM_FORMAT_NV24);
+    CHECK(nv_va_surface_desc_parse(profile, VA_RT_FORMAT_YUV444_10, 640, 360,
+                                   attrs, 1, 0, &desc) ==
+          VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT);
+    attrs[0] = int_attr(VASurfaceAttribPixelFormat, VA_FOURCC_P410);
+    CHECK(nv_va_surface_desc_parse(profile, VA_RT_FORMAT_YUV444_10, 640, 360,
+                                   attrs, 1, 0, &desc) == VA_STATUS_SUCCESS);
+    CHECK(desc.fourcc == DRM_FORMAT_P410);
+    CHECK(nv_va_surface_desc_parse(profile, VA_RT_FORMAT_YUV444_12, 640, 360,
+                                   attrs, 1, 0, &desc) ==
+          VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT);
+    attrs[0] = int_attr(VASurfaceAttribPixelFormat, VA_FOURCC_P412);
+    CHECK(nv_va_surface_desc_parse(profile, VA_RT_FORMAT_YUV444_12, 640, 360,
+                                   attrs, 1, 0, &desc) == VA_STATUS_SUCCESS);
+    CHECK(desc.fourcc == DRM_FORMAT_P412);
+    CHECK(nv_va_surface_desc_parse(profile, VA_RT_FORMAT_YUV444_10, 640, 360,
+                                   attrs, 1, 0, &desc) ==
+          VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT);
 
     /* Semiplanar 4:2:2 maps P208/NV16, P210 and P212 to NV16/P210/P212. */
     CHECK(nv_va_surface_desc_parse(profile, VA_RT_FORMAT_YUV422, 640, 360,
@@ -207,6 +247,8 @@ static void test_import_desc(rm_device *dev)
     static const uint32_t formats[] = {
         DRM_FORMAT_NV12, DRM_FORMAT_P010, DRM_FORMAT_P012,
         DRM_FORMAT_P016, DRM_FORMAT_NV16, DRM_FORMAT_P210, DRM_FORMAT_P212,
+        DRM_FORMAT_YUV444, DRM_FORMAT_S416, DRM_FORMAT_NV24,
+        DRM_FORMAT_P410, DRM_FORMAT_P412,
     };
     rm_profile profile = {
         .surface_fourccs = formats,
@@ -280,6 +322,36 @@ static void test_import_desc(rm_device *dev)
     CHECK(import.layout.planes[1].padded_rows == 192);
     CHECK(import.layout.image_size == 737280);
 
+    /* 4:4:4 semiplanar has a full-width interleaved chroma surface. */
+    prime.fourcc = VA_FOURCC_NV24;
+    prime.num_objects = 1;
+    prime.objects[0].drm_format_modifier = block;
+    prime.objects[0].size = 0xc0000;
+    prime.layers[0] = (typeof(prime.layers[0])){
+        .drm_format = DRM_FORMAT_NV24, .num_planes = 2,
+        .object_index = {0, 0}, .offset = {0, 245760},
+        .pitch = {640, 1280},
+    };
+    CHECK(nv_va_surface_import_parse(&profile, VA_RT_FORMAT_YUV444, 640, 360,
+                                   attrs, 2, 0, &import) == VA_STATUS_SUCCESS);
+    CHECK(import.layout.fourcc == DRM_FORMAT_NV24);
+    CHECK(import.layout.planes[0].pitch == 640 && import.layout.planes[0].padded_rows == 384);
+    CHECK(import.layout.planes[1].pitch == 1280 && import.layout.planes[1].padded_rows == 384);
+    CHECK(import.layout.planes[1].offset == 245760 && import.layout.image_size == 737280);
+    prime.fourcc = VA_FOURCC_P410;
+    prime.objects[0].size = 0x180000;
+    prime.layers[0] = (typeof(prime.layers[0])){
+        .drm_format = DRM_FORMAT_P410, .num_planes = 2,
+        .object_index = {0, 0}, .offset = {0, 491520},
+        .pitch = {1280, 2560},
+    };
+    CHECK(nv_va_surface_import_parse(&profile, VA_RT_FORMAT_YUV444_10, 640, 360,
+                                   attrs, 2, 0, &import) == VA_STATUS_SUCCESS);
+    CHECK(import.layout.fourcc == DRM_FORMAT_P410);
+    CHECK(import.layout.planes[0].pitch == 1280 && import.layout.planes[0].padded_rows == 384);
+    CHECK(import.layout.planes[1].pitch == 2560 && import.layout.planes[1].padded_rows == 384);
+    CHECK(import.layout.planes[1].offset == 491520 && import.layout.image_size == 1474560);
+
     /* Separate layers carry one plane each. */
     prime.fourcc = VA_FOURCC_NV12;
     prime.objects[0].size = 393216;
@@ -301,6 +373,29 @@ static void test_import_desc(rm_device *dev)
                                    attrs, 2, 0, &import) == VA_STATUS_SUCCESS);
     CHECK(import.layout.fourcc == DRM_FORMAT_NV12);
     CHECK(import.layout.planes[1].offset == 245760);
+
+    prime.fourcc = VA_FOURCC_NV24;
+    prime.objects[0].size = 0xc0000;
+    prime.layers[0].drm_format = DRM_FORMAT_R8;
+    prime.layers[0].pitch[0] = 640;
+    prime.layers[1].drm_format = DRM_FORMAT_RG88;
+    prime.layers[1].pitch[0] = 1280;
+    CHECK(nv_va_surface_import_parse(&profile, VA_RT_FORMAT_YUV444, 640, 360,
+                                   attrs, 2, 0, &import) == VA_STATUS_SUCCESS);
+    CHECK(import.layout.fourcc == DRM_FORMAT_NV24);
+    CHECK(import.layout.planes[1].pitch == 1280 && import.layout.planes[1].offset == 245760);
+    prime.fourcc = VA_FOURCC_P410;
+    prime.objects[0].size = 0x180000;
+    prime.layers[0].drm_format = DRM_FORMAT_R16;
+    prime.layers[0].offset[0] = 0;
+    prime.layers[0].pitch[0] = 1280;
+    prime.layers[1].drm_format = DRM_FORMAT_GR1616;
+    prime.layers[1].offset[0] = 491520;
+    prime.layers[1].pitch[0] = 2560;
+    CHECK(nv_va_surface_import_parse(&profile, VA_RT_FORMAT_YUV444_10, 640, 360,
+                                   attrs, 2, 0, &import) == VA_STATUS_SUCCESS);
+    CHECK(import.layout.fourcc == DRM_FORMAT_P410);
+    CHECK(import.layout.planes[1].pitch == 2560 && import.layout.planes[1].offset == 491520);
 
     /* Two objects are placed in one internal VA range for plane addressing. */
     VADRMPRIMESurfaceDescriptor split = {
@@ -331,6 +426,7 @@ static void test_import_desc(rm_device *dev)
           import.objects[1].map_offset + 640 * 192);
 
     /* Linear modifier, no forced block alignment. */
+    prime.fourcc = VA_FOURCC_NV12;
     prime.num_layers = 1;
     prime.layers[0] = (typeof(prime.layers[0])){
         .drm_format = DRM_FORMAT_NV12, .num_planes = 2,
@@ -781,6 +877,47 @@ static void test_nv12_presentation(rm_device *dev)
     CHECK(spec.layout.planes[1].pitch == 320 && spec.layout.planes[1].padded_rows == 192);
     CHECK(spec.layout.planes[1].offset == 320 * 192);
     CHECK(nv_presentation_chroma(&policy, &spec.layout) == DRM_FORMAT_RG88);
+
+    /* Planar 4:4:4 surfaces use generic linear presentation storage. */
+    surface.fourcc = DRM_FORMAT_S416;
+    surface.width = 640;
+    surface.height = 360;
+    CHECK(nv_presentation_default(&policy, &surface, &spec) == 0);
+    CHECK(spec.kind == RM_MEMORY_KIND_LOCAL && spec.exportable);
+    CHECK(spec.layout.fourcc == DRM_FORMAT_S416 && spec.layout.plane_count == 3);
+    CHECK(spec.layout.image_kind == NV_IMAGE_LINEAR && spec.layout.modifier == DRM_FORMAT_MOD_LINEAR);
+    CHECK(spec.layout.planes[0].pitch == 1280 && spec.layout.planes[0].padded_rows == 360);
+    CHECK(spec.layout.planes[1].pitch == 1280 && spec.layout.planes[1].offset == 1280 * 360);
+    CHECK(spec.layout.planes[2].offset == 2 * 1280 * 360);
+    surface.fourcc = DRM_FORMAT_YUV444;
+    CHECK(nv_presentation_default(&policy, &surface, &spec) == 0);
+    CHECK(spec.layout.fourcc == DRM_FORMAT_YUV444 && spec.layout.plane_count == 3);
+    CHECK(spec.layout.image_kind == NV_IMAGE_LINEAR);
+    CHECK(spec.layout.planes[0].pitch == 768 && spec.layout.planes[0].padded_rows == 360);
+    CHECK(spec.layout.planes[1].offset == 768 * 360);
+
+    /* Semiplanar 4:4:4 shares the native block-linear presentation path. */
+    surface.fourcc = DRM_FORMAT_NV24;
+    CHECK(nv_presentation_default(&policy, &surface, &spec) == 0);
+    CHECK(spec.layout.fourcc == DRM_FORMAT_NV24 && spec.layout.plane_count == 2);
+    CHECK(spec.layout.image_kind == NV_IMAGE_BLOCK_LINEAR && spec.layout.gob_height == 1);
+    CHECK(spec.layout.modifier == policy.tiled_modifier);
+    CHECK(spec.layout.planes[0].pitch == 640 && spec.layout.planes[0].padded_rows == 384);
+    CHECK(spec.layout.planes[1].pitch == 1280 && spec.layout.planes[1].padded_rows == 384);
+    CHECK(spec.layout.planes[1].offset == 640 * 384);
+    CHECK(nv_presentation_chroma(&policy, &spec.layout) == DRM_FORMAT_RG88);
+    surface.fourcc = DRM_FORMAT_P410;
+    CHECK(nv_presentation_default(&policy, &surface, &spec) == 0);
+    CHECK(spec.layout.fourcc == DRM_FORMAT_P410 && spec.layout.image_kind == NV_IMAGE_BLOCK_LINEAR);
+    CHECK(spec.layout.planes[0].pitch == 1280 && spec.layout.planes[0].padded_rows == 384);
+    CHECK(spec.layout.planes[1].pitch == 2560 && spec.layout.planes[1].padded_rows == 384);
+    CHECK(spec.layout.planes[1].offset == 1280 * 384);
+    CHECK(nv_presentation_chroma(&policy, &spec.layout) == DRM_FORMAT_RG1616);
+    surface.fourcc = DRM_FORMAT_P412;
+    CHECK(nv_presentation_default(&policy, &surface, &spec) == 0);
+    CHECK(spec.layout.fourcc == DRM_FORMAT_P412 && spec.layout.image_kind == NV_IMAGE_BLOCK_LINEAR);
+    CHECK(spec.layout.planes[0].pitch == 1280 && spec.layout.planes[1].pitch == 2560);
+    CHECK(nv_presentation_chroma(&policy, &spec.layout) == DRM_FORMAT_RG1616);
     pthread_mutex_unlock(&surface.lock);
     pthread_mutex_destroy(&surface.lock);
 }

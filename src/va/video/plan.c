@@ -62,7 +62,7 @@ static int plan_slot(const nv_picture* pic, const nv_surface* surface, const nv_
    const nv_surface_storage* published = plan->presentation_action == NV_STORAGE_SHARE ? visible_image(surface) : surface->presentation;
    if (!spec->layout.fourcc) {
       *action = current ? NV_STORAGE_DROP : NV_STORAGE_KEEP;
-   } else if (spec->layout.fourcc != surface->fourcc || !nv_layout_covers(&spec->layout, pic->coded.width, pic->coded.height)) {
+   } else if (!nv_layout_covers(&spec->layout, pic->coded.width, pic->coded.height)) {
       return -EINVAL;
    } else if (direct) {
       if (!surface_spec_matches(&plan->presentation, spec)) {

@@ -21,6 +21,7 @@ typedef struct nv_va_image {
    atomic_uint refs;
 } nv_va_image;
 
+unsigned nv_va_image_format_count(void);
 VAStatus nv_va_image_query_formats(const rm_profile* profile, VAImageFormat* format_list, int* num_formats);
 VAStatus nv_va_image_create(nv_driver* drv, const VAImageFormat* format, int width, int height, VAImage* image);
 VAStatus nv_va_image_destroy(nv_driver* drv, VAImageID image_id);

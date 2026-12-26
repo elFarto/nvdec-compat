@@ -24,6 +24,12 @@
 #ifndef DRM_FORMAT_P212
 #define DRM_FORMAT_P212 fourcc_code('P', '2', '1', '2')
 #endif
+#ifndef DRM_FORMAT_P410
+#define DRM_FORMAT_P410 fourcc_code('P', '4', '1', '0')
+#endif
+#ifndef DRM_FORMAT_P412
+#define DRM_FORMAT_P412 fourcc_code('P', '4', '1', '2')
+#endif
 #ifndef VA_FOURCC_P208
 #define VA_FOURCC_P208 VA_FOURCC('P', '2', '0', '8')
 #endif
@@ -32,6 +38,24 @@
 #endif
 #ifndef VA_FOURCC_P212
 #define VA_FOURCC_P212 VA_FOURCC('P', '2', '1', '2')
+#endif
+#ifndef VA_FOURCC_Q416
+#define VA_FOURCC_Q416 VA_FOURCC('Q', '4', '1', '6')
+#endif
+#ifndef VA_FOURCC_Y410
+#define VA_FOURCC_Y410 VA_FOURCC('Y', '4', '1', '0')
+#endif
+#ifndef VA_FOURCC_Y412
+#define VA_FOURCC_Y412 VA_FOURCC('Y', '4', '1', '2')
+#endif
+#ifndef VA_FOURCC_NV24
+#define VA_FOURCC_NV24 VA_FOURCC('N', 'V', '2', '4')
+#endif
+#ifndef VA_FOURCC_P410
+#define VA_FOURCC_P410 VA_FOURCC('P', '4', '1', '0')
+#endif
+#ifndef VA_FOURCC_P412
+#define VA_FOURCC_P412 VA_FOURCC('P', '4', '1', '2')
 #endif
 
 static unsigned visible_width = 640, visible_height = 360, frames = 36;
@@ -42,6 +66,9 @@ static uint32_t fake_va_fourcc;
 static const char *format_name = "NV12";
 static unsigned bytes_per_sample = 1;
 static unsigned chroma_height_divisor = 2;
+static unsigned planes = 2;
+static bool planar_444;
+static bool semiplanar_444;
 static bool format_initialised;
 
 /* FFmpeg 8.1 maps only planar 422H and packed Y210/Y212. Translate those
@@ -98,6 +125,65 @@ static void initialise_format(void)
         format_name = "P212";
         bytes_per_sample = 2;
         chroma_height_divisor = 1;
+    } else if (!strcmp(format, "444p")) {
+        expected_va_fourcc = VA_FOURCC_444P;
+        expected_export_va_fourcc = VA_FOURCC_444P;
+        expected_drm_fourcc = DRM_FORMAT_YUV444;
+        format_name = "444P";
+        bytes_per_sample = 1;
+        chroma_height_divisor = 1;
+        planes = 3;
+        planar_444 = true;
+    } else if (!strcmp(format, "q416-10")) {
+        expected_va_fourcc = VA_FOURCC_Q416;
+        expected_export_va_fourcc = VA_FOURCC_Q416;
+        expected_drm_fourcc = DRM_FORMAT_S416;
+        fake_va_fourcc = VA_FOURCC_Y410;
+        format_name = "Q416-10";
+        bytes_per_sample = 2;
+        chroma_height_divisor = 1;
+        planes = 3;
+        planar_444 = true;
+    } else if (!strcmp(format, "q416-12")) {
+        expected_va_fourcc = VA_FOURCC_Q416;
+        expected_export_va_fourcc = VA_FOURCC_Q416;
+        expected_drm_fourcc = DRM_FORMAT_S416;
+        fake_va_fourcc = VA_FOURCC_Y412;
+        format_name = "Q416-12";
+        bytes_per_sample = 2;
+        chroma_height_divisor = 1;
+        planes = 3;
+        planar_444 = true;
+    } else if (!strcmp(format, "nv24")) {
+        expected_va_fourcc = VA_FOURCC_NV24;
+        expected_export_va_fourcc = VA_FOURCC_NV24;
+        expected_drm_fourcc = DRM_FORMAT_NV24;
+        fake_va_fourcc = VA_FOURCC_444P;
+        format_name = "NV24";
+        bytes_per_sample = 1;
+        chroma_height_divisor = 1;
+        planes = 2;
+        semiplanar_444 = true;
+    } else if (!strcmp(format, "p410-10")) {
+        expected_va_fourcc = VA_FOURCC_P410;
+        expected_export_va_fourcc = VA_FOURCC_P410;
+        expected_drm_fourcc = DRM_FORMAT_P410;
+        fake_va_fourcc = VA_FOURCC_Y410;
+        format_name = "P410-10";
+        bytes_per_sample = 2;
+        chroma_height_divisor = 1;
+        planes = 2;
+        semiplanar_444 = true;
+    } else if (!strcmp(format, "p412-12")) {
+        expected_va_fourcc = VA_FOURCC_P412;
+        expected_export_va_fourcc = VA_FOURCC_P412;
+        expected_drm_fourcc = DRM_FORMAT_P412;
+        fake_va_fourcc = VA_FOURCC_Y412;
+        format_name = "P412-12";
+        bytes_per_sample = 2;
+        chroma_height_divisor = 1;
+        planes = 2;
+        semiplanar_444 = true;
     } else {
         fprintf(stderr, "unknown NV_TEST_FORMAT %s\n", format);
         exit(EXIT_FAILURE);
@@ -185,7 +271,7 @@ static GLuint compile_shader(GLenum type, const char *source)
 static void sample_linear(EGLImage image, unsigned plane, unsigned width,
                           unsigned height, uint8_t *actual)
 {
-    const unsigned plane_width = visible_width >> plane;
+    const unsigned plane_width = (planar_444 || semiplanar_444) ? visible_width : visible_width >> plane;
     const unsigned plane_height = plane ? visible_height / chroma_height_divisor : visible_height;
     static GLuint program;
     if (!program) {
@@ -232,7 +318,7 @@ static void sample_linear(EGLImage image, unsigned plane, unsigned width,
     CHECK(rgba);
     glReadPixels(0, 0, plane_width, plane_height, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
     CHECK(glGetError() == GL_NO_ERROR);
-    unsigned channels = plane ? 2 : 1;
+    unsigned channels = (!planar_444 && plane) ? 2 : 1;
     size_t pixels = (size_t)plane_width * plane_height;
     for (size_t i = 0; i < pixels; ++i) {
         memcpy(actual + i * channels, rgba + i * 4, channels);
@@ -246,7 +332,7 @@ static void sample_linear(EGLImage image, unsigned plane, unsigned width,
 static unsigned expected_objects(void)
 {
     const char *split = getenv("NVD_SPLIT_PLANES");
-    return !getenv("NV_TEST_LINEAR") && split && !strcmp(split, "1") ? 2 : 1;
+    return !planar_444 && !getenv("NV_TEST_LINEAR") && split && !strcmp(split, "1") ? 2 : 1;
 }
 
 static void check_plane(const VADRMPRIMESurfaceDescriptor *desc, unsigned plane)
@@ -255,13 +341,16 @@ static void check_plane(const VADRMPRIMESurfaceDescriptor *desc, unsigned plane)
     const uint64_t modifier = desc->objects[object].drm_format_modifier;
     CHECK(modifier == desc->objects[0].drm_format_modifier);
     CHECK(desc->layers[plane].num_planes == 1);
-    const unsigned plane_width = desc->width >> plane;
+    const bool full_width_444 = planar_444 || semiplanar_444;
+    const unsigned plane_width = full_width_444 ? desc->width : desc->width >> plane;
     const unsigned plane_height = plane ? desc->height / chroma_height_divisor : desc->height;
+    const unsigned visible_plane_width = full_width_444 ? visible_width : visible_width >> plane;
     const unsigned visible_plane_height = plane ? visible_height / chroma_height_divisor : visible_height;
     bool nvidia = strstr((const char *)glGetString(GL_VENDOR), "NVIDIA") != NULL;
     uint32_t uv = bytes_per_sample == 1 ? (nvidia ? DRM_FORMAT_RG88 : DRM_FORMAT_GR88)
                                         : (fourcc_mod_is_vendor(modifier, NVIDIA) ? DRM_FORMAT_RG1616 : DRM_FORMAT_GR1616);
-    uint32_t plane_format = plane ? uv : (bytes_per_sample == 1 ? DRM_FORMAT_R8 : DRM_FORMAT_R16);
+    uint32_t plane_format = planar_444 ? (bytes_per_sample == 1 ? DRM_FORMAT_R8 : DRM_FORMAT_R16)
+                                       : (plane ? uv : (bytes_per_sample == 1 ? DRM_FORMAT_R8 : DRM_FORMAT_R16));
     CHECK(desc->layers[plane].drm_format == plane_format);
     CHECK(desc->layers[plane].object_index[0] == object);
     if (desc->num_objects == 2) {
@@ -285,11 +374,12 @@ static void check_plane(const VADRMPRIMESurfaceDescriptor *desc, unsigned plane)
         fprintf(stderr, "plane %u EGL error %#x\n", plane, eglGetError());
     }
     CHECK(image);
-    size_t bytes = (size_t)visible_width * visible_height * bytes_per_sample / (plane ? chroma_height_divisor : 1);
+    const unsigned channels = (!planar_444 && plane) ? 2 : 1;
+    size_t bytes = (size_t)visible_plane_width * visible_plane_height * channels * bytes_per_sample;
     uint8_t *actual = malloc(bytes), *expected = malloc(bytes);
     CHECK(actual && expected);
     glPixelStorei(GL_PACK_ALIGNMENT, 1);
-    if (modifier == DRM_FORMAT_MOD_LINEAR) {
+    if (modifier == DRM_FORMAT_MOD_LINEAR && (!planar_444 || bytes_per_sample == 1)) {
         sample_linear(image, plane, plane_width, plane_height, actual);
     } else {
         GLuint texture;
@@ -307,8 +397,8 @@ static void check_plane(const VADRMPRIMESurfaceDescriptor *desc, unsigned plane)
                                GL_TEXTURE_2D, texture, 0);
         CHECK(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
 
-        glReadPixels(0, 0, visible_width >> plane, visible_plane_height,
-                     plane ? GL_RG : GL_RED,
+        glReadPixels(0, 0, visible_plane_width, visible_plane_height,
+                     channels == 2 ? GL_RG : GL_RED,
                      bytes_per_sample == 2 ? GL_UNSIGNED_SHORT : GL_UNSIGNED_BYTE,
                      actual);
         CHECK(glGetError() == GL_NO_ERROR);
@@ -367,6 +457,51 @@ static void publish_target(VADisplay dpy, VASurfaceID id)
     early[published++].id = id;
 }
 
+static void check_readback(VADisplay dpy, VASurfaceID id, const VADRMPRIMESurfaceDescriptor *desc)
+{
+    VAImageFormat fmt = {
+        .fourcc = expected_export_va_fourcc,
+        .byte_order = VA_LSB_FIRST,
+    };
+    VAImage image;
+    CHECK(vaCreateImage(dpy, &fmt, visible_width, visible_height, &image) == VA_STATUS_SUCCESS);
+    CHECK(image.num_planes == planes);
+    CHECK(vaGetImage(dpy, id, 0, 0, visible_width, visible_height, image.image_id) == VA_STATUS_SUCCESS);
+    void *data = NULL;
+    CHECK(vaMapBuffer(dpy, image.buf, &data) == VA_STATUS_SUCCESS && data);
+    uint8_t *expected = malloc((size_t)visible_width * visible_height * 6 * bytes_per_sample);
+    CHECK(expected);
+    for (unsigned plane = 0; plane < planes; ++plane) {
+        const bool full_width = planar_444 || semiplanar_444;
+        const unsigned plane_width = full_width ? visible_width : (plane ? visible_width >> 1 : visible_width);
+        const unsigned channels = (!planar_444 && plane) ? 2 : 1;
+        const unsigned rows = plane ? visible_height / chroma_height_divisor : visible_height;
+        size_t row_bytes = (size_t)plane_width * channels * bytes_per_sample;
+        size_t plane_bytes = row_bytes * rows;
+        CHECK(desc->layers[plane].num_planes == 1);
+        if (plane == 0 || planar_444) {
+            CHECK(desc->layers[plane].drm_format == (bytes_per_sample == 1 ? DRM_FORMAT_R8 : DRM_FORMAT_R16));
+        } else {
+            CHECK(desc->layers[plane].drm_format == (bytes_per_sample == 1 ? DRM_FORMAT_RG88 : DRM_FORMAT_RG1616) ||
+                  desc->layers[plane].drm_format == (bytes_per_sample == 1 ? DRM_FORMAT_GR88 : DRM_FORMAT_GR1616));
+        }
+        CHECK(desc->layers[plane].object_index[0] == 0);
+        CHECK(desc->layers[plane].pitch[0] >= row_bytes);
+        CHECK(image.pitches[plane] >= row_bytes);
+        CHECK(fread(expected, 1, plane_bytes, reference) == plane_bytes);
+        for (unsigned row = 0; row < rows; ++row) {
+            const uint8_t *actual = (const uint8_t *)data + image.offsets[plane] + (size_t)row * image.pitches[plane];
+            if (memcmp(actual, expected + (size_t)row * row_bytes, row_bytes)) {
+                fprintf(stderr, "frame %u plane %u row %u pixel mismatch\n", frame, plane, row);
+                exit(EXIT_FAILURE);
+            }
+        }
+    }
+    free(expected);
+    CHECK(vaUnmapBuffer(dpy, image.buf) == VA_STATUS_SUCCESS);
+    CHECK(vaDestroyImage(dpy, image.image_id) == VA_STATUS_SUCCESS);
+}
+
 VAStatus vaExportSurfaceHandle(VADisplay dpy, VASurfaceID id, uint32_t type,
                                uint32_t flags, void *descriptor)
 {
@@ -380,7 +515,7 @@ VAStatus vaExportSurfaceHandle(VADisplay dpy, VASurfaceID id, uint32_t type,
     CHECK(type == VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2);
     VADRMPRIMESurfaceDescriptor view = *(VADRMPRIMESurfaceDescriptor *)descriptor;
     const VADRMPRIMESurfaceDescriptor *desc = &view;
-    CHECK(desc->fourcc == expected_export_va_fourcc && desc->num_layers == 2);
+    CHECK(desc->fourcc == expected_export_va_fourcc && desc->num_layers == planes);
     if (!frame && getenv("NV_TEST_VIDEO")) {
         CHECK(sscanf(getenv("NV_TEST_VIDEO"), "%ux%ux%u", &visible_width,
                      &visible_height, &frames) == 3);
@@ -415,7 +550,7 @@ VAStatus vaExportSurfaceHandle(VADisplay dpy, VASurfaceID id, uint32_t type,
             CHECK(first->layers[0].offset[plane] == desc->layers[plane].offset[0]);
         }
     }
-    if (getenv("NV_TEST_LINEAR")) {
+    if (getenv("NV_TEST_LINEAR") || planar_444) {
         CHECK(desc->objects[0].drm_format_modifier == DRM_FORMAT_MOD_LINEAR);
     } else {
         CHECK(fourcc_mod_is_vendor(desc->objects[0].drm_format_modifier, NVIDIA));
@@ -424,14 +559,25 @@ VAStatus vaExportSurfaceHandle(VADisplay dpy, VASurfaceID id, uint32_t type,
     if (!frame) {
         initialise();
     }
-    CHECK(eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, context));
-    if (!frame) {
-        fprintf(stderr, "EGL renderer %s, modifier %#llx\n", glGetString(GL_RENDERER),
-                (unsigned long long)desc->objects[0].drm_format_modifier);
+    if (planar_444 && bytes_per_sample == 2) {
+        check_readback(dpy, id, desc);
+    } else {
+        if (semiplanar_444) {
+            fpos_t saved;
+            CHECK(fgetpos(reference, &saved) == 0);
+            check_readback(dpy, id, desc);
+            CHECK(fsetpos(reference, &saved) == 0);
+        }
+        CHECK(eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, context));
+        if (!frame) {
+            fprintf(stderr, "EGL renderer %s, modifier %#llx\n", glGetString(GL_RENDERER),
+                    (unsigned long long)desc->objects[0].drm_format_modifier);
+        }
+        for (unsigned plane = 0; plane < planes; ++plane) {
+            check_plane(desc, plane);
+        }
+        CHECK(eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT));
     }
-    check_plane(desc, 0);
-    check_plane(desc, 1);
-    CHECK(eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT));
     if (++frame == frames) {
         CHECK(!mixed_sizes() || seen_sizes == 3);
         CHECK(fgetc(reference) == EOF && feof(reference));
@@ -483,11 +629,26 @@ VAStatus vaQuerySurfaceAttributes(VADisplay dpy, VAConfigID config,
     CHECK(real);
     VAStatus status = real(dpy, config, attrib_list, num_attribs);
     if (status == VA_STATUS_SUCCESS && attrib_list && fake_va_fourcc) {
-        for (unsigned i = 0; i < *num_attribs; ++i) {
-            if (attrib_list[i].type == VASurfaceAttribPixelFormat &&
-                attrib_list[i].value.type == VAGenericValueTypeInteger &&
-                (uint32_t)attrib_list[i].value.value.i == expected_va_fourcc) {
-                attrib_list[i].value.value.i = (int)fake_va_fourcc;
+        if (planar_444 || semiplanar_444) {
+            unsigned out = 0;
+            for (unsigned i = 0; i < *num_attribs; ++i) {
+                if (attrib_list[i].type == VASurfaceAttribPixelFormat) {
+                    if (attrib_list[i].value.type != VAGenericValueTypeInteger ||
+                        (uint32_t)attrib_list[i].value.value.i != expected_va_fourcc) {
+                        continue;
+                    }
+                    attrib_list[i].value.value.i = (int)fake_va_fourcc;
+                }
+                attrib_list[out++] = attrib_list[i];
+            }
+            *num_attribs = out;
+        } else {
+            for (unsigned i = 0; i < *num_attribs; ++i) {
+                if (attrib_list[i].type == VASurfaceAttribPixelFormat &&
+                    attrib_list[i].value.type == VAGenericValueTypeInteger &&
+                    (uint32_t)attrib_list[i].value.value.i == expected_va_fourcc) {
+                    attrib_list[i].value.value.i = (int)fake_va_fourcc;
+                }
             }
         }
     }

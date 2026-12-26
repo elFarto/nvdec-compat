@@ -100,7 +100,9 @@ advertised when the hardware reports 4:2:0 support, the required NV12/P010/P012
 surface formats exist, and the measured capability depth permits them.
 `VAProfileHEVCMain422_10` and `VAProfileHEVCMain422_12` are additionally
 advertised on the Blackwell profile when P208/NV16, P210 and P212 surface
-formats are available. HEVC 4:4:4 profiles stay unadvertised.
+formats are available. `VAProfileHEVCMain444`, `VAProfileHEVCMain444_10` and
+`VAProfileHEVCMain444_12` are advertised on Blackwell when the 4:4:4 chroma
+capability and matching 4:4:4 surface formats are present.
 
 The VA surface names for 4:2:2 are semiplanar: P208/NV16 for 8 bit, P210 for
 10 bit and P212 for 12 bit. libva does not define the P210/P212 VA FourCC
@@ -108,6 +110,37 @@ macros, so the driver carries guarded local definitions. Installed libdrm
 headers may also omit `DRM_FORMAT_P212`; the local fallback matches
 `nvidia-drm-format.h`. P212 uses the same 16-bit container and full-height
 UV layout as P210 with 12 valid MSBs.
+
+HEVC 4:4:4 surfaces are available in both planar and native semiplanar VA
+formats. Planar `VA_FOURCC_444P` maps to `DRM_FORMAT_YUV444` (three R8 planes)
+for 8 bit, and libva's 16-bit `VA_FOURCC_Q416` maps to `DRM_FORMAT_S416`
+(three R16 planes, MSB-aligned 10/12-bit samples in 16-bit words) for the
+high-depth profiles. Guarded local `VA_FOURCC_NV24`, `VA_FOURCC_P410` and
+`VA_FOURCC_P412` definitions expose NVDEC's native two-plane layout directly:
+luma plus interleaved UV in `DRM_FORMAT_NV24` for 8 bit and NVIDIA's guarded
+`DRM_FORMAT_P410`/`P412` for 10/12 bit, with the interleaved chroma plane at
+full width and its own stride.
+
+NVDEC reconstructs 4:4:4 as two semiplanar planes. When a client requests
+NV24/P410/P412 on the same GPU, decode, prediction references and the native
+block-linear presentation allocation share the same storage, so the surface is
+zero-copy decodable and exportable. For planar 444P/Q416 surfaces, or when a
+semiplanar surface cannot be decoded directly (for example linear or
+cross-GPU presentation), the backend keeps a private block-linear semiplanar
+reconstruction and uses the copy engine to transfer same-format semiplanar
+planes or split UV into planar U and V with component remap. The planar copy
+path requires a linear destination; imported tiled planar 4:4:4 presentation
+surfaces are refused. The frontend accepts planar or semiplanar 4:4:4 surfaces
+as references and the backend checks that they share the same reconstruction
+layout, so mixed planar/NV24/P410/P412 reference pools can stay zero-copy.
+Descriptor traces set `reserved7` to 2, 5 and 8 for
+8/10/12-bit 4:4:4 (the previous 4:2:2 formula plus one), `framestride[1]` to
+the interleaved chroma stride in samples, and, for high-depth 4:4:4, size the
+SAO/intra scratch stride as `1.5 * luma pitch + 8` bytes. S416 composed export
+uses `DRM_FORMAT_S416` with three R16 layers in the separate-layer form;
+NV24/P410/P412 composed exports use the native format and their separate-layer
+forms use `R8`/`RG88` or `R16`/`RG1616` (or the GR variants for linear
+NVIDIA/foreign consumers).
 
 P012 surfaces are still advertised through surface attributes, but
 `vaExportSurfaceHandle` describes them with the P016 FourCC and composed layer
@@ -133,8 +166,27 @@ hardware script therefore preloads a test-only probe that advertises the
 corresponding 422H/Y210/Y212 names to FFmpeg and translates the requested
 pixel-format attribute back to P208/P210/P212 at `vaCreateSurfaces`. The
 exported descriptor and sampled P208/P210/P212 planes remain the driver's
-native output. The script skips its 4:2:2 fixtures when `vainfo` does not
-report `VAProfileHEVCMain422_10`; set `NV_TEST_HIGH_422=1` to force them.
-Interlaced/field pictures, long-term references, tiles, and 4:4:4 remain
-unimplemented or unadvertised; WPP is accepted but not exercised by a
-dedicated fixture.
+native output. For 4:4:4 the probe similarly translates 444P/Q416 and
+NV24/P410/P412 through FFmpeg-visible names. It compares 8-bit planar 444P
+through separate R8 EGL imports; NV24/P410/P412 through both exact
+`vaGetImage` readback and separate-layer EGL imports (`R8`+`RG88` or
+`R16`+`RG1616`); and high-depth planar Q416 through exact `vaGetImage`
+plane readback. The script skips its 4:2:2 fixtures when `vainfo` does not
+report `VAProfileHEVCMain422_10`, and its 4:4:4 fixtures when
+`VAProfileHEVCMain444` is absent; set `NV_TEST_HIGH_422=1` or
+`NV_TEST_MAIN444=1` to force them. Native EGL does not advertise the combined
+S416 format or planar YUV444 on all tested stacks. Firefox's VA-API surface
+importer currently accepts only NV12, YV12, P010 and P016, so Firefox playback
+does not import these 4:4:4 surfaces zero-copy; the 4:4:4 formats target
+direct VA-API and EGL clients. Interlaced/field pictures, long-term references
+and tiles remain unimplemented or unadvertised; WPP is accepted but not
+exercised by a dedicated fixture.
+
+Verified on RTX 5070, driver 620.85.02: 24-frame 640×360 Main 4:4:4 8-bit
+(444P and NV24) and 10-bit (Q416 and P410) streams with B pictures and
+multiple references, 12-frame 12-bit (Q416 and P412) streams, and a 398×258
+10-bit P410 stream matched FFmpeg software output exactly across all planes.
+The NV24/P410/P412 runs used the native block-linear vendor modifier for the
+zero-copy decode/presentation storage, imported as separate EGL layers and
+also compared through exact `vaGetImage` readback. The 398×258 fixtures cover
+both native P410 and planar Q416 output.

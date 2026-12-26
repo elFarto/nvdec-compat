@@ -634,7 +634,7 @@ void nv_va_init_vtable(VADriverContextP ctx, nv_driver* drv) {
    ctx->max_entrypoints = 1;
    ctx->max_attributes = VAConfigAttribTypeMax;
    ctx->max_display_attributes = 1;
-   ctx->max_image_formats = 6; /* NV12, P010, P012, P208, P210, P212 */
+   ctx->max_image_formats = (int)nv_va_image_format_count();
    ctx->max_subpic_formats = 1;
    ctx->str_vendor = "VA-API NVDEC driver";
    *ctx->vtable = nv_vtable;

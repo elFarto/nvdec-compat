@@ -61,11 +61,33 @@ int nvdec_plan_semiplanar(const nv_decoder* dec, const nv_picture* pic, const nv
    } else if (layout->image_kind != NV_IMAGE_LINEAR || (dst->memory_flags & RM_MEMORY_BLOCK_LINEAR) || layout->modifier != DRM_FORMAT_MOD_LINEAR) {
       return -ENOTSUP;
    }
-   if (fourcc != DRM_FORMAT_NV12 || !nv_copy_supports_nv12(&dec->dev->profile, dst)) {
+   if (!(fourcc == DRM_FORMAT_NV12 || nv_format_is_444_semiplanar(fourcc)) || !nv_copy_supports_semiplanar(&dec->dev->profile, dst)) {
       return -ENOTSUP;
    }
    nv_surface_alloc private;
    if (nv_decode_private_layout(layout->width, layout->height, fourcc, &private)) {
+      return -ENOTSUP;
+   }
+   *out = (nv_decode_plan){
+       .reconstruction = private,
+       .output = NV_OUTPUT_COPY,
+   };
+   return 0;
+}
+
+int nvdec_plan_444(const nv_decoder* dec, const nv_picture* pic, const nv_surface_alloc* dst, const nv_surface_alloc* display_dst,
+                   uint8_t bit_depth, nv_decode_plan* out) {
+   if (!dec || !pic || !dst || !out || display_dst) {
+      return -ENOTSUP;
+   }
+   uint32_t surface_fourcc = nv_fourcc_for_444_surface_depth(bit_depth);
+   uint32_t decode_fourcc = nv_fourcc_for_444_decode_depth(bit_depth);
+   if (!surface_fourcc || !decode_fourcc || dst->layout.fourcc != surface_fourcc ||
+       !nv_layout_covers(&dst->layout, pic->coded.width, pic->coded.height) || !nv_copy_supports_444_planar(&dec->dev->profile, dst)) {
+      return -ENOTSUP;
+   }
+   nv_surface_alloc private;
+   if (nv_decode_private_layout(dst->layout.width, dst->layout.height, decode_fourcc, &private)) {
       return -ENOTSUP;
    }
    *out = (nv_decode_plan){

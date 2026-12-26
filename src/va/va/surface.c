@@ -34,6 +34,10 @@ static const nv_va_fourcc_map va_fourcc_map[] = {
     {VA_FOURCC_P212, DRM_FORMAT_P212},
     {VA_FOURCC_I420, DRM_FORMAT_YUV420},
     {VA_FOURCC_444P, DRM_FORMAT_YUV444},
+    {VA_FOURCC_Q416, DRM_FORMAT_S416},
+    {VA_FOURCC_NV24, DRM_FORMAT_NV24},
+    {VA_FOURCC_P410, DRM_FORMAT_P410},
+    {VA_FOURCC_P412, DRM_FORMAT_P412},
 };
 
 struct nv_va_surface_error_slot {
@@ -57,7 +61,7 @@ static bool rt_format_matches(uint32_t format, const nv_format* candidate) {
    }
    bool is_420 = candidate->planes[1].x_divisor == 2 && candidate->planes[1].y_divisor == 2;
    bool is_422 = candidate->planes[1].x_divisor == 2 && candidate->planes[1].y_divisor == 1;
-   bool is_444 = candidate->plane_count >= 3 && candidate->planes[1].x_divisor == 1 && candidate->planes[1].y_divisor == 1;
+   bool is_444 = candidate->planes[1].x_divisor == 1 && candidate->planes[1].y_divisor == 1;
    switch (format) {
       case VA_RT_FORMAT_YUV420:
          return candidate->bit_depth == 8 && is_420;
@@ -70,13 +74,13 @@ static bool rt_format_matches(uint32_t format, const nv_format* candidate) {
       case VA_RT_FORMAT_YUV422_10:
          return candidate->bit_depth == 10 && is_422;
       case VA_RT_FORMAT_YUV444_10:
-         return candidate->bit_depth == 10 && is_444;
+         return (candidate->bit_depth == 10 || candidate->fourcc == DRM_FORMAT_S416) && is_444;
       case VA_RT_FORMAT_YUV420_12:
          return candidate->bit_depth == 12 && is_420;
       case VA_RT_FORMAT_YUV422_12:
          return candidate->bit_depth == 12 && is_422;
       case VA_RT_FORMAT_YUV444_12:
-         return candidate->bit_depth == 12 && is_444;
+         return (candidate->bit_depth == 12 || candidate->fourcc == DRM_FORMAT_S416) && is_444;
       default:
          return false;
    }
@@ -788,7 +792,7 @@ static bool frontend_supports_fourcc(const nv_va_codec_ops* ops, const nv_decode
    if (!va_fourcc || !ops || !ops->surface_attributes) {
       return false;
    }
-   VASurfaceAttrib attrs[8];
+   VASurfaceAttrib attrs[16];
    unsigned count = sizeof attrs / sizeof *attrs;
    if (ops->surface_attributes(caps, attrs, &count) != VA_STATUS_SUCCESS) {
       return false;

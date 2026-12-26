@@ -60,11 +60,24 @@ static void hevc_nvdec_close(nv_decoder* dec) {
    nv_decoder_release(dec);
 }
 
+static uint32_t hevc_decode_fourcc(const nv_picture_hevc* pic) {
+   if (pic->chroma_format_idc == 3) {
+      return nv_fourcc_for_444_decode_depth(pic->bit_depth);
+   }
+   return pic->chroma_format_idc == 2 ? nv_fourcc_for_422_depth(pic->bit_depth) : nv_fourcc_for_420_depth(pic->bit_depth);
+}
+
 static int hevc_nvdec_plan(const nv_decoder* dec, const nv_picture* picture, const nv_surface_alloc* dst, const nv_surface_alloc* display_dst,
                            nv_decode_plan* out) {
    const nv_picture_hevc* pic = (const nv_picture_hevc*)picture;
-   uint32_t fourcc = pic->chroma_format_idc == 2 ? nv_fourcc_for_422_depth(pic->bit_depth) : nv_fourcc_for_420_depth(pic->bit_depth);
-   return nvdec_plan_semiplanar(dec, picture, dst, display_dst, fourcc, out);
+   uint32_t decode_fourcc = hevc_decode_fourcc(pic);
+   if (pic->chroma_format_idc == 3) {
+      if (dst->layout.fourcc == decode_fourcc) {
+         return nvdec_plan_semiplanar(dec, picture, dst, display_dst, decode_fourcc, out);
+      }
+      return nvdec_plan_444(dec, picture, dst, display_dst, pic->bit_depth, out);
+   }
+   return nvdec_plan_semiplanar(dec, picture, dst, display_dst, decode_fourcc, out);
 }
 
 static void fill_ref_list(uint8_t out[16], const uint8_t* list, unsigned active, const unsigned* slots, unsigned ref_count) {
@@ -152,19 +165,23 @@ static int hevc_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const n
       return -EINVAL;
    }
    unsigned width = pic->setup.pic_width_in_luma_samples, height = pic->setup.pic_height_in_luma_samples;
-   uint32_t fourcc = pic->chroma_format_idc == 2 ? nv_fourcc_for_422_depth(pic->bit_depth) : nv_fourcc_for_420_depth(pic->bit_depth);
+   bool is_444 = pic->chroma_format_idc == 3;
+   uint32_t fourcc = hevc_decode_fourcc(pic);
    if (!width || !height || !fourcc || layout->fourcc != fourcc || !pic->tile_width_ctbs || !pic->tile_height_ctbs) {
       return -EINVAL;
    }
    unsigned bytes_per_sample = pic->bit_depth > 8 ? 2 : 1;
    const nv_plane *y = &layout->planes[0], *uv = &layout->planes[1];
-   if (y->offset || uv->pitch != y->pitch || !y->pitch || (y->pitch % bytes_per_sample) || (y->pitch & 63) || (uv->offset & (UNIT - 1)) ||
-       uv->offset > layout->image_size || layout->image_size > layout->allocation_size) {
+   if (y->offset || (!is_444 && uv->pitch != y->pitch) || !y->pitch || (y->pitch % bytes_per_sample) || (y->pitch & 63) ||
+       !uv->pitch || (uv->pitch % bytes_per_sample) || (uv->pitch & 63) || uv->pitch < y->pitch || (uv->offset & (UNIT - 1)) ||
+       uv->offset > layout->image_size || (uint64_t)uv->pitch * uv->padded_rows > layout->image_size - uv->offset ||
+       layout->image_size > layout->allocation_size) {
       return -EINVAL;
    }
    uint64_t stride_bytes = y->pitch;
    uint64_t stride_samples = stride_bytes / bytes_per_sample;
-   if (stride_samples > UINT32_MAX) {
+   uint64_t chroma_stride_samples = uv->pitch / bytes_per_sample;
+   if (stride_samples > UINT32_MAX || chroma_stride_samples > UINT32_MAX) {
       return -EINVAL;
    }
 
@@ -174,8 +191,11 @@ static int hevc_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const n
    uint64_t sao_units = 76ull * rows32;
    uint64_t bsd_units = 684ull * rows32;
    uint64_t flt_units = 703ull * rows32;
-   uint64_t sao_above_units = rows32 * (705ull + stride_bytes / 8);
-   uint64_t intra_units = sao_above_units + rows32 * (stride_bytes / 16);
+   /* CUVID traces for high-bit-depth 4:4:4 size the scratch stride as
+    * 1.5 * luma pitch + 8 bytes. */
+   uint64_t scratch_stride = is_444 && bytes_per_sample > 1 ? stride_bytes * 3 / 2 + 8 : stride_bytes;
+   uint64_t sao_above_units = rows32 * (705ull + scratch_stride / 8);
+   uint64_t intra_units = sao_above_units + rows32 * (scratch_stride / 16);
    uint64_t aux4dc_units = intra_units + UNIT;
    if (!col_units || !rows32 || !stride_bytes || col_units > UINT32_MAX || sao_units > UINT32_MAX || bsd_units > UINT32_MAX ||
        flt_units > UINT32_MAX || sao_above_units > UINT32_MAX || intra_units > UINT32_MAX || aux4dc_units > UINT32_MAX) {
@@ -222,15 +242,17 @@ static int hevc_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const n
    p.tileformat = 1;
    p.sw_start_code_e = 1;
    p.disp_output_mode = 0;
-   p.framestride[0] = p.framestride[1] = (uint32_t)stride_samples;
+   p.framestride[0] = (uint32_t)stride_samples;
+   p.framestride[1] = (uint32_t)chroma_stride_samples;
    p.colMvBuffersize = (uint32_t)col_units;
    p.HevcSaoBufferOffset = (uint32_t)sao_units;
    p.HevcBsdCtrlOffset = (uint32_t)bsd_units;
    p.v1.hevc_main10_444_ext.HevcFltAboveOffset = (uint32_t)flt_units;
    p.v1.hevc_main10_444_ext.HevcSaoAboveOffset = (uint32_t)sao_above_units;
    p.reserved6 = pic->bit_depth == 8 ? profile->video.native_nv12 : (profile->video.extended_setup ? 2 : 0);
-   /* Values from CUVID traces: base depth code for 4:2:0, plus one for 4:2:2. */
-   p.reserved7 = (uint16_t)(3 * (pic->bit_depth - 8) / 2 + (pic->chroma_format_idc == 2 ? 1 : 0));
+   /* Values from CUVID traces: base depth code for 4:2:0, plus one for
+    * 4:2:2 and two for 4:4:4. */
+   p.reserved7 = (uint16_t)(3 * (pic->bit_depth - 8) / 2 + (pic->chroma_format_idc > 0 ? pic->chroma_format_idc - 1 : 0));
    p.pattern_id = 0;
    p.v3.slice_ec_mv_type = 1;
    p.v3.slice_ec_slice_type = p.IDR_picture_flag ? 1 : 0;

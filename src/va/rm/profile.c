@@ -44,7 +44,8 @@ static const uint32_t formats_modern[] = {
 
 static const uint32_t formats_blackwell[] = {
     DRM_FORMAT_NV12, DRM_FORMAT_NV21, DRM_FORMAT_NV16, DRM_FORMAT_NV61, DRM_FORMAT_P010, DRM_FORMAT_P012,
-    DRM_FORMAT_P016, DRM_FORMAT_P210, DRM_FORMAT_P212, DRM_FORMAT_YUV420, DRM_FORMAT_YUV444,
+    DRM_FORMAT_P016, DRM_FORMAT_P210, DRM_FORMAT_P212, DRM_FORMAT_NV24, DRM_FORMAT_P410, DRM_FORMAT_P412,
+    DRM_FORMAT_YUV420, DRM_FORMAT_YUV444, DRM_FORMAT_S416,
 };
 
 #define NV_ARRAY_SIZE(a) (sizeof(a) / sizeof *(a))
@@ -191,6 +192,7 @@ static const profile_path profile_paths[] = {
                         .extended_setup = true,
                         .vp9_firmware_parser = true,
                         .chroma_422 = true,
+                        .chroma_444 = true,
                     },
                 .surface_fourccs = formats_blackwell,
                 .surface_fourcc_count = NV_ARRAY_SIZE(formats_blackwell),

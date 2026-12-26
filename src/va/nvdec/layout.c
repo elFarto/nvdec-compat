@@ -12,16 +12,17 @@ static bool decode_two_plane_layout(const nv_picture* pic, const nv_surface_allo
    const nv_plane *y = &layout->planes[0], *uv = &layout->planes[1];
    const nv_format* format = nv_format_find(layout->fourcc);
    bool fourcc_ok = yuv_formats ? format && nv_format_is_yuv_semiplanar(layout->fourcc) : layout->fourcc == DRM_FORMAT_NV12;
+   bool is_444 = nv_format_is_444_semiplanar(layout->fourcc);
    if (!dst->exportable || !fourcc_ok || layout->plane_count != 2 || layout->object_count != 1 || y->object_index || uv->object_index ||
        !pic->coded.width || !pic->coded.height || layout->allocation_size > UINT32_MAX || !nv_layout_covers(layout, pic->coded.width, pic->coded.height) ||
-       !layout->width || !layout->height || y->offset || !y->pitch || uv->pitch != y->pitch) {
+       !layout->width || !layout->height || y->offset || !y->pitch || (!is_444 && uv->pitch != y->pitch)) {
       return false;
    }
    const nv_plane_format* yf = &format->planes[0];
    const nv_plane_format* uvf = &format->planes[1];
    uint64_t y_row_bytes = (uint64_t)decode_ceil_div(layout->width, yf->x_divisor) * yf->channels * yf->bytes_per_channel;
    uint64_t uv_row_bytes = (uint64_t)decode_ceil_div(layout->width, uvf->x_divisor) * uvf->channels * uvf->bytes_per_channel;
-   if (y->pitch < y_row_bytes || y->pitch < uv_row_bytes || y->padded_rows < layout->height ||
+   if (y->pitch < y_row_bytes || uv->pitch < uv_row_bytes || y->padded_rows < layout->height ||
        uv->padded_rows < decode_ceil_div(layout->height, uvf->y_divisor)) {
       return false;
    }
@@ -34,8 +35,9 @@ static bool decode_two_plane_layout(const nv_picture* pic, const nv_surface_allo
    return true;
 }
 
-/* The two-plane backends use one pitch for a contiguous 4:2:0 or 4:2:2 pair.
- * Validate the candidate before deriving private offsets or allocating memory. */
+/* Two-plane semiplanar backends use one pitch for 4:2:0 and 4:2:2; 4:4:4
+ * chroma is interleaved at full width and has its own pitch. Validate the
+ * candidate before deriving private offsets or allocating memory. */
 bool nv_decode_nv12_layout(const nv_picture* pic, const nv_surface_alloc* dst) {
    return decode_two_plane_layout(pic, dst, false);
 }
@@ -48,6 +50,15 @@ int nv_decode_private_layout(uint32_t width, uint32_t height, uint32_t fourcc, n
    if (!out || !width || !height) {
       return -EINVAL;
    }
+   uint32_t build_height = height;
+   if (nv_format_is_444_semiplanar(fourcc)) {
+      /* Match the native tiled presentation row padding so planar and
+       * semiplanar 4:4:4 surfaces can share reference geometry. */
+      if (height > UINT32_MAX - 63u) {
+         return -EOVERFLOW;
+      }
+      build_height = (height + 63u) & ~63u;
+   }
    nv_layout_params params = {
        .pitch_alignment = 64,
        .row_alignment = 32,
@@ -59,10 +70,11 @@ int nv_decode_private_layout(uint32_t width, uint32_t height, uint32_t fourcc, n
        .alignment = 65536,
        .memory_flags = RM_MEMORY_IMAGE | RM_MEMORY_PERSISTENT | RM_MEMORY_CONTIGUOUS | RM_MEMORY_IGNORE_BANK | RM_MEMORY_BLOCK_LINEAR,
    };
-   int rc = nv_layout_build(&params, width, height, fourcc, &req.layout);
+   int rc = nv_layout_build(&params, width, build_height, fourcc, &req.layout);
    if (rc) {
       return rc;
    }
+   req.layout.height = height;
    req.layout.image_kind = NV_IMAGE_BLOCK_LINEAR;
    req.layout.gob_height = 1;
    req.layout.modifier = DRM_FORMAT_MOD_INVALID;
@@ -91,8 +103,13 @@ nv_surface_alloc nv_decode_private_image(const nv_layout* layout, enum nv_image_
 }
 
 /* The NV12 packets program one set of pitches and field offsets for
- * the reconstruction and every prediction slot. */
+ * the reconstruction and every prediction slot. Private reconstructions
+ * carry DRM_FORMAT_MOD_INVALID because they are never exported; they still
+ * use the same two-GOB block layout as an equivalent native presentation
+ * allocation. */
 bool nv_decode_matching_reference(const nv_surface_alloc* target, const nv_surface_alloc* ref) {
+   bool modifiers_match = ref->layout.modifier == target->layout.modifier || ref->layout.modifier == DRM_FORMAT_MOD_INVALID ||
+                          target->layout.modifier == DRM_FORMAT_MOD_INVALID;
    return ref->kind == target->kind && ref->layout.image_kind == target->layout.image_kind && ref->layout.gob_height == target->layout.gob_height &&
-          ref->layout.modifier == target->layout.modifier && nv_layout_same_geometry(&ref->layout, &target->layout);
+          modifiers_match && nv_layout_same_geometry(&ref->layout, &target->layout);
 }

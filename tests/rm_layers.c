@@ -51,6 +51,7 @@
 #include "rm/memory.h"
 #include "rm/profile.h"
 #include "rm/semaphore.h"
+#include "video/hevc.h"
 #include "video/surface.h"
 #include "video/submit.h"
 #include "rm/transport.h"
@@ -415,6 +416,21 @@ static int test_layout(void)
     CHECK(p212 && p212->plane_count == 2 && p212->bit_depth == 12 &&
           p212->container_bits == 16 && p212->planes[1].x_divisor == 2 &&
           p212->planes[1].y_divisor == 1);
+    const nv_format *nv24 = nv_format_find(DRM_FORMAT_NV24);
+    CHECK(nv24 && nv24->plane_count == 2 && nv24->bit_depth == 8 &&
+          nv24->planes[1].channels == 2 && nv24->planes[1].x_divisor == 1 &&
+          nv24->planes[1].y_divisor == 1);
+    const nv_format *p410 = nv_format_find(DRM_FORMAT_P410);
+    const nv_format *p412 = nv_format_find(DRM_FORMAT_P412);
+    CHECK(p410 && p410->plane_count == 2 && p410->bit_depth == 10 && p410->container_bits == 16);
+    CHECK(p412 && p412->plane_count == 2 && p412->bit_depth == 12 && p412->container_bits == 16);
+    CHECK(nv_fourcc_for_444_decode_depth(8) == DRM_FORMAT_NV24);
+    CHECK(nv_fourcc_for_444_decode_depth(10) == DRM_FORMAT_P410);
+    CHECK(nv_fourcc_for_444_decode_depth(12) == DRM_FORMAT_P412);
+    CHECK(nv_fourcc_for_444_surface_depth(8) == DRM_FORMAT_YUV444);
+    CHECK(nv_fourcc_for_444_surface_depth(10) == DRM_FORMAT_S416);
+    CHECK(nv_fourcc_for_444_surface_depth(12) == DRM_FORMAT_S416);
+    CHECK(nv_format_is_444_semiplanar(DRM_FORMAT_NV24) && nv_format_is_444_planar(DRM_FORMAT_YUV444));
     CHECK(nv_format_find(0xdeadbeef) == NULL);
     size_t format_count = 0;
     CHECK(nv_format_table(&format_count) != NULL && format_count >= 10);
@@ -457,6 +473,13 @@ static int test_layout(void)
     CHECK(layout.planes[1].pitch == 1280 && layout.planes[1].padded_rows == 384);
     CHECK(layout.planes[1].offset == 0x78000 && layout.image_size == 0xf0000);
     CHECK(layout.allocation_size == 0xf0000);
+    CHECK_RC(nv_layout_build(&tiled, 640, 384, DRM_FORMAT_NV24, &layout));
+    CHECK(layout.planes[0].pitch == 640 && layout.planes[0].padded_rows == 384);
+    CHECK(layout.planes[1].pitch == 1280 && layout.planes[1].padded_rows == 384);
+    CHECK(layout.planes[1].offset == 245760 && layout.image_size == 737280);
+    CHECK_RC(nv_layout_build(&tiled, 640, 384, DRM_FORMAT_P410, &layout));
+    CHECK(layout.planes[0].pitch == 1280 && layout.planes[1].pitch == 2560);
+    CHECK(layout.planes[1].offset == 491520 && layout.image_size == 1474560);
     nv_layout invalid = layout;
     invalid.image_size = invalid.allocation_size + 1;
     CHECK(!nv_layout_valid(&invalid));
@@ -484,8 +507,13 @@ static int test_profile_and_backend(void)
     CHECK(profile.virtual_ranges);
     CHECK(profile.video_version == 11);
     CHECK(profile.video.chroma_422);
-    CHECK(profile.surface_fourcc_count == 11);
+    CHECK(profile.video.chroma_444);
+    CHECK(profile.surface_fourcc_count == 15);
     CHECK(rm_profile_supports_fourcc(&profile, DRM_FORMAT_P212));
+    CHECK(rm_profile_supports_fourcc(&profile, DRM_FORMAT_S416));
+    CHECK(rm_profile_supports_fourcc(&profile, DRM_FORMAT_NV24));
+    CHECK(rm_profile_supports_fourcc(&profile, DRM_FORMAT_P410));
+    CHECK(rm_profile_supports_fourcc(&profile, DRM_FORMAT_P412));
     CHECK(profile.max_surface_width == 8192);
 
     ampere_caps(&caps);
@@ -494,6 +522,7 @@ static int test_profile_and_backend(void)
     CHECK(profile.decoder == NVC9B0_VIDEO_DECODER);
     CHECK(profile.copy_class == 0);
     CHECK(!profile.video.chroma_422);
+    CHECK(!profile.video.chroma_444);
     CHECK(profile.surface_fourcc_count == 10);
     CHECK_RC(rm_profile_select(&caps, &profile));
     CHECK(profile.kind == RM_PROFILE_AMPERE);
@@ -1623,6 +1652,154 @@ static int test_decode_plans(void)
     return 0;
 }
 
+static int test_444_plans(void)
+{
+    fake_reset();
+    rm_capabilities caps = {0};
+    rm_profile profile = {0};
+    blackwell_caps(&caps);
+    CHECK_RC(rm_profile_select(&caps, &profile));
+    rm_device dev = {0};
+    fake_device_init(&dev, &profile);
+    CHECK_RC(rm_va_space_create(&dev, &dev.va_space));
+    nv_decoder dec = {
+        .dev = &dev,
+        .ops = nv_decoder_select(NV_DECODE_CODEC_HEVC, &dev.profile, false),
+    };
+    CHECK(dec.ops);
+    nv_drm_device_info info = { .gpu_id = dev.card.gpu_id };
+    nv_presentation_policy policy;
+    nv_presentation_init(&policy, &dev, NV_PRESENTATION_SAME_GPU, &info, false);
+    CHECK(policy.path == NV_PRESENT_TILED_420);
+
+    const struct {
+        uint32_t semiplanar;
+        uint32_t planar;
+        uint8_t depth;
+    } formats[] = {
+        { DRM_FORMAT_NV24, DRM_FORMAT_YUV444, 8 },
+        { DRM_FORMAT_P410, DRM_FORMAT_S416, 10 },
+        { DRM_FORMAT_P412, DRM_FORMAT_S416, 12 },
+    };
+    for (unsigned i = 0; i < sizeof formats / sizeof *formats; ++i) {
+        nv_surface_desc desc = {
+            .width = 640,
+            .height = 360,
+            .fourcc = formats[i].semiplanar,
+            .usage = NV_SURFACE_USAGE_DECODE | NV_SURFACE_USAGE_REFERENCE | NV_SURFACE_USAGE_EXPORT,
+        };
+        nv_picture_hevc pic = {0};
+        pic.base.coded = (nv_dimensions){ 640, 360 };
+        pic.chroma_format_idc = 3;
+        pic.bit_depth = formats[i].depth;
+
+        /* A matching semiplanar surface decodes directly into presentation. */
+        nv_surface *surface = NULL;
+        CHECK_RC(surface_create(&dev, &desc, &surface));
+        pic.base.target = surface;
+        pthread_mutex_lock(&surface->lock);
+        nv_picture_plan plan;
+        CHECK_RC(nv_surface_plan_decode(&policy, &dec, &pic.base, &plan));
+        CHECK(plan.output == NV_OUTPUT_DIRECT && plan.target.decode_action == NV_STORAGE_SHARE);
+        CHECK(plan.target.reconstruction.layout.fourcc == formats[i].semiplanar);
+        CHECK(plan.target.reconstruction.layout.image_kind == NV_IMAGE_BLOCK_LINEAR);
+        nv_bindings bindings;
+        nv_picture_update update;
+        CHECK_RC(nv_prepare_picture_locked(&policy, &dec, &pic.base, &bindings, &update));
+        CHECK(bindings.output == NV_OUTPUT_DIRECT);
+        CHECK(bindings.presentation.va == bindings.target.va);
+        CHECK(bindings.target.layout->fourcc == formats[i].semiplanar);
+        CHECK(bindings.target.layout->planes[0].pitch * 2u ==
+              bindings.target.layout->planes[1].pitch);
+        nv_finish_picture_locked(&update, true);
+        CHECK(surface->decode == surface->presentation && surface->decode->refs == 2);
+        CHECK_RC(prepare_export(&policy, surface));
+        pthread_mutex_unlock(&surface->lock);
+        surface_unref(surface);
+
+        /* The planar VA surface keeps a private semiplanar reconstruction. */
+        desc.fourcc = formats[i].planar;
+        CHECK_RC(surface_create(&dev, &desc, &surface));
+        pic.base.target = surface;
+        pthread_mutex_lock(&surface->lock);
+        CHECK_RC(nv_surface_plan_decode(&policy, &dec, &pic.base, &plan));
+        CHECK(plan.output == NV_OUTPUT_COPY);
+        CHECK(plan.target.reconstruction.layout.fourcc == formats[i].semiplanar);
+        CHECK(plan.target.reconstruction.layout.image_kind == NV_IMAGE_BLOCK_LINEAR);
+        CHECK(plan.target.presentation.layout.fourcc == formats[i].planar);
+        CHECK(plan.target.presentation.layout.image_kind == NV_IMAGE_LINEAR);
+        CHECK(plan.target.decode_action == NV_STORAGE_ALLOCATE);
+        pthread_mutex_unlock(&surface->lock);
+        surface_unref(surface);
+    }
+
+    /* Odd heights still share reference geometry between planar and native
+     * semiplanar 4:4:4 surfaces. */
+    nv_presentation_init(&policy, &dev, NV_PRESENTATION_SAME_GPU, &info, false);
+    nv_surface_desc odd_desc = {
+        .width = 640,
+        .height = 258,
+        .fourcc = DRM_FORMAT_YUV444,
+        .usage = NV_SURFACE_USAGE_DECODE | NV_SURFACE_USAGE_REFERENCE | NV_SURFACE_USAGE_EXPORT,
+    };
+    nv_picture_hevc odd = {0};
+    odd.base.coded = (nv_dimensions){ 640, 258 };
+    odd.chroma_format_idc = 3;
+    odd.bit_depth = 8;
+    nv_surface *planar_odd = NULL, *semiplanar_odd = NULL;
+    CHECK_RC(surface_create(&dev, &odd_desc, &planar_odd));
+    odd.base.target = planar_odd;
+    pthread_mutex_lock(&planar_odd->lock);
+    nv_picture_plan planar_plan;
+    CHECK_RC(nv_surface_plan_decode(&policy, &dec, &odd.base, &planar_plan));
+    CHECK(planar_plan.target.reconstruction.layout.planes[0].padded_rows == 320);
+    CHECK(planar_plan.target.reconstruction.layout.height == 258);
+    pthread_mutex_unlock(&planar_odd->lock);
+    odd_desc.fourcc = DRM_FORMAT_NV24;
+    CHECK_RC(surface_create(&dev, &odd_desc, &semiplanar_odd));
+    odd.base.target = semiplanar_odd;
+    pthread_mutex_lock(&semiplanar_odd->lock);
+    nv_picture_plan semiplanar_plan;
+    CHECK_RC(nv_surface_plan_decode(&policy, &dec, &odd.base, &semiplanar_plan));
+    CHECK(semiplanar_plan.output == NV_OUTPUT_DIRECT);
+    CHECK(!nv_layout_same_geometry(&planar_plan.target.presentation.layout, &planar_plan.target.reconstruction.layout));
+    CHECK(nv_layout_same_geometry(&planar_plan.target.reconstruction.layout, &semiplanar_plan.target.reconstruction.layout));
+    CHECK(dec.ops->reference_compatible(&semiplanar_plan.target.reconstruction, &planar_plan.target.reconstruction));
+    pthread_mutex_unlock(&semiplanar_odd->lock);
+    surface_unref(semiplanar_odd);
+    surface_unref(planar_odd);
+
+    /* Linear semiplanar presentation uses the copy fallback, not direct decode. */
+    nv_presentation_init(&policy, &dev, NV_PRESENTATION_FOREIGN, NULL, false);
+    nv_surface_desc linear_desc = {
+        .width = 640,
+        .height = 360,
+        .fourcc = DRM_FORMAT_NV24,
+        .usage = NV_SURFACE_USAGE_DECODE | NV_SURFACE_USAGE_EXPORT,
+    };
+    nv_picture_hevc pic = {0};
+    pic.base.coded = (nv_dimensions){ 640, 360 };
+    pic.chroma_format_idc = 3;
+    pic.bit_depth = 8;
+    nv_surface *surface = NULL;
+    CHECK_RC(surface_create(&dev, &linear_desc, &surface));
+    pic.base.target = surface;
+    pthread_mutex_lock(&surface->lock);
+    nv_picture_plan plan;
+    CHECK_RC(nv_surface_plan_decode(&policy, &dec, &pic.base, &plan));
+    CHECK(plan.output == NV_OUTPUT_COPY);
+    CHECK(plan.target.reconstruction.layout.fourcc == DRM_FORMAT_NV24);
+    CHECK(plan.target.reconstruction.layout.image_kind == NV_IMAGE_BLOCK_LINEAR);
+    CHECK(plan.target.presentation.layout.fourcc == DRM_FORMAT_NV24);
+    CHECK(plan.target.presentation.layout.image_kind == NV_IMAGE_LINEAR);
+    pthread_mutex_unlock(&surface->lock);
+    surface_unref(surface);
+
+    rm_va_space_destroy(dev.va_space);
+    pthread_mutex_destroy(&dev.rm_lock);
+    return 0;
+}
+
 static int test_decoder_reserve(void)
 {
     fake_reset();
@@ -2140,6 +2317,7 @@ int main(void)
     rc |= test_memory_and_semaphore();
     rc |= test_surface();
     rc |= test_decode_plans();
+    rc |= test_444_plans();
     rc |= test_decoder_reserve();
     rc |= test_mapping_moves();
     rc |= test_abandoned_cleanup();
