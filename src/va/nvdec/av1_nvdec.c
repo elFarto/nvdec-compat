@@ -2,8 +2,6 @@
 
 #include <drm_fourcc.h>
 #include <errno.h>
-#include <pthread.h>
-#include <stdatomic.h>
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
@@ -15,6 +13,7 @@
 #include "layout.h"
 #include "nvdec.h"
 #include "video/av1.h"
+#include "video/job_worker.h"
 
 enum {
    UNIT = 256,
@@ -72,19 +71,13 @@ typedef struct av1_nvdec_job av1_nvdec_job;
 
 typedef struct av1_state {
    av1_det_state det;
-   rm_semaphore* done;
-   pthread_t worker;
-   pthread_mutex_t lock;
-   pthread_cond_t cond;
-   bool worker_started;
-   atomic_bool worker_stop;
-   av1_nvdec_job* queue_head;
-   av1_nvdec_job* queue_tail;
-   nv_job* stopped_job;
+   nv_job_worker worker;
 } av1_state;
 
-static void* av1_worker_thread(void* arg);
-static void av1_worker_join(nv_decoder* dec);
+static int av1_worker_prepare(void* context, nv_job* job);
+static const nv_job_worker_ops av1_worker_ops = {
+    .prepare = av1_worker_prepare,
+};
 
 static uint64_t align_unit(uint64_t bytes) {
    return (bytes + UNIT - 1) & ~(uint64_t)(UNIT - 1);
@@ -99,52 +92,19 @@ static int av1_nvdec_open(nv_decoder* dec) {
    if (!state) {
       return -ENOMEM;
    }
-   atomic_init(&state->worker_stop, false);
-   int rc = pthread_mutex_init(&state->lock, NULL);
+   int rc = nvdec_open(dec, AV1_APPLICATION);
    if (rc) {
-      free(state);
-      return -rc;
-   }
-   rc = pthread_cond_init(&state->cond, NULL);
-   if (rc) {
-      pthread_mutex_destroy(&state->lock);
-      free(state);
-      return -rc;
-   }
-   rc = nvdec_open(dec, AV1_APPLICATION);
-   if (rc) {
-      pthread_cond_destroy(&state->cond);
-      pthread_mutex_destroy(&state->lock);
       free(state);
       return rc;
    }
    dec->private_data = state;
-   rc = rm_semaphore_ref(dec->done);
-   if (!rc) {
-      state->done = dec->done;
-      rc = pthread_create(&state->worker, NULL, av1_worker_thread, state);
-      if (!rc) {
-         state->worker_started = true;
-      } else {
-         rm_semaphore_unref(state->done);
-         state->done = NULL;
-      }
-   }
-   if (rc) {
-      dec->private_data = NULL;
-      pthread_cond_destroy(&state->cond);
-      pthread_mutex_destroy(&state->lock);
-      free(state);
-   }
-   return rc;
+   return nv_job_worker_init(&state->worker, &av1_worker_ops, state, dec->done, NVDEC_HOST_GATE);
 }
 
 static void av1_nvdec_close(nv_decoder* dec) {
    av1_state* state = dec->private_data;
    if (state) {
-      av1_worker_join(dec);
-      pthread_cond_destroy(&state->cond);
-      pthread_mutex_destroy(&state->lock);
+      nv_job_worker_destroy(&state->worker);
       free(state);
       dec->private_data = NULL;
    }
@@ -298,19 +258,15 @@ static void skip_mode_frames(const nv_picture_av1* pic, const uint16_t hints[NV_
 }
 
 struct av1_nvdec_job {
-   struct av1_nvdec_job* queued_next;
-   nv_job* job;
-   nv_fence wait_fence;
+   nv_job_worker_item item;
    nvdec_status_check check;
    av1_det_state det;
-   atomic_int error;
    uint64_t cdf_read_offset;
    uint64_t own_cdf_offset;
    uint64_t primary_cdf_offset;
    uint64_t own_seg_offset;
    uint64_t primary_seg_offset;
    uint64_t seg_size;
-   uint32_t gate_value;
    uint8_t default_cdf_category;
    bool layout_changed;
    bool has_primary_cdf;
@@ -325,7 +281,7 @@ static uint8_t* av1_job_input(nv_job* job) {
 static void av1_nvdec_job_release(nv_job* job) {
    av1_nvdec_job* state_job = job ? job->backend : NULL;
    if (state_job) {
-      nv_fence_clear(&state_job->wait_fence);
+      nv_fence_clear(&state_job->item.wait_fence);
       free(state_job);
    }
    if (job) {
@@ -333,26 +289,12 @@ static void av1_nvdec_job_release(nv_job* job) {
    }
 }
 
-static int av1_worker_wait(av1_state* state, const nv_fence* fence) {
-   if (!nv_fence_valid(fence)) {
-      return 0;
-   }
-   for (;;) {
-      if (atomic_load_explicit(&state->worker_stop, memory_order_acquire)) {
-         return -ECANCELED;
-      }
-      int rc = nv_fence_wait(fence, 100);
-      if (rc != -ETIMEDOUT) {
-         return rc;
-      }
-   }
-}
-
-static int av1_worker_stage(av1_nvdec_job* item) {
-   nv_job* job = item->job;
+static int av1_worker_prepare(void* context, nv_job* job) {
+   (void)context;
+   av1_nvdec_job* item = job ? job->backend : NULL;
    uint8_t* mem = av1_job_input(job);
    nv_decoder_aux* aux = job ? job->aux : NULL;
-   if (!mem || !aux || !aux->cpu.ptr) {
+   if (!item || !mem || !aux || !aux->cpu.ptr) {
       return -EIO;
    }
    uint8_t* base = aux->cpu.ptr;
@@ -376,110 +318,20 @@ static int av1_worker_stage(av1_nvdec_job* item) {
    return 0;
 }
 
-static void* av1_worker_thread(void* arg) {
-   av1_state* state = arg;
-   for (;;) {
-      pthread_mutex_lock(&state->lock);
-      while (!atomic_load_explicit(&state->worker_stop, memory_order_acquire) && !state->queue_head) {
-         pthread_cond_wait(&state->cond, &state->lock);
-      }
-      if (atomic_load_explicit(&state->worker_stop, memory_order_acquire)) {
-         pthread_mutex_unlock(&state->lock);
-         break;
-      }
-      av1_nvdec_job* current = state->queue_head;
-      state->queue_head = current->queued_next;
-      if (!state->queue_head) {
-         state->queue_tail = NULL;
-      }
-      current->queued_next = NULL;
-      pthread_mutex_unlock(&state->lock);
-
-      int rc = av1_worker_wait(state, &current->wait_fence);
-      if (!rc) {
-         rc = av1_worker_stage(current);
-      }
-      atomic_store_explicit(&current->error, rc, memory_order_release);
-      if (state->done) {
-         (void)rm_semaphore_write(state->done, NVDEC_HOST_GATE, current->gate_value);
-      }
-      nv_fence_clear(&current->wait_fence);
-      nv_job* job = current->job;
-      current->job = NULL;
-      if (rc == -ECANCELED) {
-         pthread_mutex_lock(&state->lock);
-         state->stopped_job = job;
-         pthread_mutex_unlock(&state->lock);
-         break;
-      }
-      if (job) {
-         nv_job_unref(job);
-      }
-   }
-   return NULL;
-}
-
-static void av1_worker_join(nv_decoder* dec) {
-   av1_state* state = dec ? dec->private_data : NULL;
-   if (!state) {
-      return;
-   }
-   pthread_mutex_lock(&state->lock);
-   atomic_store_explicit(&state->worker_stop, true, memory_order_release);
-   pthread_cond_broadcast(&state->cond);
-   pthread_mutex_unlock(&state->lock);
-   if (state->worker_started) {
-      pthread_join(state->worker, NULL);
-      state->worker_started = false;
-   }
-   if (state->done) {
-      rm_semaphore_unref(state->done);
-      state->done = NULL;
-   }
-   pthread_mutex_lock(&state->lock);
-   nv_job* stopped_job = state->stopped_job;
-   state->stopped_job = NULL;
-   av1_nvdec_job* item = state->queue_head;
-   state->queue_head = NULL;
-   state->queue_tail = NULL;
-   pthread_mutex_unlock(&state->lock);
-   if (stopped_job) {
-      nv_job_unref(stopped_job);
-   }
-   while (item) {
-      av1_nvdec_job* next = item->queued_next;
-      item->queued_next = NULL;
-      nv_job* job = item->job;
-      item->job = NULL;
-      if (job) {
-         nv_job_unref(job);
-      }
-      item = next;
-   }
-}
-
 static void av1_nvdec_job_queued(nv_decoder* dec, nv_job* job) {
    av1_state* state = dec ? dec->private_data : NULL;
-   av1_nvdec_job* item = job ? job->backend : NULL;
-   if (!state || !item || !state->worker_started) {
+   av1_nvdec_job* state_job = job ? job->backend : NULL;
+   if (!state || !state_job) {
       return;
    }
-   nv_job_ref(job);
-   item->job = job;
-   item->queued_next = NULL;
-   pthread_mutex_lock(&state->lock);
-   if (state->queue_tail) {
-      state->queue_tail->queued_next = item;
-   } else {
-      state->queue_head = item;
-   }
-   state->queue_tail = item;
-   pthread_cond_signal(&state->cond);
-   pthread_mutex_unlock(&state->lock);
+   nv_job_worker_queued(&state->worker, &state_job->item, job);
 }
 
 static void av1_nvdec_drain_worker(nv_decoder* dec) {
-   av1_worker_join(dec);
+   av1_state* state = dec ? dec->private_data : NULL;
+   if (state) {
+      nv_job_worker_stop(&state->worker);
+   }
 }
 
 static int av1_nvdec_retire(nv_decoder* dec, nv_job* job) {
@@ -487,7 +339,7 @@ static int av1_nvdec_retire(nv_decoder* dec, nv_job* job) {
    if (!state_job) {
       return -EINVAL;
    }
-   int rc = atomic_load_explicit(&state_job->error, memory_order_acquire);
+   int rc = nv_job_worker_item_error(&state_job->item);
    if (rc) {
       return rc;
    }
@@ -922,14 +774,13 @@ static int av1_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
        .status = status,
    };
    state_job->det = next;
-   atomic_init(&state_job->error, 0);
    state_job->cdf_read_offset = sl.cdf_read;
    state_job->own_cdf_offset = own_cdf;
    state_job->primary_cdf_offset = primary ? aux_cdf_offset((unsigned)primary_index) : 0;
    state_job->own_seg_offset = own_seg;
    state_job->primary_seg_offset = prev_map ? prev_seg_off : 0;
    state_job->seg_size = al.seg_size;
-   state_job->gate_value = target_sequence;
+   state_job->item.gate_value = target_sequence;
    state_job->default_cdf_category = default_cdf_category;
    state_job->layout_changed = layout_changed;
    state_job->has_primary_cdf = has_primary_cdf;
@@ -942,7 +793,7 @@ static int av1_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
          free(state_job);
          return rc;
       }
-      rc = nv_fence_copy(&state_job->wait_fence, &tail->decode_fence);
+      rc = nv_fence_copy(&state_job->item.wait_fence, &tail->decode_fence);
       if (rc) {
          free(state_job);
          return rc;

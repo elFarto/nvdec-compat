@@ -2,8 +2,6 @@
 
 #include <drm_fourcc.h>
 #include <errno.h>
-#include <pthread.h>
-#include <stdatomic.h>
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
@@ -15,6 +13,7 @@
 #include "layout.h"
 #include "nvdec.h"
 #include "vp9_probs.h"
+#include "video/job_worker.h"
 #include "video/vp9.h"
 
 enum {
@@ -76,19 +75,16 @@ typedef struct vp9_state {
    nvdec_vp9EntropyProbs_t initial;
    vp9_det_state det;
    nv_copy_context worker_copy;
-   rm_semaphore* done;
-   pthread_t worker;
-   pthread_mutex_t lock;
-   pthread_cond_t cond;
-   bool worker_started;
-   atomic_bool worker_stop;
-   vp9_nvdec_job* queue_head;
-   vp9_nvdec_job* queue_tail;
-   nv_job* stopped_job;
+   nv_job_worker worker;
 } vp9_state;
 
-static void* vp9_worker_thread(void* arg);
-static void vp9_worker_join(nv_decoder* dec);
+static int vp9_worker_prepare(void* context, nv_job* job);
+static int vp9_worker_finish(void* context, nv_job* job, int prepare_error);
+static const nv_job_worker_ops vp9_worker_ops = {
+    .prepare = vp9_worker_prepare,
+    .finish = vp9_worker_finish,
+};
+static void vp9_worker_stop(nv_decoder* dec);
 
 static uint64_t align_unit(uint64_t bytes) {
    return (bytes + UNIT - 1) & ~(uint64_t)(UNIT - 1);
@@ -187,54 +183,26 @@ static int vp9_nvdec_open(nv_decoder* dec) {
    state->det.lf_ref[0] = 1;
    state->det.lf_ref[2] = -1;
    state->det.lf_ref[3] = -1;
-   atomic_init(&state->worker_stop, false);
-   int rc = pthread_mutex_init(&state->lock, NULL);
+   int rc = nv_copy_init(&state->worker_copy, dec->dev);
    if (rc) {
-      free(state);
-      return -rc;
-   }
-   rc = pthread_cond_init(&state->cond, NULL);
-   if (rc) {
-      pthread_mutex_destroy(&state->lock);
-      free(state);
-      return -rc;
-   }
-   rc = nv_copy_init(&state->worker_copy, dec->dev);
-   if (rc) {
-      pthread_cond_destroy(&state->cond);
-      pthread_mutex_destroy(&state->lock);
       free(state);
       return rc;
    }
    rc = nvdec_open(dec, NVC9B0_SET_APPLICATION_ID_ID_VP9);
    if (rc) {
       nv_copy_close(&state->worker_copy);
-      pthread_cond_destroy(&state->cond);
-      pthread_mutex_destroy(&state->lock);
       free(state);
       return rc;
    }
    dec->private_data = state;
-   rc = rm_semaphore_ref(dec->done);
-   if (!rc) {
-      state->done = dec->done;
-      rc = pthread_create(&state->worker, NULL, vp9_worker_thread, state);
-      if (!rc) {
-         state->worker_started = true;
-      } else {
-         rm_semaphore_unref(state->done);
-         state->done = NULL;
-      }
-   }
-   return rc;
+   return nv_job_worker_init(&state->worker, &vp9_worker_ops, state, dec->done, NVDEC_HOST_GATE);
 }
 
 static void vp9_nvdec_close(nv_decoder* dec) {
    vp9_state* state = dec->private_data;
    if (state) {
-      vp9_worker_join(dec);
-      pthread_cond_destroy(&state->cond);
-      pthread_mutex_destroy(&state->lock);
+      vp9_worker_stop(dec);
+      nv_job_worker_destroy(&state->worker);
       free(state);
       dec->private_data = NULL;
    }
@@ -289,16 +257,13 @@ static int prepare_tiles(vp9_tile_geometry* geometry, unsigned width, unsigned h
 }
 
 typedef struct vp9_nvdec_job {
-   struct vp9_nvdec_job* queued_next;
-   nv_job* job;
+   nv_job_worker_item item;
    vp9_det_state det;
    nvdec_vp9EntropyProbs_t working;
    nvdec_vp9_pic_s desc;
-   atomic_int error;
    uint64_t status_offset, counts_offset, setup_offset, probs_offset, compressed_offset;
    uint64_t clear_address, clear_bytes;
    uint32_t compressed_bytes;
-   uint32_t gate_value;
    unsigned context_idx, reset_index;
    bool key, intra_only, show_frame;
    bool refresh_frame_context, frame_parallel_decoding;
@@ -308,21 +273,6 @@ typedef struct vp9_nvdec_job {
 
 static uint8_t* vp9_job_input(nv_job* job) {
    return job && job->input && job->input->cpu.ptr ? (uint8_t*)job->input->cpu.ptr : NULL;
-}
-
-static int vp9_worker_wait(vp9_state* state, const nv_fence* fence) {
-   if (!nv_fence_valid(fence)) {
-      return -EINVAL;
-   }
-   for (;;) {
-      if (atomic_load_explicit(&state->worker_stop, memory_order_acquire)) {
-         return -ECANCELED;
-      }
-      int rc = nv_fence_wait(fence, 100);
-      if (rc != -ETIMEDOUT) {
-         return rc;
-      }
-   }
 }
 
 static void vp9_worker_adapt(vp9_state* state, vp9_nvdec_job* item, const uint8_t* mem) {
@@ -352,33 +302,29 @@ static int vp9_worker_clear(vp9_state* state, vp9_nvdec_job* item) {
    if (!item->clear_bytes) {
       return 0;
    }
-   if (!state->worker_copy.dev || !state->done) {
+   rm_semaphore* gate = nv_job_worker_gate(&state->worker);
+   if (!state->worker_copy.dev || !gate) {
       return -ECANCELED;
    }
    nv_fence clear = {0};
-   int rc = nv_fence_assign(&clear, state->done, NVDEC_CLEARED, item->gate_value);
-   if (rc) {
-      return rc;
-   }
-   rc = nv_copy_memset(&state->worker_copy, item->clear_address, item->clear_bytes, NULL, &clear);
+   int rc = nv_fence_assign(&clear, gate, NVDEC_CLEARED, item->item.gate_value);
    if (!rc) {
-      for (;;) {
-         if (atomic_load_explicit(&state->worker_stop, memory_order_acquire)) {
-            rc = -ECANCELED;
-            break;
-         }
-         rc = nv_fence_wait(&clear, 100);
-         if (rc != -ETIMEDOUT) {
-            break;
-         }
+      rc = nv_copy_memset(&state->worker_copy, item->clear_address, item->clear_bytes, NULL, &clear);
+      if (!rc) {
+         rc = nv_job_worker_wait(&state->worker, &clear);
       }
    }
    nv_fence_clear(&clear);
    return rc;
 }
 
-static int vp9_worker_prepare(vp9_state* state, vp9_nvdec_job* item) {
-   uint8_t* mem = vp9_job_input(item->job);
+static int vp9_worker_prepare(void* context, nv_job* job) {
+   vp9_state* state = context;
+   vp9_nvdec_job* item = job ? job->backend : NULL;
+   if (!item) {
+      return -EINVAL;
+   }
+   uint8_t* mem = vp9_job_input(job);
    if (!mem) {
       return -ECANCELED;
    }
@@ -403,78 +349,40 @@ static int vp9_worker_prepare(vp9_state* state, vp9_nvdec_job* item) {
    memcpy(mem + item->setup_offset, &desc, sizeof desc);
    memcpy(mem + item->probs_offset, &working, sizeof working);
    __asm__ volatile("sfence" ::: "memory");
+   if (!rc) {
+      rc = vp9_worker_clear(state, item);
+   }
    return rc;
 }
 
-static void* vp9_worker_thread(void* arg) {
-   vp9_state* state = arg;
-   for (;;) {
-      pthread_mutex_lock(&state->lock);
-      while (!atomic_load_explicit(&state->worker_stop, memory_order_acquire) && !state->queue_head) {
-         pthread_cond_wait(&state->cond, &state->lock);
-      }
-      if (atomic_load_explicit(&state->worker_stop, memory_order_acquire)) {
-         pthread_mutex_unlock(&state->lock);
-         break;
-      }
-      vp9_nvdec_job* current = state->queue_head;
-      state->queue_head = current->queued_next;
-      if (!state->queue_head) {
-         state->queue_tail = NULL;
-      }
-      current->queued_next = NULL;
-      pthread_mutex_unlock(&state->lock);
-
-      int rc = vp9_worker_prepare(state, current);
-      if (!rc) {
-         rc = vp9_worker_clear(state, current);
-      }
-      atomic_store_explicit(&current->error, rc, memory_order_release);
-      if (state->done) {
-         (void)rm_semaphore_write(state->done, NVDEC_HOST_GATE, current->gate_value);
-      }
-      int wait_rc = vp9_worker_wait(state, &current->job->decode_fence);
-      if (wait_rc == 0) {
-         int prepare_error = atomic_load_explicit(&current->error, memory_order_acquire);
-         uint8_t* mem = vp9_job_input(current->job);
-         if (!prepare_error && mem) {
-            nvdec_status_check check = {
-                .status = (const void*)(mem + current->status_offset),
-                .require_nonzero = true,
-            };
-            if (nvdec_check_status(&check) == 0) {
-               vp9_worker_adapt(state, current, mem);
-            }
+static int vp9_worker_finish(void* context, nv_job* job, int prepare_error) {
+   vp9_state* state = context;
+   vp9_nvdec_job* item = job ? job->backend : NULL;
+   int wait_rc = nv_job_worker_wait(&state->worker, &job->decode_fence);
+   if (wait_rc == -ECANCELED) {
+      return -ECANCELED;
+   }
+   if (wait_rc == 0 && !prepare_error && item) {
+      uint8_t* mem = vp9_job_input(job);
+      if (mem) {
+         nvdec_status_check check = {
+             .status = (const void*)(mem + item->status_offset),
+             .require_nonzero = true,
+         };
+         if (nvdec_check_status(&check) == 0) {
+            vp9_worker_adapt(state, item, mem);
          }
       }
-      nv_job* job = current->job;
-      current->job = NULL;
-      if (wait_rc == -ECANCELED) {
-         pthread_mutex_lock(&state->lock);
-         state->stopped_job = job;
-         pthread_mutex_unlock(&state->lock);
-         break;
-      }
-      if (job) {
-         nv_job_unref(job);
-      }
    }
-   return NULL;
+   return 0;
 }
 
-static void vp9_worker_join(nv_decoder* dec) {
+static void vp9_worker_stop(nv_decoder* dec) {
    vp9_state* state = dec ? dec->private_data : NULL;
    if (!state) {
       return;
    }
-   pthread_mutex_lock(&state->lock);
-   atomic_store_explicit(&state->worker_stop, true, memory_order_release);
-   pthread_cond_broadcast(&state->cond);
-   pthread_mutex_unlock(&state->lock);
-   if (state->worker_started) {
-      pthread_join(state->worker, NULL);
-      state->worker_started = false;
-   }
+   nv_job_worker_stop(&state->worker);
    if (state->worker_copy.dev) {
       int stop_rc = nv_copy_cancel(&state->worker_copy);
       if (!stop_rc) {
@@ -490,54 +398,19 @@ static void vp9_worker_join(nv_decoder* dec) {
          dec->guard.worker_timeline = timeline;
       }
    }
-   if (state->done) {
-      rm_semaphore_unref(state->done);
-      state->done = NULL;
-   }
-   pthread_mutex_lock(&state->lock);
-   nv_job* stopped_job = state->stopped_job;
-   state->stopped_job = NULL;
-   vp9_nvdec_job* item = state->queue_head;
-   state->queue_head = NULL;
-   state->queue_tail = NULL;
-   pthread_mutex_unlock(&state->lock);
-   if (stopped_job) {
-      nv_job_unref(stopped_job);
-   }
-   while (item) {
-      vp9_nvdec_job* next = item->queued_next;
-      item->queued_next = NULL;
-      nv_job* job = item->job;
-      item->job = NULL;
-      if (job) {
-         nv_job_unref(job);
-      }
-      item = next;
-   }
 }
 
 static void vp9_nvdec_job_queued(nv_decoder* dec, nv_job* job) {
    vp9_state* state = dec ? dec->private_data : NULL;
-   vp9_nvdec_job* item = job ? job->backend : NULL;
-   if (!state || !item || !state->worker_started) {
+   vp9_nvdec_job* state_job = job ? job->backend : NULL;
+   if (!state || !state_job) {
       return;
    }
-   nv_job_ref(job);
-   item->job = job;
-   item->queued_next = NULL;
-   pthread_mutex_lock(&state->lock);
-   if (state->queue_tail) {
-      state->queue_tail->queued_next = item;
-   } else {
-      state->queue_head = item;
-   }
-   state->queue_tail = item;
-   pthread_cond_signal(&state->cond);
-   pthread_mutex_unlock(&state->lock);
+   nv_job_worker_queued(&state->worker, &state_job->item, job);
 }
 
 static void vp9_nvdec_drain_worker(nv_decoder* dec) {
-   vp9_worker_join(dec);
+   vp9_worker_stop(dec);
 }
 
 static int vp9_nvdec_retire(nv_decoder* dec, nv_job* job) {
@@ -545,7 +418,7 @@ static int vp9_nvdec_retire(nv_decoder* dec, nv_job* job) {
    if (!state_job) {
       return -EINVAL;
    }
-   int rc = atomic_load_explicit(&state_job->error, memory_order_acquire);
+   int rc = nv_job_worker_item_error(&state_job->item);
    if (rc) {
       return rc;
    }
@@ -830,7 +703,6 @@ static int vp9_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
    }
    state_job->det = next;
    state_job->desc = desc;
-   atomic_init(&state_job->error, 0);
    state_job->status_offset = in.status;
    state_job->counts_offset = in.counts;
    state_job->setup_offset = in.setup;
@@ -849,7 +721,7 @@ static int vp9_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
    state_job->reset_all = reset_all;
    state_job->reset_one = reset_one;
    state_job->reset_index = pic->frame_context_idx;
-   state_job->gate_value = dec->sequence + 1;
+   state_job->item.gate_value = dec->sequence + 1;
    job->backend = state_job;
    /* Deterministic ping-pong, loop-filter and workspace fields are visible to
     * the next queued submission. A per-context worker computes and adapts the

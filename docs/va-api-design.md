@@ -545,13 +545,16 @@ NVIDIA block-linear presentation and `0x1000` for linear destinations. See
 allocation format alone did not change the bytes.
 
 The [VA MPEG-2 implementation](../src/va/nvdec/mpeg2_mspdec.c) uses three
-channels. Each channel releases a separate semaphore slot with the same
-picture sequence number. MSPDEC waits for MSVLD and MSPPP waits for MSPDEC on
-the GPU through host-semaphore acquires. The CPU waits once for MSPPP in
-`vaEndPicture`. Channel allocation enables the PBDMA acquire timeout and host
-acquires enable switch-on-failure, so a failed stage raises a robust-channel
-error instead of blocking FIFO scheduling forever. Profile queries and
-context validation use the RM MPEG-2 capabilities
+channels and submits asynchronously. Each channel releases a separate
+semaphore slot with the same picture sequence number. MSPDEC waits for MSVLD
+and MSPPP waits for MSPDEC on the GPU through host-semaphore acquires.
+Submission queues all three stages and returns; retirement waits for MSPPP on
+`vaSyncSurface` or a status query. The job's decode fence tracks MSPDEC
+reconstruction while its completion fence tracks MSPPP presentation. Each
+picture owns its input workspace until retirement. Channel allocation enables
+the PBDMA acquire timeout and host acquires enable switch-on-failure, so a
+failed stage raises a robust-channel error instead of blocking FIFO scheduling
+forever. Profile queries and context validation use the RM MPEG-2 capabilities
 (4032×4048 on VP5). The MSPDEC workspace reserves three 256-byte units
 per macroblock column across the full stride range.
 
@@ -1237,9 +1240,10 @@ The job and fence foundation is now in place:
 - `nv_channel` tracks one completion fence per ring entry. Entries are reclaimed from GPU release fences rather than `GPGet` (which is unavailable on Blackwell), including conservative sweeping of fence-less setup entries after a later fenced entry completes. Token-based reservations provide `-EAGAIN` backpressure and `channel_reserve_wait()` waits outside surface locks. NVDEC/MSPDEC submissions consume reserved slots and cancel unused reservations on failure.
 - Decoder input workspaces come from a decoder-owned pool (`video/input.{c,h}`). All NVDEC and MSPDEC backends acquire a job-owned input, which returns to the pool after retirement instead of remapping every frame. Failed-channel quarantine can detach an in-use input into the decoder guard so its mappings stay alive until RM teardown.
 - Auxiliary allocations are refcounted (`video/aux.{c,h}`) and pinned by each job that uses them. Growing aux replaces the decoder's current allocation without freeing old mappings still in use by in-flight jobs. Detached decoder guards and quarantine nodes retain aux references until RM teardown. VP9 no longer writes its shared scratch from the host: a per-context worker clears the segmentation buffers (or the whole allocation on layout changes) with copy-engine constant-zero fills after the preceding decode fence. AV1 stages its CDF seed copies and segmentation-map copies or clears in its own per-context worker after the preceding decode fence.
-- MPEG-2 NVDEC, VP9 and AV1 opt into the asynchronous submit path (`async_safe`). Their `vaEndPicture` calls return after queueing and publishing pending state; retirement is triggered lazily by `vaSyncSurface`/status queries. Other codecs remain on the synchronous compatibility wait.
+- MPEG-2 NVDEC, MPEG-2 MSPDEC, VP9 and AV1 opt into the asynchronous submit path (`async_safe`). Their `vaEndPicture` calls return after queueing and publishing pending state; retirement is triggered lazily by `vaSyncSurface`/status queries. Other codecs remain on the synchronous compatibility wait.
 - VP9's remaining host dependency is resolved by a per-context probability worker. Each queued VP9 job waits on a host-gate semaphore in its NVDEC command stream. The worker waits for the preceding job's decode fence, reads its symbol counts, adapts that frame's entropy context, parses the next compressed header and writes the next input probability table and descriptor, then releases the host gate through the CPU-mapped semaphore. Submission can therefore queue multiple jobs without waiting for GPU completion. The NVDEC completion release writes a four-word semaphore structure, so the decoded, copied, cleared and host-gate fences occupy separate four-word groups in the shared semaphore.
 - AV1's NVDEC firmware updates the frame CDF itself, so its worker does no probability parsing. Each queued AV1 job waits on the same host-gate semaphore. The worker waits for the preceding decode fence, copies the primary-reference or default CDF seed into the job's probability table and auxiliary slot, copies an inherited segmentation map or clears the destination, and releases the gate. It uses the job's pinned auxiliary allocation, so aux growth while earlier jobs are queued does not invalidate references. Per-frame scratch is initialized in the job-owned input workspace instead of a decoder-global cache.
+- VP9 and AV1 share the generic job worker in [video/job_worker.{c,h}](../src/va/video/job_worker.h): queue push/pop, strong job references, predecessor-fence waiting, host-gate release, stop/join and queued-job draining. Backend callbacks supply only codec-specific prepare and finish work.
 - Jobs record strong dependencies on pending producer jobs (including second-field targets). Retirement recursively retires producers first; a failed producer fails dependent queued jobs without committing their own codec state. Dependency references are dropped after retirement so long streams do not retain old jobs.
 - H.264 (legacy, application-8 and MSPDEC), HEVC, VP9 and AV1 track a weak per-decoder state tail. Submissions read the latest queued job's finalized `next_state` or the committed state when idle, add an implicit dependency on the previous tail, and successful retirement commits `next_state`. Failures leave committed state unchanged and propagate through the chain. For VP9 this covers the deterministic segmentation-map and motion-vector ping-pong bindings, loop-filter data and workspace geometry; entropy contexts are owned by the probability worker. For AV1 it covers the reconstruction slot entries, layout identity and LRU counters; the worker owns the host-staged CDF and segmentation contents. Frontend matrix/field-pair state is already published at submission by `codec->release`.
 - `vaGetImage`, `vaExportSurfaceHandle`, and `vaQuerySurfaceError` retire a pending surface write outside the surface lock before inspecting content or copying/exporting it. The shared `nv_va_surface_lock_ready()` helper re-locks and returns only when no pending generation remains.

@@ -170,6 +170,7 @@ decoder_sources = files(
   'src/va/video/decoder.c',
   'src/va/video/input.c',
   'src/va/video/job.c',
+  'src/va/video/job_worker.c',
   'src/va/video/submit.c',
   'src/va/nvdec/layout.c',
   'src/va/nvdec/nvdec.c',
