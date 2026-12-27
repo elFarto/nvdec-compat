@@ -95,6 +95,7 @@ struct nv_decoder {
    uint32_t sequence;
    nv_decoder_aux* aux; /* decoder-owned state, pinned by in-flight jobs */
    nv_input_pool input_pool; /* per-job input workspaces, reused after retirement */
+   nv_job* state_tail; /* weak pointer to latest queued state-bearing job */
    bool failed;      /* no further submissions until the context is recreated */
    bool quarantined; /* guard holds resources for the driver to retain */
    nv_decoder_guard guard;
@@ -118,6 +119,9 @@ bool nv_decoder_cancel(nv_decoder* dec, nv_channel* const* queued, unsigned coun
 bool nv_decoder_aux_growth_blocked(const nv_decoder* dec, const nv_picture* pic, uint64_t bytes);
 int nv_decoder_reserve_aux(nv_decoder* dec, uint64_t bytes);
 int nv_decoder_reserve_aux_cpu(nv_decoder* dec, uint64_t bytes);
+nv_job* nv_decoder_state_tail(const nv_decoder* dec);
+void nv_decoder_state_tail_set(nv_decoder* dec, nv_job* job);
+void nv_decoder_state_tail_clear(nv_decoder* dec, nv_job* job);
 /* Pin the decoder's current auxiliary allocation to the job. */
 void nv_decoder_aux_pin(nv_decoder* dec, nv_job* job);
 /* Acquire a pooled input workspace owned by job until its release. */

@@ -176,6 +176,22 @@ void nv_decoder_aux_pin(nv_decoder* dec, nv_job* job) {
    job->aux = dec->aux;
 }
 
+nv_job* nv_decoder_state_tail(const nv_decoder* dec) {
+   return dec ? dec->state_tail : NULL;
+}
+
+void nv_decoder_state_tail_set(nv_decoder* dec, nv_job* job) {
+   if (dec) {
+      dec->state_tail = job;
+   }
+}
+
+void nv_decoder_state_tail_clear(nv_decoder* dec, nv_job* job) {
+   if (dec && dec->state_tail == job) {
+      dec->state_tail = NULL;
+   }
+}
+
 void nv_decoder_release(nv_decoder* dec) {
    nv_input_pool_fini(&dec->input_pool);
    nv_decoder_guard guard;

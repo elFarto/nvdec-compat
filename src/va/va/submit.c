@@ -226,6 +226,9 @@ static int fail_queued_job(nv_job* job, int result) {
    job->state = NV_JOB_FAILED;
    publish_result(job, result);
    nv_job_release_dependencies(job);
+   if (ctx) {
+      nv_decoder_state_tail_clear(&ctx->decoder, job);
+   }
    if (job->drv) {
       nv_job_registry_remove(&job->drv->jobs, job);
    }
@@ -237,6 +240,9 @@ static int retire_job_locked(nv_job* job) {
       return 0;
    }
    if (job->state != NV_JOB_QUEUED) {
+      if (job->ctx) {
+         nv_decoder_state_tail_clear(&job->ctx->decoder, job);
+      }
       if (job->drv) {
          nv_job_registry_remove(&job->drv->jobs, job);
       }
@@ -264,6 +270,9 @@ static int retire_job_locked(nv_job* job) {
       job->ctx->decoder.coded = job->coded;
    }
    nv_job_release_dependencies(job);
+   if (job->ctx) {
+      nv_decoder_state_tail_clear(&job->ctx->decoder, job);
+   }
    if (job->drv) {
       nv_job_registry_remove(&job->drv->jobs, job);
    }
@@ -597,6 +606,7 @@ VAStatus nv_va_submit_picture(nv_va_context* ctx, const nv_picture* pic) {
       job->state = NV_JOB_FAILED;
       job->result = result;
       publish_result(job, result);
+      nv_decoder_state_tail_clear(dec, job);
       nv_job_registry_remove(&ctx->drv->jobs, job);
       nv_job_unref(job);
       job = NULL;
@@ -611,6 +621,7 @@ VAStatus nv_va_submit_picture(nv_va_context* ctx, const nv_picture* pic) {
    if (!result) {
       dec->coded = job->coded;
    }
+   nv_decoder_state_tail_clear(dec, job);
    nv_job_registry_remove(&ctx->drv->jobs, job);
    nv_job_unref(job);
    job = NULL;
@@ -623,6 +634,7 @@ done:
       nv_finish_picture_locked(&update, false);
    }
    if (job) {
+      nv_decoder_state_tail_clear(dec, job);
       nv_job_cancel_channel_reservations(job);
       nv_job_unref(job);
    }

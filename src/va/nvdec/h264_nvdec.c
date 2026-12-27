@@ -40,7 +40,7 @@ int nv_h264_nvdec_job_retire(nv_decoder *dec, nv_job *job)
     if (rc) {
         return rc;
     }
-    h264_commit(dec, &state->p, &state->next, state->sequence);
+    h264_commit_state(dec, &state->next);
     return 0;
 }
 
@@ -66,11 +66,14 @@ static int h264_decode(nv_decoder *dec, const nv_picture *picture,
     nvdec_h264_pic_s *p = workspace->cpu.ptr;
     *p = pic->setup;
     uint64_t bases[H264_SLOTS];
+    nv_job *tail = nv_decoder_state_tail(dec);
+    const h264_state *base_state = tail && tail->next_state ? tail->next_state : dec->private_data;
     h264_state next = {0};
-    rc = h264_bind_slots(dec->private_data, pic, bindings, p, bases, &next);
+    rc = h264_bind_slots(base_state, pic, bindings, p, bases, &next);
     if (rc) {
         return rc;
     }
+    h264_finalize_state(&next, base_state, p, dec->sequence + 1);
 
     h264_workspace w = h264_get_workspace(width, height, slots);
     /* Growing the contiguous motion array discards its old contents.
@@ -153,12 +156,18 @@ static int h264_decode(nv_decoder *dec, const nv_picture *picture,
         .expected = expected,
         .check_expected = true,
     };
-    state->p = *p;
     state->next = next;
     state->sequence = dec->sequence + 1;
     job->backend = state;
+    job->next_state = &state->next;
+    if (tail) {
+        rc = nv_job_add_dependency(job, tail);
+    }
     if (!rc) {
         rc = nvdec_submit(dec, &writer, bindings, job);
+    }
+    if (!rc) {
+        nv_decoder_state_tail_set(dec, job);
     }
     return rc;
 }

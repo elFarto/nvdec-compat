@@ -67,6 +67,7 @@ typedef struct nv_job {
 
    nv_decoder_input* input;
    nv_decoder_aux* aux;
+   const void* next_state;
    void* backend;
    nv_job_retire_fn retire;
    nv_job_release_fn release_backend;

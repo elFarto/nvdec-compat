@@ -492,11 +492,14 @@ static int h264_new_decode(nv_decoder* dec, const nv_picture* picture, const nv_
 
    nvdec_h264_pic_s p = pic->setup;
    uint64_t bases[H264_SLOTS];
+   nv_job* tail = nv_decoder_state_tail(dec);
+   const h264_state* base_state = tail && tail->next_state ? tail->next_state : dec->private_data;
    h264_state next = {0};
-   rc = h264_bind_slots(dec->private_data, pic, bindings, &p, bases, &next);
+   rc = h264_bind_slots(base_state, pic, bindings, &p, bases, &next);
    if (rc) {
       return rc;
    }
+   h264_finalize_state(&next, base_state, &p, dec->sequence + 1);
    for (unsigned i = 0; i < H264_SLOTS; ++i) {
       if (!bases[i]) {
          bases[i] = bindings->target.va;
@@ -543,12 +546,18 @@ static int h264_new_decode(nv_decoder* dec, const nv_picture* picture, const nv_
    state_job->check = (nvdec_status_check){
        .status = status,
    };
-   state_job->p = p;
    state_job->next = next;
    state_job->sequence = dec->sequence + 1;
    job->backend = state_job;
+   job->next_state = &state_job->next;
+   if (tail) {
+      rc = nv_job_add_dependency(job, tail);
+   }
    if (!rc) {
       rc = nvdec_submit(dec, &writer, bindings, job);
+   }
+   if (!rc) {
+      nv_decoder_state_tail_set(dec, job);
    }
    return rc;
 }

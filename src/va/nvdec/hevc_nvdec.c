@@ -160,14 +160,6 @@ static int hevc_nvdec_retire(nv_decoder* dec, nv_job* job) {
       return rc;
    }
    hevc_state* current = dec->private_data;
-   unsigned slot = state->curr_pic_idx;
-   if (state->is_reference) {
-      state->next.valid[slot] = true;
-      state->next.sequence[slot] = state->sequence;
-   } else {
-      state->next.valid[slot] = false;
-      state->next.sequence[slot] = 0;
-   }
    *current = state->next;
    return 0;
 }
@@ -250,10 +242,19 @@ static int hevc_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const n
 
    nvdec_hevc_pic_s p = pic->setup;
    uint64_t bases[HEVC_SLOTS];
+   nv_job* tail = nv_decoder_state_tail(dec);
+   const hevc_state* base_state = tail && tail->next_state ? tail->next_state : state;
    hevc_state next = {0};
-   rc = hevc_bind_slots(state, pic, bindings, &p, bases, &next);
+   rc = hevc_bind_slots(base_state, pic, bindings, &p, bases, &next);
    if (rc) {
       return rc;
+   }
+   if (pic->is_reference) {
+      next.valid[p.curr_pic_idx] = true;
+      next.sequence[p.curr_pic_idx] = dec->sequence + 1;
+   } else {
+      next.valid[p.curr_pic_idx] = false;
+      next.sequence[p.curr_pic_idx] = 0;
    }
 
    p.stream_len = (uint32_t)stream->size;
@@ -346,8 +347,15 @@ static int hevc_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const n
    state_job->is_reference = pic->is_reference;
    state_job->sequence = dec->sequence + 1;
    job->backend = state_job;
+   job->next_state = &state_job->next;
+   if (tail) {
+      rc = nv_job_add_dependency(job, tail);
+   }
    if (!rc) {
       rc = nvdec_submit(dec, &writer, bindings, job);
+   }
+   if (!rc) {
+      nv_decoder_state_tail_set(dec, job);
    }
    return rc;
 }

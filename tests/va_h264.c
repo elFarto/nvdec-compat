@@ -41,6 +41,28 @@ static void check_workspace(void)
     CHECK(w.bytes == w.coloc_offset + 5 * 522240);
 }
 
+static void check_state_finalize(void)
+{
+    h264_state state = {
+        .legacy = true,
+        .field_slot = 0,
+        .valid = { true },
+        .sequence = { 5 },
+    };
+    nvdec_h264_pic_s p = {
+        .CurrColIdx = 2,
+        .field_pic_flag = 1,
+        .ref_pic_flag = 1,
+    };
+    h264_state next = {0};
+    h264_finalize_state(&next, &state, &p, 7);
+    CHECK(next.legacy && next.field_slot == 2 && next.field[2]);
+    CHECK(next.valid[2] && next.sequence[2] == 7);
+    nv_decoder dec = { .private_data = &state };
+    h264_commit_state(&dec, &next);
+    CHECK(state.field_slot == 2 && state.valid[2] && state.sequence[2] == 7);
+}
+
 static void check_fields(nv_driver *drv, VASurfaceID target)
 {
     nv_va_context ctx = { .config.desc.profile = VAProfileH264Main, .config.desc.bit_depth = 8,
@@ -271,6 +293,7 @@ static void check_high422(nv_driver* drv, VASurfaceID nv16, VASurfaceID p210)
 int main(void)
 {
     check_workspace();
+    check_state_finalize();
     static const uint32_t formats[] = {
         DRM_FORMAT_NV12, DRM_FORMAT_P010, DRM_FORMAT_NV16, DRM_FORMAT_P210,
     };

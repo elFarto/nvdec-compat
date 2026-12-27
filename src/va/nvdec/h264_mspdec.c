@@ -51,7 +51,7 @@ static int h264_mspdec_retire(nv_decoder *dec, nv_job *job)
     if (!state) {
         return -EINVAL;
     }
-    h264_commit(dec, &state->p, &state->next, state->sequence);
+    h264_commit_state(dec, &state->next);
     return 0;
 }
 
@@ -68,11 +68,14 @@ static int h264_mspdec_decode(nv_decoder *dec, const nv_picture *picture,
         return -EINVAL;
     }
     uint64_t bases[H264_SLOTS];
+    nv_job *tail = nv_decoder_state_tail(dec);
+    const h264_state *base_state = tail && tail->next_state ? tail->next_state : dec->private_data;
     h264_state next = {0};
-    int rc = h264_bind_slots(dec->private_data, pic, bindings, &p, bases, &next);
+    int rc = h264_bind_slots(base_state, pic, bindings, &p, bases, &next);
     if (rc) {
         return rc;
     }
+    h264_finalize_state(&next, base_state, &p, dec->sequence + 1);
     /* Keep motion slots in VRAM across input buffer growth. */
     unsigned slots = pic->max_refs + 1;
     h264_workspace w = h264_get_workspace(width, height, slots);
@@ -160,11 +163,20 @@ static int h264_mspdec_decode(nv_decoder *dec, const nv_picture *picture,
     if (!state_job) {
         return -ENOMEM;
     }
-    state_job->p = p;
     state_job->next = next;
     state_job->sequence = dec->sequence + 1;
     result->backend = state_job;
-    return mspdec_submit(dec, &job, result);
+    result->next_state = &state_job->next;
+    if (tail) {
+        rc = nv_job_add_dependency(result, tail);
+    }
+    if (!rc) {
+        rc = mspdec_submit(dec, &job, result);
+    }
+    if (!rc) {
+        nv_decoder_state_tail_set(dec, result);
+    }
+    return rc;
 }
 
 const nv_decoder_ops nv_h264_mspdec_ops = {

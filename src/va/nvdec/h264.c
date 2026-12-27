@@ -123,15 +123,19 @@ int h264_bind_slots(const h264_state* state, const nv_picture_h264* pic, const n
    return 0;
 }
 
-void h264_commit(nv_decoder* dec, const nvdec_h264_pic_s* p, const h264_state* next, uint32_t sequence) {
+void h264_finalize_state(h264_state* next, const h264_state* state, const nvdec_h264_pic_s* p, uint32_t sequence) {
+   next->legacy = state->legacy;
+   next->field_slot = p->CurrColIdx;
+   next->field[p->CurrColIdx] = p->field_pic_flag;
+   if (p->ref_pic_flag) {
+      next->sequence[p->CurrColIdx] = sequence;
+      next->valid[p->CurrColIdx] = true;
+   }
+}
+
+void h264_commit_state(nv_decoder* dec, const h264_state* next) {
    h264_state* state = dec->private_data;
    bool legacy = state->legacy;
    *state = *next;
    state->legacy = legacy;
-   state->field_slot = p->CurrColIdx;
-   state->field[p->CurrColIdx] = p->field_pic_flag;
-   if (p->ref_pic_flag) {
-      state->sequence[p->CurrColIdx] = sequence;
-      state->valid[p->CurrColIdx] = true;
-   }
 }
