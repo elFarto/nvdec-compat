@@ -109,13 +109,17 @@ isolation. To opt in for local test clips, configure
 effect on X11 or Firefox.
 
 The full inventory includes known unsupported profiles and experimental streams.
-See the [coverage matrix](nvdec-codec-coverage.md#shared-decode-and-display-coverage)
+The runner uses `ffprobe` and the selected VA display's advertised profile list
+to skip clips whose VA profile is not available on that device. Advertised
+experimental streams still run and may fail; see the
+[coverage matrix](nvdec-codec-coverage.md#shared-decode-and-display-coverage)
 for observed failures.
 
-Missing applications, absent DRM nodes, missing desktop sessions for browsers
-and unsupported adapters are skips. Only FFmpeg covers MPEG-4 Part 2, H.263, VC-1 and WMV3.
-Browsers also skip MPEG-2. Missing requested files and missing VA decoder
-factories on an installed GStreamer stack are failures.
+Missing applications, absent DRM nodes, missing desktop sessions for browsers,
+unadvertised VA profiles and unsupported adapters are skips. Only FFmpeg covers
+MPEG-4 Part 2, H.263, VC-1 and WMV3. Browsers also skip MPEG-2. Missing
+requested files and missing VA decoder factories on an installed GStreamer
+stack are failures.
 
 Inspect `meson-logs/playback.txt` and `meson-logs/playback.json` under the build
 directory when using `--logbase playback`. These smoke tests cannot rule out

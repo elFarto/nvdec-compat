@@ -3,7 +3,6 @@
 @@ -278,6 +278,26 @@
  } vaapi_format_map[] = {
  #define MAP(va, av) { VA_FOURCC_ ## va, AV_PIX_FMT_ ## av }
-     // 4:0:0
 +#ifndef VA_FOURCC_P208
 +#define VA_FOURCC_P208 VA_FOURCC('P', '2', '0', '8')
 +#endif
@@ -24,6 +23,7 @@
 +#define VA_FOURCC_P412 VA_FOURCC('P', '4', '1', '2')
 +#endif
 +    MAP(P412, P412),
+     // 4:0:0
      MAP(Y800, GRAY8),
      // 4:2:0
      MAP(NV12, NV12),

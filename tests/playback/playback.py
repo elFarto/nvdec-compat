@@ -1,5 +1,6 @@
 """Run one Meson playback case with the in-tree VA module."""
 import base64
+import html
 import os
 from pathlib import Path
 import re
@@ -16,6 +17,54 @@ VIDEO = re.compile(r'(mpeg2|mpeg4|h263|vc1|wmv3|h264|hevc|vp8|vp9|av1)-[\w-]+'
                    r'\.(ts|m4v|vc1|h264|hevc|ivf|mp4|webm|avi|3gp|rcv)')
 SUBMISSION = re.compile(r'vaEndPicture context 0x[\da-f]+ -> 0 \(decode (\d+), DRM (\d+)\)')
 
+# VAProfile values from va.h. Keep the name for the skip diagnostic.
+PROFILES = {
+    0: 'VAProfileMPEG2Simple', 1: 'VAProfileMPEG2Main',
+    2: 'VAProfileMPEG4Simple', 3: 'VAProfileMPEG4AdvancedSimple',
+    4: 'VAProfileMPEG4Main', 6: 'VAProfileH264Main', 7: 'VAProfileH264High',
+    8: 'VAProfileVC1Simple', 9: 'VAProfileVC1Main', 10: 'VAProfileVC1Advanced',
+    11: 'VAProfileH263Baseline', 13: 'VAProfileH264ConstrainedBaseline',
+    14: 'VAProfileVP8Version0_3', 17: 'VAProfileHEVCMain',
+    18: 'VAProfileHEVCMain10', 19: 'VAProfileVP9Profile0',
+    20: 'VAProfileVP9Profile1', 21: 'VAProfileVP9Profile2',
+    22: 'VAProfileVP9Profile3', 23: 'VAProfileHEVCMain12',
+    24: 'VAProfileHEVCMain422_10', 25: 'VAProfileHEVCMain422_12',
+    26: 'VAProfileHEVCMain444', 27: 'VAProfileHEVCMain444_10',
+    28: 'VAProfileHEVCMain444_12', 32: 'VAProfileAV1Profile0',
+    33: 'VAProfileAV1Profile1', 36: 'VAProfileH264High10',
+    39: 'VAProfileAV1Profile2', 40: 'VAProfileH264High422',
+}
+
+VA_QUERY = r'''import ctypes, os, sys
+va = ctypes.CDLL('libva.so.2')
+va_drm = ctypes.CDLL('libva-drm.so.2')
+va_drm.vaGetDisplayDRM.argtypes = [ctypes.c_int]
+va_drm.vaGetDisplayDRM.restype = ctypes.c_void_p
+va.vaInitialize.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_int),
+                            ctypes.POINTER(ctypes.c_int)]
+va.vaInitialize.restype = ctypes.c_int
+va.vaQueryConfigProfiles.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_int),
+                                     ctypes.POINTER(ctypes.c_int)]
+va.vaQueryConfigProfiles.restype = ctypes.c_int
+va.vaTerminate.argtypes = [ctypes.c_void_p]
+va.vaTerminate.restype = ctypes.c_int
+fd = os.open(sys.argv[1], os.O_RDWR | os.O_CLOEXEC)
+dpy = va_drm.vaGetDisplayDRM(fd)
+if not dpy:
+    sys.exit(2)
+major = ctypes.c_int()
+minor = ctypes.c_int()
+if va.vaInitialize(dpy, ctypes.byref(major), ctypes.byref(minor)):
+    sys.exit(3)
+profiles = (ctypes.c_int * 64)()
+count = ctypes.c_int(64)
+if va.vaQueryConfigProfiles(dpy, profiles, ctypes.byref(count)):
+    sys.exit(4)
+print(' '.join(str(profiles[i]) for i in range(count.value)))
+va.vaTerminate(dpy)
+os.close(fd)
+'''
+
 
 def inventory(build):
     videos = {}
@@ -28,6 +77,82 @@ def inventory(build):
                     raise ValueError(f'Duplicate playback sample {path.name}')
                 videos[path.name] = path
     return videos
+
+
+def va_profile(stream):
+    codec = stream.get('codec_name')
+    profile = stream.get('profile', '')
+    pix_fmt = stream.get('pix_fmt', '')
+    profiles = {
+        'mpeg2video': {'Simple': 0, 'Main': 1},
+        'mpeg4': {'Simple Profile': 2, 'Simple': 2, 'Advanced Simple Profile': 3,
+                  'Advanced Simple': 3, 'Main': 4},
+        'vc1': {'Simple': 8, 'Main': 9, 'Advanced': 10},
+        'wmv3': {'Simple': 8, 'Main': 9, 'Advanced': 10},
+        'h264': {'Constrained Baseline': 13, 'Baseline': 13, 'Main': 6, 'High': 7,
+                 'High 10': 36, 'High 4:2:2': 40},
+        'vp9': {'Profile 0': 19, 'Profile 1': 20, 'Profile 2': 21, 'Profile 3': 22},
+        'av1': {'Main': 32, 'High': 33, 'Professional': 39},
+    }
+    if codec == 'h263':
+        return 11
+    if codec == 'vp8':
+        return 14
+    if codec == 'hevc':
+        pix_fmts = {
+            'yuv420p': 17, 'yuv420p10le': 18, 'yuv420p12le': 23,
+            'yuv422p': 24, 'yuv422p10le': 24, 'yuv422p12le': 25,
+            'yuv444p': 26, 'yuv444p10le': 27, 'yuv444p12le': 28,
+        }
+        return pix_fmts.get(pix_fmt)
+    if codec not in profiles:
+        return None
+    return profiles[codec].get(profile)
+
+
+def sample_profile(sample):
+    ffprobe = shutil.which('ffprobe')
+    if not ffprobe:
+        return None
+    try:
+        result = subprocess.run(
+            [ffprobe, '-v', 'error', '-select_streams', 'v:0',
+             '-show_entries', 'stream=codec_name,profile,pix_fmt',
+             '-of', 'default=nw=1:nk=0', str(sample)],
+            capture_output=True, text=True, timeout=15, check=True)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    stream = {}
+    for line in result.stdout.splitlines():
+        key, sep, value = line.partition('=')
+        if sep:
+            stream[key] = value
+    return va_profile(stream)
+
+
+def driver_profiles(env, device):
+    try:
+        result = subprocess.run(
+            [sys.executable, '-c', VA_QUERY, device], env=env,
+            capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode:
+        return None
+    try:
+        return {int(value) for value in result.stdout.split()}
+    except ValueError:
+        return None
+
+
+def unsupported_profile(env, device, sample):
+    profile = sample_profile(sample)
+    if profile is None:
+        return None
+    supported = driver_profiles(env, device)
+    if supported is None or profile in supported:
+        return None
+    return PROFILES.get(profile, str(profile))
 
 
 def skip(reason):
@@ -144,7 +269,22 @@ def chrome_flags(env):
     return flags
 
 
-def browser(app, sample, codec, device, env, tmp, log):
+def browser_page(name, media):
+    title = html.escape(name)
+    return (f'<!doctype html><title>{title}</title>'
+            f'<div style="position:fixed;z-index:1;padding:4px;background:#000;color:#fff">'
+            f'{title}</div>'
+            '<video muted playsinline></video><script>\n'
+            "    const v = document.querySelector('video');\n"
+            "    const report = msg => fetch('/' + msg);\n"
+            "    v.onended = () => report('ended/' + v.getVideoPlaybackQuality().totalVideoFrames);\n"
+            "    v.onerror = () => report('error/' + v.error.code);\n"
+            f"    v.src = '{media}';\n"
+            "    v.play().catch(e => report('error/' + e.name));\n"
+            '</script>').encode()
+
+
+def browser(app, sample, codec, device, env, tmp, log, name):
     if not (env.get('DISPLAY') or env.get('WAYLAND_DISPLAY')):
         skip('Browser tests require a desktop session')
     profile = tmp / 'profile'
@@ -162,14 +302,7 @@ def browser(app, sample, codec, device, env, tmp, log):
 
     # Small, self-contained clips avoid HTTP range handling and filesystem access.
     media = browser_media(sample, codec, tmp)
-    page = ("""<!doctype html><video muted playsinline></video><script>
-    const v = document.querySelector('video');
-    const report = msg => fetch('/' + msg);
-    v.onended = () => report('ended/' + v.getVideoPlaybackQuality().totalVideoFrames);
-    v.onerror = () => report('error/' + v.error.code);
-    v.src = '""" + media + """';
-    v.play().catch(e => report('error/' + e.name));
-    </script>""").encode()
+    page = browser_page(name, media)
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
@@ -226,12 +359,16 @@ def main(app, route, variant, filename, module):
         skip('No browser adapter for MPEG-2')
     if not Path(device).exists():
         skip(f'Missing {device}')
+    missing = unsupported_profile(env, device, sample)
+    if missing:
+        skip(f'Driver does not advertise {missing}')
     print(app, route, variant, filename, flush=True)
+    test_name = '-'.join([app, route, variant.split('+')[0], filename])
     with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryFile() as log:
         tmp = Path(directory)
         try:
             if app in ('chrome', 'firefox'):
-                browser(app, sample, codec, device, env, tmp, log)
+                browser(app, sample, codec, device, env, tmp, log, test_name)
             else:
                 cmd = (ffmpeg(sample, codec, device) if app == 'ffmpeg' else
                        gstreamer(sample, codec, device, env, tmp))
