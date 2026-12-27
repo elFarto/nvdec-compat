@@ -132,6 +132,21 @@ projection, skip mode, segmentation, loop restoration, global motion and
 multi-tile records. Blackwell uses the two-word non-incrementing address
 packets; C9B0/C7B0 use one 256-byte-unit word per address.
 
+VA-API submissions are asynchronous. The deterministic reconstruction-slot
+entries, layout identity and LRU counters are chained through the decoder
+state tail and committed only after the job completes and its firmware status
+check passes. A per-context worker waits for the preceding job's decode fence,
+writes the job's CDF read seed and persistent CDF output slot from the primary
+reference or the default table, copies an inherited segmentation map or
+clears the destination, then releases the NVDEC host gate. NVDEC performs the
+frame probability adaptation; the host worker only stages state and does not
+parse the compressed header. The worker uses the job's pinned auxiliary
+allocation, so growing or changing auxiliary allocations while earlier jobs
+are queued does not invalidate references. A layout change allocates a fresh
+auxiliary mapping, preserving the old contents if the new job fails. Per-frame
+scratch is initialized in the job-owned input workspace rather than a
+decoder-global cache.
+
 For super-resolution, the frontend takes `frame_width_minus1` as the upscaled
 width, validates `superres_scale_denominator` (9–16 with `use_superres`,
 otherwise 8) and derives the coded width with the AV1 formula, clamped to at

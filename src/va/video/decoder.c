@@ -158,10 +158,7 @@ int nv_decoder_reserve_aux(nv_decoder* dec, uint64_t bytes) {
    return 0;
 }
 
-int nv_decoder_reserve_aux_cpu(nv_decoder* dec, uint64_t bytes) {
-   if (dec->aux && dec->aux->size >= bytes && dec->aux->cpu.base) {
-      return 0;
-   }
+int nv_decoder_replace_aux_cpu(nv_decoder* dec, uint64_t bytes) {
    if (bytes > UINT64_MAX - 0xffff) {
       return -EOVERFLOW;
    }
@@ -174,6 +171,13 @@ int nv_decoder_reserve_aux_cpu(nv_decoder* dec, uint64_t bytes) {
    nv_decoder_aux_unref(dec->aux);
    dec->aux = aux;
    return 0;
+}
+
+int nv_decoder_reserve_aux_cpu(nv_decoder* dec, uint64_t bytes) {
+   if (dec->aux && dec->aux->size >= bytes && dec->aux->cpu.base) {
+      return 0;
+   }
+   return nv_decoder_replace_aux_cpu(dec, bytes);
 }
 
 void nv_decoder_aux_pin(nv_decoder* dec, nv_job* job) {

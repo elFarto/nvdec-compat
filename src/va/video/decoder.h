@@ -125,6 +125,7 @@ bool nv_decoder_cancel(nv_decoder* dec, nv_channel* const* queued, unsigned coun
 bool nv_decoder_aux_growth_blocked(const nv_decoder* dec, const nv_picture* pic, uint64_t bytes);
 int nv_decoder_reserve_aux(nv_decoder* dec, uint64_t bytes);
 int nv_decoder_reserve_aux_cpu(nv_decoder* dec, uint64_t bytes);
+int nv_decoder_replace_aux_cpu(nv_decoder* dec, uint64_t bytes);
 nv_job* nv_decoder_state_tail(const nv_decoder* dec);
 void nv_decoder_state_tail_set(nv_decoder* dec, nv_job* job);
 void nv_decoder_state_tail_clear(nv_decoder* dec, nv_job* job);

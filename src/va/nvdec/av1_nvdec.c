@@ -2,6 +2,8 @@
 
 #include <drm_fourcc.h>
 #include <errno.h>
+#include <pthread.h>
+#include <stdatomic.h>
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
@@ -58,16 +60,31 @@ typedef struct av1_state_entry {
    unsigned coded_mi_cols;
 } av1_state_entry;
 
-typedef struct av1_state {
+typedef struct av1_det_state {
    av1_state_entry entries[STATE_SLOTS];
    bool layout_valid;
    unsigned width, height;
    uint64_t mv_size, seg_size;
    uint32_t use_counter;
-   bool scratch_valid;
-   uint64_t scratch_va, scratch_capacity;
-   unsigned scratch_width, scratch_height;
+} av1_det_state;
+
+typedef struct av1_nvdec_job av1_nvdec_job;
+
+typedef struct av1_state {
+   av1_det_state det;
+   rm_semaphore* done;
+   pthread_t worker;
+   pthread_mutex_t lock;
+   pthread_cond_t cond;
+   bool worker_started;
+   atomic_bool worker_stop;
+   av1_nvdec_job* queue_head;
+   av1_nvdec_job* queue_tail;
+   nv_job* stopped_job;
 } av1_state;
+
+static void* av1_worker_thread(void* arg);
+static void av1_worker_join(nv_decoder* dec);
 
 static uint64_t align_unit(uint64_t bytes) {
    return (bytes + UNIT - 1) & ~(uint64_t)(UNIT - 1);
@@ -82,18 +99,55 @@ static int av1_nvdec_open(nv_decoder* dec) {
    if (!state) {
       return -ENOMEM;
    }
+   atomic_init(&state->worker_stop, false);
+   int rc = pthread_mutex_init(&state->lock, NULL);
+   if (rc) {
+      free(state);
+      return -rc;
+   }
+   rc = pthread_cond_init(&state->cond, NULL);
+   if (rc) {
+      pthread_mutex_destroy(&state->lock);
+      free(state);
+      return -rc;
+   }
+   rc = nvdec_open(dec, AV1_APPLICATION);
+   if (rc) {
+      pthread_cond_destroy(&state->cond);
+      pthread_mutex_destroy(&state->lock);
+      free(state);
+      return rc;
+   }
    dec->private_data = state;
-   int rc = nvdec_open(dec, AV1_APPLICATION);
+   rc = rm_semaphore_ref(dec->done);
+   if (!rc) {
+      state->done = dec->done;
+      rc = pthread_create(&state->worker, NULL, av1_worker_thread, state);
+      if (!rc) {
+         state->worker_started = true;
+      } else {
+         rm_semaphore_unref(state->done);
+         state->done = NULL;
+      }
+   }
    if (rc) {
       dec->private_data = NULL;
+      pthread_cond_destroy(&state->cond);
+      pthread_mutex_destroy(&state->lock);
       free(state);
    }
    return rc;
 }
 
 static void av1_nvdec_close(nv_decoder* dec) {
-   free(dec->private_data);
-   dec->private_data = NULL;
+   av1_state* state = dec->private_data;
+   if (state) {
+      av1_worker_join(dec);
+      pthread_cond_destroy(&state->cond);
+      pthread_mutex_destroy(&state->lock);
+      free(state);
+      dec->private_data = NULL;
+   }
    nv_decoder_release(dec);
 }
 
@@ -162,7 +216,7 @@ static void scratch_layout_build(av1_scratch_layout* l, const av1_aux_layout* au
    l->total = align_unit(off);
 }
 
-static av1_state_entry* state_find(av1_state* state, uint32_t sequence) {
+static av1_state_entry* state_find(av1_det_state* state, uint32_t sequence) {
    for (unsigned i = 0; i < STATE_SLOTS; ++i) {
       if (state->entries[i].valid && state->entries[i].sequence == sequence) {
          state->entries[i].last_used = ++state->use_counter;
@@ -172,8 +226,17 @@ static av1_state_entry* state_find(av1_state* state, uint32_t sequence) {
    return NULL;
 }
 
-static unsigned state_index(const av1_state* state, const av1_state_entry* entry) {
+static unsigned state_index(const av1_det_state* state, const av1_state_entry* entry) {
    return (unsigned)(entry - state->entries);
+}
+
+static const av1_det_state* av1_visible_det(const nv_decoder* dec) {
+   if (!dec || !dec->private_data) {
+      return NULL;
+   }
+   nv_job* tail = nv_decoder_state_tail(dec);
+   const av1_state* state = dec->private_data;
+   return tail && tail->next_state ? (const av1_det_state*)tail->next_state : &state->det;
 }
 
 static int relative_distance(unsigned a, unsigned b, unsigned bits) {
@@ -234,24 +297,209 @@ static void skip_mode_frames(const nv_picture_av1* pic, const uint16_t hints[NV_
    desc->skip_ref1 = (uint8_t)(second + 1);
 }
 
-typedef struct av1_nvdec_job {
+struct av1_nvdec_job {
+   struct av1_nvdec_job* queued_next;
+   nv_job* job;
+   nv_fence wait_fence;
    nvdec_status_check check;
-   av1_state_entry next;
-   unsigned own;
-} av1_nvdec_job;
+   av1_det_state det;
+   atomic_int error;
+   uint64_t cdf_read_offset;
+   uint64_t own_cdf_offset;
+   uint64_t primary_cdf_offset;
+   uint64_t own_seg_offset;
+   uint64_t primary_seg_offset;
+   uint64_t seg_size;
+   uint32_t gate_value;
+   uint8_t default_cdf_category;
+   bool layout_changed;
+   bool has_primary_cdf;
+   bool prev_map;
+   bool segment_update_map;
+};
+
+static uint8_t* av1_job_input(nv_job* job) {
+   return job && job->input && job->input->cpu.ptr ? (uint8_t*)job->input->cpu.ptr : NULL;
+}
+
+static void av1_nvdec_job_release(nv_job* job) {
+   av1_nvdec_job* state_job = job ? job->backend : NULL;
+   if (state_job) {
+      nv_fence_clear(&state_job->wait_fence);
+      free(state_job);
+   }
+   if (job) {
+      job->backend = NULL;
+   }
+}
+
+static int av1_worker_wait(av1_state* state, const nv_fence* fence) {
+   if (!nv_fence_valid(fence)) {
+      return 0;
+   }
+   for (;;) {
+      if (atomic_load_explicit(&state->worker_stop, memory_order_acquire)) {
+         return -ECANCELED;
+      }
+      int rc = nv_fence_wait(fence, 100);
+      if (rc != -ETIMEDOUT) {
+         return rc;
+      }
+   }
+}
+
+static int av1_worker_stage(av1_nvdec_job* item) {
+   nv_job* job = item->job;
+   uint8_t* mem = av1_job_input(job);
+   nv_decoder_aux* aux = job ? job->aux : NULL;
+   if (!mem || !aux || !aux->cpu.ptr) {
+      return -EIO;
+   }
+   uint8_t* base = aux->cpu.ptr;
+   if (item->layout_changed) {
+      memset(base, 0, (size_t)aux->size);
+   }
+   const uint8_t* cdf = item->has_primary_cdf ? base + item->primary_cdf_offset : nv_av1_default_cdf(item->default_cdf_category);
+   if (!cdf) {
+      return -ENOTSUP;
+   }
+   memcpy(mem + item->cdf_read_offset, cdf, NV_AV1_CDF_BYTES);
+   memcpy(base + item->own_cdf_offset, cdf, NV_AV1_CDF_BYTES);
+   if (item->prev_map) {
+      if (!item->segment_update_map) {
+         memcpy(base + item->own_seg_offset, base + item->primary_seg_offset, (size_t)item->seg_size);
+      }
+   } else if (!item->segment_update_map) {
+      memset(base + item->own_seg_offset, 0, (size_t)item->seg_size);
+   }
+   __asm__ volatile("sfence" ::: "memory");
+   return 0;
+}
+
+static void* av1_worker_thread(void* arg) {
+   av1_state* state = arg;
+   for (;;) {
+      pthread_mutex_lock(&state->lock);
+      while (!atomic_load_explicit(&state->worker_stop, memory_order_acquire) && !state->queue_head) {
+         pthread_cond_wait(&state->cond, &state->lock);
+      }
+      if (atomic_load_explicit(&state->worker_stop, memory_order_acquire)) {
+         pthread_mutex_unlock(&state->lock);
+         break;
+      }
+      av1_nvdec_job* current = state->queue_head;
+      state->queue_head = current->queued_next;
+      if (!state->queue_head) {
+         state->queue_tail = NULL;
+      }
+      current->queued_next = NULL;
+      pthread_mutex_unlock(&state->lock);
+
+      int rc = av1_worker_wait(state, &current->wait_fence);
+      if (!rc) {
+         rc = av1_worker_stage(current);
+      }
+      atomic_store_explicit(&current->error, rc, memory_order_release);
+      if (state->done) {
+         (void)rm_semaphore_write(state->done, NVDEC_HOST_GATE, current->gate_value);
+      }
+      nv_fence_clear(&current->wait_fence);
+      nv_job* job = current->job;
+      current->job = NULL;
+      if (rc == -ECANCELED) {
+         pthread_mutex_lock(&state->lock);
+         state->stopped_job = job;
+         pthread_mutex_unlock(&state->lock);
+         break;
+      }
+      if (job) {
+         nv_job_unref(job);
+      }
+   }
+   return NULL;
+}
+
+static void av1_worker_join(nv_decoder* dec) {
+   av1_state* state = dec ? dec->private_data : NULL;
+   if (!state) {
+      return;
+   }
+   pthread_mutex_lock(&state->lock);
+   atomic_store_explicit(&state->worker_stop, true, memory_order_release);
+   pthread_cond_broadcast(&state->cond);
+   pthread_mutex_unlock(&state->lock);
+   if (state->worker_started) {
+      pthread_join(state->worker, NULL);
+      state->worker_started = false;
+   }
+   if (state->done) {
+      rm_semaphore_unref(state->done);
+      state->done = NULL;
+   }
+   pthread_mutex_lock(&state->lock);
+   nv_job* stopped_job = state->stopped_job;
+   state->stopped_job = NULL;
+   av1_nvdec_job* item = state->queue_head;
+   state->queue_head = NULL;
+   state->queue_tail = NULL;
+   pthread_mutex_unlock(&state->lock);
+   if (stopped_job) {
+      nv_job_unref(stopped_job);
+   }
+   while (item) {
+      av1_nvdec_job* next = item->queued_next;
+      item->queued_next = NULL;
+      nv_job* job = item->job;
+      item->job = NULL;
+      if (job) {
+         nv_job_unref(job);
+      }
+      item = next;
+   }
+}
+
+static void av1_nvdec_job_queued(nv_decoder* dec, nv_job* job) {
+   av1_state* state = dec ? dec->private_data : NULL;
+   av1_nvdec_job* item = job ? job->backend : NULL;
+   if (!state || !item || !state->worker_started) {
+      return;
+   }
+   nv_job_ref(job);
+   item->job = job;
+   item->queued_next = NULL;
+   pthread_mutex_lock(&state->lock);
+   if (state->queue_tail) {
+      state->queue_tail->queued_next = item;
+   } else {
+      state->queue_head = item;
+   }
+   state->queue_tail = item;
+   pthread_cond_signal(&state->cond);
+   pthread_mutex_unlock(&state->lock);
+}
+
+static void av1_nvdec_drain_worker(nv_decoder* dec) {
+   av1_worker_join(dec);
+}
 
 static int av1_nvdec_retire(nv_decoder* dec, nv_job* job) {
-   av1_nvdec_job* state = job->backend;
-   if (!state) {
+   av1_nvdec_job* state_job = job->backend;
+   if (!state_job) {
       return -EINVAL;
    }
-   int rc = nvdec_check_status(&state->check);
+   int rc = atomic_load_explicit(&state_job->error, memory_order_acquire);
+   if (rc) {
+      return rc;
+   }
+   rc = nvdec_check_status(&state_job->check);
    if (rc) {
       return rc;
    }
    av1_state* current = dec->private_data;
-   current->use_counter = state->next.last_used;
-   current->entries[state->own] = state->next;
+   if (!current) {
+      return -EINVAL;
+   }
+   current->det = state_job->det;
    return 0;
 }
 
@@ -292,6 +540,11 @@ static int av1_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
       return -EINVAL;
    }
    unsigned stride_units = y->pitch / 16;
+   const av1_det_state* visible = av1_visible_det(dec);
+   if (!visible) {
+      return -EINVAL;
+   }
+   av1_det_state next = *visible;
 
    av1_state_entry* active[NV_AV1_REFS_PER_FRAME] = {0};
    int active_index[NV_AV1_REFS_PER_FRAME];
@@ -306,9 +559,9 @@ static int av1_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
          if (!surface) {
             continue;
          }
-         av1_state_entry* entry = state_find(state, surface->writer_sequence);
+         av1_state_entry* entry = state_find(&next, surface->writer_sequence);
          if (entry) {
-            protected_slot[state_index(state, entry)] = true;
+            protected_slot[state_index(&next, entry)] = true;
          }
       }
       for (unsigned i = 0; i < NV_AV1_REFS_PER_FRAME; ++i) {
@@ -320,14 +573,14 @@ static int av1_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
          if (!surface || !bindings->refs[slot].size || !bindings->refs[slot].va) {
             return -EINVAL;
          }
-         av1_state_entry* entry = state_find(state, surface->writer_sequence);
+         av1_state_entry* entry = state_find(&next, surface->writer_sequence);
          if (!entry) {
             return -EINVAL;
          }
          active[i] = entry;
-         active_index[i] = (int)state_index(state, entry);
+         active_index[i] = (int)state_index(&next, entry);
          active_hints[i] = entry->order_hint;
-         protected_slot[state_index(state, entry)] = true;
+         protected_slot[state_index(&next, entry)] = true;
       }
    }
    av1_state_entry* primary = NULL;
@@ -342,26 +595,29 @@ static int av1_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
 
    av1_aux_layout al;
    aux_layout_build(&al, upscaled_width, height);
+   bool layout_changed = !next.layout_valid || next.width != upscaled_width || next.height != height ||
+                         next.mv_size != al.mv_size || next.seg_size != al.seg_size;
+   if (layout_changed && !pic->frame_is_intra) {
+      return -EINVAL;
+   }
    if (nv_decoder_aux_growth_blocked(dec, picture, al.total)) {
       return -EINVAL;
    }
-   int rc = nv_decoder_reserve_aux_cpu(dec, al.total);
+   /* A layout change gets a fresh allocation so older jobs and the committed
+    * state keep their aux contents if this job fails. */
+   int rc = layout_changed ? nv_decoder_replace_aux_cpu(dec, al.total) : nv_decoder_reserve_aux_cpu(dec, al.total);
    if (rc) {
       return rc;
    }
    nv_decoder_aux_pin(dec, job);
-   bool layout_changed = !state->layout_valid || state->width != upscaled_width || state->height != height ||
-                         state->mv_size != al.mv_size || state->seg_size != al.seg_size;
    if (layout_changed) {
-      memset(dec->aux->cpu.ptr, 0, dec->aux->size);
-      memset(state->entries, 0, sizeof state->entries);
-      state->layout_valid = true;
-      state->width = upscaled_width;
-      state->height = height;
-      state->mv_size = al.mv_size;
-      state->seg_size = al.seg_size;
+      memset(next.entries, 0, sizeof next.entries);
+      next.layout_valid = true;
+      next.width = upscaled_width;
+      next.height = height;
+      next.mv_size = al.mv_size;
+      next.seg_size = al.seg_size;
    }
-   uint8_t* aux = dec->aux->cpu.ptr;
 
    av1_scratch_layout sl;
    scratch_layout_build(&sl, &al, pic->setup.stream_len);
@@ -370,19 +626,11 @@ static int av1_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
       return -ENOMEM;
    }
    uint8_t* mem = workspace->cpu.ptr;
-   if (!state->scratch_valid || state->scratch_va != workspace->gpu.va || state->scratch_capacity != workspace->size ||
-       state->scratch_width != upscaled_width || state->scratch_height != height) {
-      memset(mem, 0, workspace->size);
-      state->scratch_valid = true;
-      state->scratch_va = workspace->gpu.va;
-      state->scratch_capacity = workspace->size;
-      state->scratch_width = upscaled_width;
-      state->scratch_height = height;
-   }
+   memset(mem, 0, (size_t)sl.total);
 
    unsigned own = STATE_SLOTS;
    for (unsigned i = 0; i < STATE_SLOTS; ++i) {
-      if (!state->entries[i].valid) {
+      if (!next.entries[i].valid) {
          own = i;
          break;
       }
@@ -393,33 +641,27 @@ static int av1_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
          if (protected_slot[i]) {
             continue;
          }
-         if (own == STATE_SLOTS || state->entries[i].last_used < oldest) {
+         if (own == STATE_SLOTS || next.entries[i].last_used < oldest) {
             own = i;
-            oldest = state->entries[i].last_used;
+            oldest = next.entries[i].last_used;
          }
       }
    }
    if (own == STATE_SLOTS) {
       return -EINVAL;
    }
-   /* Auxiliary state is overwritten before the hardware commits the frame. */
-   state->entries[own].valid = false;
 
    unsigned bits = pic->enable_order_hint ? pic->order_hint_bits : 0;
-   const uint8_t* cdf_src;
-   if (primary) {
-      cdf_src = aux + aux_cdf_offset((unsigned)primary_index);
-   } else {
+   bool has_primary_cdf = primary != NULL;
+   uint8_t default_cdf_category = 0;
+   if (!has_primary_cdf) {
       unsigned q = pic->setup.base_qindex;
-      unsigned category = (q > 20) + (q > 60) + (q > 120);
-      cdf_src = nv_av1_default_cdf(category);
-      if (!cdf_src) {
+      default_cdf_category = (uint8_t)((q > 20) + (q > 60) + (q > 120));
+      if (!nv_av1_default_cdf(default_cdf_category)) {
          return -ENOTSUP;
       }
    }
    uint64_t own_cdf = aux_cdf_offset(own);
-   memcpy(aux + own_cdf, cdf_src, NV_AV1_CDF_BYTES);
-   memcpy(mem + sl.cdf_read, cdf_src, NV_AV1_CDF_BYTES);
    bool save_cdf = !pic->disable_cdf_update && !pic->disable_frame_end_update_cdf;
    uint64_t cdf_write_off = save_cdf ? own_cdf : sl.cdf_write;
 
@@ -428,11 +670,6 @@ static int av1_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
    uint64_t prev_seg_off = sl.dummy;
    if (prev_map) {
       prev_seg_off = aux_seg_offset(&al, (unsigned)primary_index);
-      if (!pic->setup.segment_update_map) {
-         memcpy(aux + own_seg, aux + prev_seg_off, al.seg_size);
-      }
-   } else if (!pic->setup.segment_update_map) {
-      memset(aux + own_seg, 0, al.seg_size);
    }
    uint64_t own_mv = aux_mv_offset(&al, own);
 
@@ -663,6 +900,19 @@ static int av1_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
       return rc;
    }
    uint32_t target_sequence = dec->sequence + 1;
+   next.entries[own] = (av1_state_entry){
+       .valid = true,
+       .intra = pic->frame_is_intra,
+       .has_segment_map = pic->setup.segment_enabled && (pic->setup.segment_update_map || prev_map),
+       .sequence = target_sequence,
+       .last_used = ++next.use_counter,
+       .order_hint = pic->order_hint,
+       .upscaled_width = (uint16_t)upscaled_width,
+       .coded_mi_cols = current_mi_cols,
+   };
+   if (!pic->frame_is_intra) {
+      memcpy(next.entries[own].ref_hints, active_hints, sizeof next.entries[own].ref_hints);
+   }
    av1_nvdec_job* state_job = calloc(1, sizeof *state_job);
    if (!state_job) {
       return -ENOMEM;
@@ -671,22 +921,41 @@ static int av1_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
    state_job->check = (nvdec_status_check){
        .status = status,
    };
-   state_job->own = own;
-   state_job->next = (av1_state_entry){
-       .valid = true,
-       .intra = pic->frame_is_intra,
-       .has_segment_map = pic->setup.segment_enabled && (pic->setup.segment_update_map || prev_map),
-       .sequence = target_sequence,
-       .last_used = state->use_counter + 1,
-       .order_hint = pic->order_hint,
-       .upscaled_width = (uint16_t)upscaled_width,
-       .coded_mi_cols = current_mi_cols,
-   };
-   if (!pic->frame_is_intra) {
-      memcpy(state_job->next.ref_hints, active_hints, sizeof state_job->next.ref_hints);
+   state_job->det = next;
+   atomic_init(&state_job->error, 0);
+   state_job->cdf_read_offset = sl.cdf_read;
+   state_job->own_cdf_offset = own_cdf;
+   state_job->primary_cdf_offset = primary ? aux_cdf_offset((unsigned)primary_index) : 0;
+   state_job->own_seg_offset = own_seg;
+   state_job->primary_seg_offset = prev_map ? prev_seg_off : 0;
+   state_job->seg_size = al.seg_size;
+   state_job->gate_value = target_sequence;
+   state_job->default_cdf_category = default_cdf_category;
+   state_job->layout_changed = layout_changed;
+   state_job->has_primary_cdf = has_primary_cdf;
+   state_job->prev_map = prev_map;
+   state_job->segment_update_map = pic->setup.segment_update_map;
+   nv_job* tail = nv_decoder_state_tail(dec);
+   if (tail) {
+      rc = nv_job_add_dependency(job, tail);
+      if (rc) {
+         free(state_job);
+         return rc;
+      }
+      rc = nv_fence_copy(&state_job->wait_fence, &tail->decode_fence);
+      if (rc) {
+         free(state_job);
+         return rc;
+      }
    }
    job->backend = state_job;
-   return nvdec_submit(dec, &writer, bindings, job);
+   job->release_backend = av1_nvdec_job_release;
+   job->next_state = &state_job->det;
+   rc = nvdec_submit_with_host_gate(dec, &writer, bindings, job);
+   if (!rc) {
+      nv_decoder_state_tail_set(dec, job);
+   }
+   return rc;
 }
 
 const nv_decoder_ops nv_av1_nvdec_ops = {
@@ -699,4 +968,7 @@ const nv_decoder_ops nv_av1_nvdec_ops = {
    .decode = av1_nvdec_decode,
    .retire = av1_nvdec_retire,
    .close = av1_nvdec_close,
+   .job_queued = av1_nvdec_job_queued,
+   .drain_worker = av1_nvdec_drain_worker,
+   .async_safe = true,
 };
