@@ -198,6 +198,21 @@ zero-copy decode/presentation storage, imported as separate EGL layers and
 also compared through exact `vaGetImage` readback. The 398×258 fixtures cover
 both native P410 and planar Q416 output.
 
+## GTX 1060 Main 10 and Main 12
+
+The version 8 decode capability table already permits 12-bit HEVC 4:2:0.
+The former NV12-only surface list filtered Main 10 and Main 12 out of
+`vaQueryConfigProfiles`. The C2B0 profile now includes P010 and P012.
+For linear presentation, the NVDEC planner permits the copy engine to
+copy these semiplanar formats from private tiled reconstruction.
+
+On GP106 with 580.196.11, `tests/check-va-hevc.sh` matched all 132 frames
+on both the GTX 1060 (native tiled) and Intel HD 4600 (linear). Each run
+included 24 P010 and 12 P012 frames. The linear EGL checker preserves
+both bytes of each component through its RGBA8 framebuffer. The 4:2:2
+and 4:4:4 fixtures were skipped. Other decoder classes and driver 470
+were not part of this high-depth verification.
+
 ## FFmpeg 8.1.4 surface negotiation
 
 The stock FFmpeg playback path on RTX 5070 / 620.85.02 identified the

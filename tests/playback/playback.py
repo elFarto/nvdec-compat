@@ -1,5 +1,6 @@
 """Run one Meson playback case with the in-tree VA module."""
 import base64
+from contextlib import contextmanager
 import html
 import os
 from pathlib import Path
@@ -239,7 +240,8 @@ def gstreamer(sample, codec, device, env, tmp):
         if stage:
             stages.extend([stage, '!'])
     return [program('gst-launch-1.0'), '-v', 'filesrc', f'location={sample}', '!',
-            *stages, factory, '!', 'fakesink', 'sync=false', 'silent=false']
+            *stages, factory, '!', 'video/x-raw(memory:DMABuf)', '!',
+            'fakevideosink', 'sync=false', 'silent=false']
 
 
 def browser_media(sample, codec, tmp):
@@ -249,8 +251,10 @@ def browser_media(sample, codec, tmp):
     webm = codec in ('vp8', 'vp9', 'av1')
     output = tmp / ('clip.webm' if webm else 'clip.mp4')
     tag = ['-tag:v', 'hvc1'] if codec == 'hevc' else []
+    # Negative timestamps on raw AVC/HEVC can trim initial frames via MP4 edit lists.
+    timing = [] if webm else ['-avoid_negative_ts', 'make_zero']
     subprocess.run([program('ffmpeg'), '-nostdin', '-v', 'error', '-xerror', '-i', str(sample),
-                    '-c:v', 'copy', *tag, str(output)], timeout=15, check=True)
+                    '-c:v', 'copy', *tag, *timing, str(output)], timeout=15, check=True)
     data = base64.b64encode(output.read_bytes()).decode('ascii')
     return f'data:video/{output.suffix[1:]};base64,{data}'
 
@@ -284,13 +288,111 @@ def browser_page(name, media):
             '</script>').encode()
 
 
+def stop_process(proc):
+    if proc.poll() is None:
+        os.killpg(proc.pid, signal.SIGTERM)
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait()
+
+
+def weston_gpu_env(device, drm=Path('/sys/class/drm')):
+    # Headless Weston uses surfaceless EGL. --drm-device belongs to the KMS backend.
+    gpu = (drm / Path(device).name / 'device').resolve(strict=True)
+    nvidia = (gpu / 'vendor').read_text().strip() == '0x10de'
+    vendor = 'nvidia' if nvidia else 'mesa'
+    settings = {}
+    for directory in ('/etc/glvnd/egl_vendor.d', '/usr/share/glvnd/egl_vendor.d'):
+        manifest = next(Path(directory).glob(f'*{vendor}.json'), None)
+        if manifest:
+            settings['__EGL_VENDOR_LIBRARY_FILENAMES'] = str(manifest)
+            break
+    # On mixed Intel/NVIDIA systems DRI_PRIME can make Mesa report the
+    # other GPU's render node even though the GL renderer is Intel.
+    if not nvidia and any(path.read_text().strip() != '0x10de' and path.parent.resolve() != gpu
+                          for path in drm.glob('renderD*/device/vendor')):
+        settings['DRI_PRIME'] = 'pci-' + gpu.name.replace(':', '_').replace('.', '_')
+    return settings
+
+
+def check_weston_gpu(device, log, pid):
+    if re.search(r'GL renderer:.*(llvmpipe|softpipe|swrast)', log, re.I):
+        raise RuntimeError(f'Weston selected software rendering for {device}')
+    match = re.search(r'Using rendering device: (\S+)', log)
+    if match:
+        actual = match[1]
+    else:
+        # NVIDIA 580 may omit the rendering device in Weston's GL startup log.
+        nodes = set()
+        for fd in Path(f'/proc/{pid}/fd').iterdir():
+            try:
+                target = os.readlink(fd)
+            except FileNotFoundError:
+                continue
+            if target.startswith('/dev/dri/renderD'):
+                nodes.add(target)
+        if len(nodes) != 1 or 'GL renderer:' not in log:
+            raise RuntimeError(f'Cannot verify Weston GPU for {device}, open nodes: {sorted(nodes)}')
+        actual = nodes.pop()
+        print(f'Weston open render node: {actual}')
+    if actual != device:
+        raise RuntimeError(f'Weston selected {actual}, requested {device}')
+
+
+@contextmanager
+def browser_display(env, tmp, device):
+    if env.get('NV_TEST_HEADLESS') != '1' and (env.get('DISPLAY') or env.get('WAYLAND_DISPLAY')):
+        yield
+        return
+    weston = shutil.which('weston')
+    if not weston:
+        skip('Headless browser tests require Weston')
+    runtime = tmp / 'wayland'
+    runtime.mkdir(mode=0o700)
+    socket = 'wayland-test'
+    log_path = tmp / 'weston.log'
+    for key in ('DISPLAY', 'WAYLAND_DISPLAY', 'WAYLAND_SOCKET', 'MOZ_HEADLESS'):
+        env.pop(key, None)
+    env['XDG_RUNTIME_DIR'] = str(runtime)
+    child_env = env.copy()
+    child_env.pop('DRI_PRIME', None)
+    child_env.update(weston_gpu_env(device))
+    cmd = [weston, '--backend=headless', '--renderer=gl', '--socket', socket,
+           '--width=1280', '--height=720', '--no-config', '--idle-time=0']
+    help_text = subprocess.run([weston, '--help'], capture_output=True, text=True, timeout=5)
+    if '--fake-seat' in help_text.stdout + help_text.stderr:
+        cmd.append('--fake-seat')
+    with open(log_path, 'wb') as log:
+        proc = subprocess.Popen(cmd, env=child_env, stdin=subprocess.DEVNULL,
+                                stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+        try:
+            deadline = time.monotonic() + 10
+            while proc.poll() is None and time.monotonic() < deadline:
+                if (runtime / socket).is_socket():
+                    break
+                time.sleep(0.05)
+            else:
+                raise RuntimeError(f'Headless Weston failed to start (status {proc.poll()})')
+            check_weston_gpu(device, log_path.read_text(errors='replace'), proc.pid)
+            env.update(WAYLAND_DISPLAY=socket, MOZ_ENABLE_WAYLAND='1', GDK_BACKEND='wayland')
+            yield
+            if proc.poll() is not None:
+                raise RuntimeError(f'Weston exited during playback (status {proc.returncode})')
+        finally:
+            stop_process(proc)
+            print(log_path.read_text(errors='replace'))
+
+
 def browser(app, sample, codec, device, env, tmp, log, name):
     if not (env.get('DISPLAY') or env.get('WAYLAND_DISPLAY')):
         skip('Browser tests require a desktop session')
     profile = tmp / 'profile'
     profile.mkdir()
     if app == 'firefox':
-        env.setdefault('MOZ_DRM_DEVICE', device)
+        env['MOZ_DRM_DEVICE'] = device
+        env.setdefault('MOZ_DISABLE_RDD_SANDBOX', '1')
         (profile / 'user.js').write_text('user_pref("media.ffmpeg.vaapi.enabled", true);\n'
                                          'user_pref("media.hardware-video-decoding.force-enabled", true);\n')
         cmd = [program('firefox'), '-no-remote', '-profile', str(profile)]
@@ -331,13 +433,7 @@ def browser(app, sample, codec, device, env, tmp, log, name):
                 raise RuntimeError(f'Browser playback failed: {server.result or "exit or timeout"}')
             print(server.result)
         finally:
-            if proc.poll() is None:
-                os.killpg(proc.pid, signal.SIGTERM)
-                try:
-                    proc.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    os.killpg(proc.pid, signal.SIGKILL)
-                    proc.wait()
+            stop_process(proc)
 
 
 def main(app, route, variant, filename, module):
@@ -368,7 +464,8 @@ def main(app, route, variant, filename, module):
         tmp = Path(directory)
         try:
             if app in ('chrome', 'firefox'):
-                browser(app, sample, codec, device, env, tmp, log, test_name)
+                with browser_display(env, tmp, device):
+                    browser(app, sample, codec, device, env, tmp, log, test_name)
             else:
                 cmd = (ffmpeg(sample, codec, device) if app == 'ffmpeg' else
                        gstreamer(sample, codec, device, env, tmp))

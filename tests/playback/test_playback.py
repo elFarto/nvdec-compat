@@ -5,8 +5,9 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from playback import (browser_media, browser_page, chrome_flags, environment, ffmpeg,
-                      inventory, main, unsupported_profile, va_profile, verify)
+from playback import (browser_display, browser_media, browser_page, chrome_flags,
+                      environment, ffmpeg, gstreamer, inventory, main, unsupported_profile, va_profile,
+                      check_weston_gpu, verify, weston_gpu_env)
 
 
 class Playback(unittest.TestCase):
@@ -37,12 +38,105 @@ class Playback(unittest.TestCase):
         cmd = ffmpeg(Path('h264-high422.mp4'), 'h264', '/dev/dri/renderD128')
         self.assertEqual(cmd[cmd.index('-vf') + 1], 'format=vaapi,hwmap=mode=read,format=drm_prime')
 
+    @patch('playback.program', side_effect=lambda name: name)
+    @patch('playback.subprocess.run')
+    def test_gstreamer_requires_dmabuf(self, inspect, _program):
+        device = '/dev/dri/renderD128'
+        inspect.side_effect = [
+            unittest.mock.Mock(stdout='  vah264dec: VA-API H.264 Decoder'),
+            unittest.mock.Mock(stdout=f'device-path : DRM device\n  Default: "{device}"'),
+        ]
+        cmd = gstreamer(Path('h264-high.mp4'), 'h264', device, {}, Path('/tmp'))
+        self.assertEqual(cmd[cmd.index('vah264dec'):], [
+            'vah264dec', '!', 'video/x-raw(memory:DMABuf)', '!',
+            'fakevideosink', 'sync=false', 'silent=false'])
+
     def test_browser_containers(self):
         with TemporaryDirectory() as directory:
             for codec, ext in [('h264', 'mp4'), ('vp8', 'webm')]:
                 sample = Path(directory) / f'{codec}-test.{ext}'
                 sample.write_bytes(b'abc')
                 self.assertEqual(browser_media(sample, codec, Path(directory)), f'data:video/{ext};base64,YWJj')
+
+    @patch('playback.program', return_value='ffmpeg')
+    @patch('playback.subprocess.run')
+    def test_browser_remux_timestamps(self, run, _program):
+        with TemporaryDirectory() as directory:
+            tmp = Path(directory)
+            for codec, ext in [('h264', 'mp4'), ('hevc', 'mp4'), ('vp9', 'webm')]:
+                (tmp / f'clip.{ext}').write_bytes(b'abc')
+                browser_media(tmp / 'sample', codec, tmp)
+                args = run.call_args.args[0]
+                if ext == 'mp4':
+                    self.assertEqual(args[-3:-1], ['-avoid_negative_ts', 'make_zero'])
+                else:
+                    self.assertNotIn('-avoid_negative_ts', args)
+
+    def test_browser_display_existing_desktop(self):
+        env = {'DISPLAY': ':0'}
+        with TemporaryDirectory() as directory:
+            with patch('playback.shutil.which') as which:
+                with browser_display(env, Path(directory), '/dev/dri/renderD128'):
+                    self.assertEqual(env, {'DISPLAY': ':0'})
+                which.assert_not_called()
+
+    @patch('playback.shutil.which', return_value=None)
+    def test_browser_display_requires_weston_without_desktop(self, _which):
+        env = {}
+        with TemporaryDirectory() as directory:
+            with self.assertRaises(SystemExit) as result:
+                with browser_display(env, Path(directory), '/dev/dri/renderD128'):
+                    pass
+        self.assertEqual(result.exception.code, 77)
+
+    def test_weston_mesa_selection(self):
+        with TemporaryDirectory() as directory:
+            drm = Path(directory)
+            for node, vendor in [('renderD128', '0x8086'), ('renderD129', '0x10de')]:
+                gpu = drm / ('0000:00:02.0' if node == 'renderD128' else '0000:01:00.0')
+                gpu.mkdir()
+                (gpu / 'vendor').write_text(vendor)
+                (drm / node).mkdir()
+                (drm / node / 'device').symlink_to(gpu)
+            device = '/dev/dri/renderD128'
+            self.assertNotIn('DRI_PRIME', weston_gpu_env(device, drm))
+            (drm / 'renderD129/device/vendor').write_text('0x1002')
+            self.assertEqual(weston_gpu_env(device, drm)['DRI_PRIME'], 'pci-0000_00_02_0')
+
+    def test_weston_device_check(self):
+        device = '/dev/dri/renderD129'
+        with self.assertRaisesRegex(RuntimeError, 'selected /dev/dri/renderD128'):
+            check_weston_gpu(device, 'Using rendering device: /dev/dri/renderD128', 1)
+        with self.assertRaisesRegex(RuntimeError, 'software rendering'):
+            check_weston_gpu(device, 'GL renderer: llvmpipe', 1)
+        with patch.object(Path, 'iterdir', return_value=['a', 'b']):
+            with patch('playback.os.readlink', side_effect=[device, '/dev/nvidia0']):
+                check_weston_gpu(device, 'GL renderer: NVIDIA', 1)
+            with patch('playback.os.readlink', side_effect=[device, '/dev/dri/renderD128']):
+                with self.assertRaisesRegex(RuntimeError, 'Cannot verify'):
+                    check_weston_gpu(device, 'GL renderer: NVIDIA', 1)
+
+    @patch('playback.stop_process')
+    @patch('playback.subprocess.Popen')
+    @patch('playback.subprocess.run')
+    @patch('playback.shutil.which', return_value='/usr/bin/weston')
+    @patch('playback.weston_gpu_env', return_value={'DRI_PRIME': 'pci-0000_00_02_0'})
+    @patch.object(Path, 'is_socket', return_value=True)
+    def test_forced_weston(self, _socket, _gpu, _which, run, popen, stop):
+        env = dict(DISPLAY=':0', WAYLAND_DISPLAY='desktop', NV_TEST_HEADLESS='1')
+        run.return_value.stdout = '--fake-seat'
+        run.return_value.stderr = ''
+        popen.return_value.poll.return_value = None
+        with TemporaryDirectory() as directory, patch.object(Path, 'read_text',
+                return_value='Using rendering device: /dev/dri/renderD128'):
+            with browser_display(env, Path(directory), '/dev/dri/renderD128'):
+                self.assertNotIn('DISPLAY', env)
+                self.assertEqual(env['WAYLAND_DISPLAY'], 'wayland-test')
+                self.assertNotIn('DRI_PRIME', env)
+                self.assertEqual(popen.call_args.kwargs['env']['DRI_PRIME'], 'pci-0000_00_02_0')
+                for arg in ('--width=1280', '--height=720', '--fake-seat'):
+                    self.assertIn(arg, popen.call_args.args[0])
+        stop.assert_called_once_with(popen.return_value)
 
     def test_browser_page_names_test(self):
         page = browser_page('firefox-0@129-default-h264<ip>.h264', 'data:video/mp4;base64,YWJj')

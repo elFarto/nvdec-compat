@@ -37,6 +37,10 @@ static const uint32_t formats_pascal[] = {
     DRM_FORMAT_NV12,
 };
 
+static const uint32_t formats_c2b0[] = {
+    DRM_FORMAT_NV12, DRM_FORMAT_P010, DRM_FORMAT_P012,
+};
+
 static const uint32_t formats_modern[] = {
     DRM_FORMAT_NV12, DRM_FORMAT_NV21, DRM_FORMAT_NV16, DRM_FORMAT_NV61, DRM_FORMAT_P010,
     DRM_FORMAT_P012, DRM_FORMAT_P016, DRM_FORMAT_P210, DRM_FORMAT_YUV420, DRM_FORMAT_YUV444,
@@ -342,8 +346,8 @@ static const profile_path profile_paths[] = {
                 .decoder = NVC2B0_VIDEO_DECODER,
                 .engine = NV2080_ENGINE_TYPE_NVDEC0,
                 .virtual_ranges = true,
-                .surface_fourccs = formats_pascal,
-                .surface_fourcc_count = NV_ARRAY_SIZE(formats_pascal),
+                .surface_fourccs = formats_c2b0,
+                .surface_fourcc_count = NV_ARRAY_SIZE(formats_c2b0),
                 .max_surface_width = 8192,
                 .max_surface_height = 8192,
             },

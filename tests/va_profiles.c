@@ -482,6 +482,10 @@ int main(void)
         CHECK(profile.kind == RM_PROFILE_PASCAL);
         CHECK(profile.decoder == NVC2B0_VIDEO_DECODER);
         CHECK(profile.video_version == 8);
+        CHECK(rm_decode_caps_resolve(profile.video_version, NULL, 0, &caps) == 0);
+        CHECK(nv_va_profiles_resolve(&profiles, &profile, &caps, false) == 0);
+        CHECK(has_profile(&profiles, VAProfileHEVCMain10));
+        CHECK(has_profile(&profiles, VAProfileHEVCMain12));
     }
 
     if (failures) {

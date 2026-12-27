@@ -566,7 +566,10 @@ static int test_profile_and_backend(void)
     CHECK(profile.decoder == NVC2B0_VIDEO_DECODER);
     CHECK(profile.copy_class == PASCAL_DMA_COPY_B);
     CHECK(profile.copy_engine == NV2080_ENGINE_TYPE_COPY0);
-    CHECK(profile.surface_fourcc_count == 1);
+    CHECK(profile.surface_fourcc_count == 3);
+    CHECK(rm_profile_supports_fourcc(&profile, DRM_FORMAT_NV12));
+    CHECK(rm_profile_supports_fourcc(&profile, DRM_FORMAT_P010));
+    CHECK(rm_profile_supports_fourcc(&profile, DRM_FORMAT_P012));
     CHECK_RC(rm_profile_select(&caps, &profile));
 
     CHECK(nv_copy_class_supported(KEPLER_DMA_COPY_A));
@@ -1280,6 +1283,12 @@ static int test_surface(void)
         CHECK(fake.free_count == frees + 1 && fake.unmap_dma_count == unmaps + 1);
     }
     desc.fourcc = DRM_FORMAT_P010;
+    CHECK_RC(surface_create(&dev, &desc, &surface));
+    surface_unref(surface);
+    desc.fourcc = DRM_FORMAT_P012;
+    CHECK_RC(surface_create(&dev, &desc, &surface));
+    surface_unref(surface);
+    desc.fourcc = DRM_FORMAT_P210;
     CHECK(surface_create(&dev, &desc, &surface) == -ENOTSUP);
     desc.fourcc = DRM_FORMAT_NV12;
     desc.width = 9000;

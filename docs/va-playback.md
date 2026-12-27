@@ -91,15 +91,17 @@ diagnostics fail the test.
 
 - FFmpeg uses VA hardware frames and exports them to DRM PRIME through
   `hwmap`. Empty output and FFmpeg errors fail the case.
-- GStreamer needs `gst-inspect-1.0`, `gst-launch-1.0`, the `va` plugin and the
-  appropriate parsers. Each case uses a fresh registry and defaults to
-  `GST_VA_ALL_DRIVERS=1`. It selects a VA decoder by device path and checks
-  for decoded buffers at a headless sink.
+- GStreamer needs `gst-inspect-1.0`, `gst-launch-1.0`, the `va` plugin,
+  `fakevideosink` and the appropriate parsers. Each case uses a fresh registry
+  and defaults to `GST_VA_ALL_DRIVERS=1`. It selects a VA decoder by device
+  path, requires `video/x-raw(memory:DMABuf)` and checks that decoded buffers
+  reach `fakevideosink`. Negotiation fails if only system or VA memory is available.
 - Firefox and Chrome (or Chromium) use MP4 and WebM directly and remux raw
-  streams with FFmpeg without re-encoding. They play a muted video from a
+  streams with FFmpeg without re-encoding. MP4 remuxes shift timestamps to
+  start at zero to avoid trimming initial AVC and HEVC frames. Browsers play a muted video from a
   temporary loopback page. Playback must reach
   the end with a positive frame count. The runner requests accelerated
-  decoding and leaves browser sandboxes enabled by default.
+  decoding. See the sandbox settings below before running local clips.
 
 Chrome uses the [README launch settings](../README.md#chrome-and-chromium-setup)
 for ANGLE Vulkan on X11 and ANGLE OpenGL when `WAYLAND_DISPLAY` is set.
@@ -108,6 +110,37 @@ isolation. To opt in for local test clips, configure
 `-Dplayback_envs=wayland+NV_TEST_DISABLE_GPU_SANDBOX=1`. This flag has no
 effect on X11 or Firefox.
 
+### Headless browser playback
+
+When neither `DISPLAY` nor `WAYLAND_DISPLAY` is set, browser cases start a
+private 1280×720 Weston headless display with GL and a virtual input seat
+when supported. Missing Weston skips these cases. To exercise this path
+even from a desktop, use `-Dplayback_envs=headless+NV_TEST_HEADLESS=1`
+or force it for a single run of an existing build.
+
+```sh
+NV_TEST_HEADLESS=1 meson test -C "$b" --suite firefox --logbase firefox-headless
+```
+
+The render node after `@` selects the presentation GPU independently of
+`NVD_GPU`. Weston's headless backend lacks the DRM backend's `--drm-device`
+option. The runner selects the NVIDIA or Mesa EGL vendor for Weston alone
+using the installed GLVND manifest. With multiple Mesa candidates it also
+sets `DRI_PRIME` to the requested PCI address. Vendor selection alone cannot
+pick between multiple proprietary NVIDIA GPUs.
+
+Check the Weston log in the Meson test output. A mismatched render node
+fails the case. When Weston omits the device (observed on NVIDIA 580),
+the runner checks for a GL renderer and a single distinct render node
+among Weston's open file descriptors. This is weaker evidence than a
+renderer-reported node. Existing desktop compositors are left unchanged.
+
+Firefox uses the route's render node via `MOZ_DRM_DEVICE`. Its own
+`--headless` mode disables hardware video decoding. The test runner defaults
+to `MOZ_DISABLE_RDD_SANDBOX=1` to load the build-tree module. This reduces
+isolation, so use trusted clips. It applies to Firefox tests on both
+existing desktops and private Weston displays.
+
 The full inventory includes known unsupported profiles and experimental streams.
 The runner uses `ffprobe` and the selected VA display's advertised profile list
 to skip clips whose VA profile is not available on that device. Advertised
@@ -115,8 +148,9 @@ experimental streams still run and may fail; see the
 [coverage matrix](nvdec-codec-coverage.md#shared-decode-and-display-coverage)
 for observed failures.
 
-Missing applications, absent DRM nodes, missing desktop sessions for browsers,
-unadvertised VA profiles and unsupported adapters are skips. Only FFmpeg covers
+Missing applications, absent DRM nodes, missing desktop sessions without
+weston for browsers, unadvertised VA profiles and unsupported adapters are
+skips. Only FFmpeg covers
 MPEG-4 Part 2, H.263, VC-1 and WMV3. Browsers also skip MPEG-2. Missing
 requested files and missing VA decoder factories on an installed GStreamer
 stack are failures.
@@ -126,11 +160,32 @@ directory when using `--logbase playback`. These smoke tests cannot rule out
 partial software fallback, dropped frames or pixel corruption. Keep using
 the codec-specific `tests/check-va-*.sh` scripts for exact output and cadence.
 
+## Firefox 162.0 on GTX 1060 with headless Weston
+
+With NVIDIA 580.196.11 and Weston 15.0.2, the GTX 1060 decoded on both
+`0@128` (Intel HD 4600 presentation) and `0@129` (GTX 1060 presentation).
+Each route passed 26 H.264, seven HEVC and 11 VP9 cases with no failures.
+Of 182 cases per route, 72 lacked a browser adapter and 66 required
+unadvertised profiles. These included all VP8 and AV1 clips. This run
+predated the [C2B0 surface format update](hevc-nvdec.md#gtx-1060-main-10-and-main-12).
+With P010 and P012 enabled, a targeted Firefox rerun passed all four
+previously skipped HEVC Main 10 and Main 12 clips on each route
+(276 additional frames per route).
+
+Firefox initially reported short frame counts for three interlaced H.264
+and four HEVC streams on both routes. Rerunning all 22 raw AVC and HEVC
+cases per route with `-avoid_negative_ts make_zero` restored the counts.
+With that change, Firefox's reported totals matched the source counts
+for each passing clip (1,860 frames per route). These counts include
+dropped frames and do not verify displayed pixels. On the NVIDIA route
+Weston logged `failed to initialize allocator` but started its NVIDIA GL
+renderer and opened only `renderD129` among the render nodes.
+
 ## GStreamer 1.28.10 on RTX 5070
 
 The default `auto@128` run with NVIDIA 620.85.02 used the in-tree driver
 and the GStreamer `va` plugin. Reproduce it after generating the full
-inventory with `meson test -C "$b" --suite gstreamer --logbase gst-full`.
+inventory with `meson test -C "$b" --suite gstreamer --logbase gst-dmabuf`.
 
 Of 182 clips, 99 passed, 14 failed and 69 were skipped because the plugin
 had no VA decoder for MPEG-4 Part 2, H.263, VC-1 or WMV3. All AV1 (30),
@@ -148,10 +203,12 @@ Two groups failed before the first `vaEndPicture` call.
   three high-depth 4:4:4 clips failed output negotiation. The 8-bit 4:4:4
   clip passed.
 
-The inventory run used `fakesink` before writable export was enabled.
-On `h264-high.mp4`, that sink still required `vaGetImage` for all 120
-frames after the change. Use `fakevideosink` for video metadata support
-and force `video/x-raw(memory:DMABuf)` to test DMA-BUF delivery.
+Every case retained its previous result when switching from `fakesink`
+to `fakevideosink` with mandatory DMA-BUF output. Sink caps for the 99
+passing clips showed NV12 (78), P010 (15) and P012 (5) with NVIDIA modifier
+`0x0300000000606011`, plus YU24 (1) without an explicit modifier.
+The original `fakesink` required `vaGetImage` for all 120 frames of
+`h264-high.mp4` even after enabling writable export.
 
 With [writable exports](va-api-design.md#writable-dma-buf-exports) enabled,
 the forced path delivered all 120 frames as DMA-BUF memory with NV12

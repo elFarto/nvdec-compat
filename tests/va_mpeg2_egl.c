@@ -251,7 +251,8 @@ static void initialise(void)
 }
 
 /* Linear images can be external-only on R470. Sample the exported plane
- * in a GLES shader and read the visible rectangle from an RGBA8 FBO. */
+ * in a GLES shader and read the visible rectangle from an RGBA8 FBO.
+ * Pack each 16-bit component into two bytes to preserve P010/P012 precision. */
 static GLuint compile_shader(GLenum type, const char *source)
 {
     GLuint shader = glCreateShader(type);
@@ -283,8 +284,10 @@ static void sample_linear(EGLImage image, unsigned plane, unsigned width,
             "#version 300 es\n"
             "#extension GL_OES_EGL_image_external_essl3 : require\n"
             "precision highp float; uniform highp samplerExternalOES src;"
-            "uniform vec2 size; out vec4 color;"
-            "void main() { color = texture(src, gl_FragCoord.xy / size); }");
+            "uniform vec2 size; uniform bool wide; out vec4 color;"
+            "void main() { color = texture(src, gl_FragCoord.xy / size);"
+            "if (wide) { uvec2 s = uvec2(round(color.rg * 65535.0));"
+            "color = vec4(s.r & 255u, s.r >> 8, s.g & 255u, s.g >> 8) / 255.0; } }");
         program = glCreateProgram();
         glAttachShader(program, vs);
         glAttachShader(program, fs);
@@ -298,6 +301,7 @@ static void sample_linear(EGLImage image, unsigned plane, unsigned width,
         glDisable(GL_DITHER);
     }
     glUniform2f(glGetUniformLocation(program, "size"), width, height);
+    glUniform1i(glGetUniformLocation(program, "wide"), bytes_per_sample == 2);
     GLuint texture, fb, rb;
     glGenTextures(1, &texture);
     glBindTexture(GL_TEXTURE_EXTERNAL_OES, texture);
@@ -318,10 +322,10 @@ static void sample_linear(EGLImage image, unsigned plane, unsigned width,
     CHECK(rgba);
     glReadPixels(0, 0, plane_width, plane_height, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
     CHECK(glGetError() == GL_NO_ERROR);
-    unsigned channels = (!planar_444 && plane) ? 2 : 1;
+    unsigned pixel_bytes = ((!planar_444 && plane) ? 2 : 1) * bytes_per_sample;
     size_t pixels = (size_t)plane_width * plane_height;
     for (size_t i = 0; i < pixels; ++i) {
-        memcpy(actual + i * channels, rgba + i * 4, channels);
+        memcpy(actual + i * pixel_bytes, rgba + i * 4, pixel_bytes);
     }
     free(rgba);
     glDeleteRenderbuffers(1, &rb);

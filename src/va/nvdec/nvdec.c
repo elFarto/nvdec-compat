@@ -96,7 +96,7 @@ int nvdec_plan_semiplanar_max(const nv_decoder* dec, const nv_picture* pic, cons
               layout->modifier != DRM_FORMAT_MOD_LINEAR) {
       return -ENOTSUP;
    }
-   if (!(fourcc == DRM_FORMAT_NV12 || nv_format_is_444_semiplanar(fourcc)) || !dec || !dec->dev ||
+   if (!(nv_format_is_420_8_10_12(fourcc) || nv_format_is_444_semiplanar(fourcc)) || !dec || !dec->dev ||
        !nv_copy_supports_semiplanar(&dec->dev->profile, dst)) {
       return -ENOTSUP;
    }

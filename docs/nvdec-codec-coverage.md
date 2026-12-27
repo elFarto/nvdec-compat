@@ -180,6 +180,10 @@ GP106 on 580.196.11 and GB205 on 615.78.08 passed all 12 progressive Constrained
 
 ## HEVC
 
+On [GTX 1060 with driver 580.196.11](hevc-nvdec.md#gtx-1060-main-10-and-main-12),
+VA-API Main, Main 10 and Main 12 matched software for all 132 frames per
+route through native NVIDIA and linear Intel EGL import.
+
 The direct suite verifies progressive Main 8-bit 4:2:0 IDR/P, CABAC, short-term reference picture sets and native NV12 EGL import on a 12-frame Annex B fixture. GP106 on 580.196.11 and GB205 on 615.78.08 and 620.85.02 matched VDPAU/FFmpeg with zero differing RGB pixels in all 12 displayed frames, using class-specific picture settings and shared VRAM surfaces. [HEVC implementation and verification](hevc-nvdec.md)
 
 The [VA-API driver](hevc-nvdec.md#va-api-driver) on RTX 5070 with 620.85.02 passed all generated fixtures through native NV12/P010/P012/P208/P210/P212 EGL, native NV24/P410/P412 EGL and readback, and planar 4:4:4 plane checks, including 48-frame 640×360 Main I/P/B with multiple references and weighted prediction, 398×258 cropped Main, 1024×576 Main, default scaling lists, 24-frame Main10 P010, 12-frame Main12 P012, 16-frame Main 4:2:2 8-bit P208, 24-frame Main 4:2:2 10-bit P210, 12-frame Main 4:2:2 12-bit P212, 24-frame Main 4:4:4 8-bit 444P and NV24, 24-frame Main 4:4:4 10-bit Q416 and P410, 12-frame Main 4:4:4 12-bit Q416 and P412, and 4-slice NVENC Main. The implementation advertises Main, Main10, Main12, Main422_10, Main422_12, Main444, Main444_10 and Main444_12 on Blackwell; 4:2:2 and 4:4:4 fixtures include B pictures and multiple references. The 4:4:4 fixtures also include a 398×258 10-bit P410 stream matched exactly against FFmpeg software output. Interlacing/fields, long-term references and tiles remain unsupported; WPP is accepted but not covered by a fixture. FFmpeg 8.1 lacks P208/P210/P212, Q416 and NV24/P410/P412 in its VA-API surface map, so the hardware script translates those surface attributes in its preload probe while preserving the driver's native exported planes.
