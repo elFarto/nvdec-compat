@@ -190,4 +190,5 @@ const nv_decoder_ops nv_vc1_nvdec_ops = {
     .decode = vc1_nvdec_decode,
     .retire = vc1_nvdec_retire,
     .close = nv_decoder_release,
+    .async_safe = true,
 };

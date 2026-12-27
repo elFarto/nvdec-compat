@@ -112,7 +112,14 @@ flags already present in compressed form in the payload. NVDEC parses them.
 The [backend](../src/va/nvdec/vc1_nvdec.c) uses the compatibility decoder's
 control word and combined NV12 slot bases, with pitches and field offsets
 from the planned allocation. The same VRAM surfaces back prediction,
-reconstruction and native EGL export.
+reconstruction and native EGL export. Both the NVDEC and Kepler MSPDEC
+backends submit asynchronously: each job owns its input workspace and pins
+the auxiliary allocation holding picture scratch, history and co-located
+motion data, while the NVDEC or MSPDEC reconstruction channel executes queued
+jobs in order. The host does not update those auxiliary buffers, so no worker
+is required. The full `tests/check-va-vc1.sh` suite passed with asynchronous
+submission on the RTX 5070; the Kepler asynchronous path still needs a GTX 760
+rerun.
 
 ### Interlaced Advanced Profile
 

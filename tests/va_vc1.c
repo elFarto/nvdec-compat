@@ -258,6 +258,8 @@ static void check_mspdec(void)
 
 int main(void)
 {
+    CHECK(nv_vc1_nvdec_ops.async_safe);
+    CHECK(nv_vc1_mspdec_ops.async_safe);
     check_mspdec();
     check_range_mapping();
     check_interlace();

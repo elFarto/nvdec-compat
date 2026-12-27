@@ -158,4 +158,5 @@ const nv_decoder_ops nv_vc1_mspdec_ops = {
     .reference_compatible = nv_decode_matching_reference,
     .decode = vc1_mspdec_decode,
     .close = nv_decoder_release,
+    .async_safe = true,
 };
