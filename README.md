@@ -176,7 +176,7 @@ On GeForce RTX 5070 with driver 620.85.02 and an X11 session, Chrome 159.0.8154.
 
 On GNOME Wayland with Mutter 50.6 and the same driver, Chrome 159.0.8154.58 and Chromium 159.0.8154.58 both used the driver through the ANGLE GL command above for H.264 High 8-bit, HEVC Main 8-bit, VP8 8-bit, VP9 Profile 0 8-bit, VP9 Profile 2 10-bit and AV1 Main 8/10-bit. A captured H.264 High frame at 2 seconds matched the X11 hardware frame exactly for both browsers. H.264 High 10-bit did not use VA-API, and HEVC Main 10 reported no supported streams.
 
-To exercise the browser path with generated clips, generate the compat fixtures and assemble and serve the test page. `samples/gencodec-test.sh` also needs the sibling `smptebars_*` samples at `../va-api-nvidia/samples` unless `VA_API_NVIDIA_SAMPLES` points to another directory:
+To exercise the browser path, generate the compat fixtures and serve the test page. The page generator creates its own colour bars with FFmpeg. Set `VA_API_NVIDIA_SAMPLES` to reuse an existing directory of `smptebars_*` clips. The [full playback sample target](docs/va-playback.md#generate-the-full-inventory) also builds this page.
 
 ```sh
 meson compile -C build compat-samples

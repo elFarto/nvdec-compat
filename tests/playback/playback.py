@@ -12,8 +12,22 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 SAMPLES = Path(__file__).resolve().parents[2] / 'samples/compat'
-VIDEO = re.compile(r'(mpeg2|mpeg4|vc1|h264|hevc|vp8|vp9|av1)-[\w-]+\.(ts|m4v|vc1|h264|hevc|ivf)')
+VIDEO = re.compile(r'(mpeg2|mpeg4|h263|vc1|wmv3|h264|hevc|vp8|vp9|av1)-[\w-]+'
+                   r'\.(ts|m4v|vc1|h264|hevc|ivf|mp4|webm|avi|3gp|rcv)')
 SUBMISSION = re.compile(r'vaEndPicture context 0x[\da-f]+ -> 0 \(decode (\d+), DRM (\d+)\)')
+
+
+def inventory(build):
+    videos = {}
+    for directory in (SAMPLES, build / 'va-samples', build / 'codec-test/videos'):
+        if not directory.is_dir():
+            continue
+        for path in directory.iterdir():
+            if VIDEO.fullmatch(path.name) and path.is_file():
+                if path.name in videos:
+                    raise ValueError(f'Duplicate playback sample {path.name}')
+                videos[path.name] = path
+    return videos
 
 
 def skip(reason):
@@ -90,13 +104,21 @@ def gstreamer(sample, codec, device, env, tmp):
             break
     else:
         raise RuntimeError(f'No GStreamer VA {codec} decoder for {device}, found {factories}')
-    parsers = {'mpeg2': 'tsdemux ! mpegvideoparse', 'h264': 'h264parse', 'hevc': 'h265parse',
-               'av1': 'ivfparse ! av1parse', 'vp9': 'ivfparse ! vp9parse', 'vp8': 'ivfparse'}
+    demux = {'.mp4': 'qtdemux', '.webm': 'matroskademux', '.ts': 'tsdemux', '.ivf': 'ivfparse'}
+    parser = {'mpeg2': 'mpegvideoparse', 'h264': 'h264parse', 'hevc': 'h265parse',
+              'av1': 'av1parse', 'vp9': 'vp9parse'}
+    stages = []
+    for stage in (demux.get(sample.suffix), parser.get(codec)):
+        if stage:
+            stages.extend([stage, '!'])
     return [program('gst-launch-1.0'), '-v', 'filesrc', f'location={sample}', '!',
-            *parsers[codec].split(), '!', factory, '!', 'fakesink', 'sync=false', 'silent=false']
+            *stages, factory, '!', 'fakesink', 'sync=false', 'silent=false']
 
 
 def browser_media(sample, codec, tmp):
+    if sample.suffix in ('.mp4', '.webm'):
+        data = base64.b64encode(sample.read_bytes()).decode('ascii')
+        return f'data:video/{sample.suffix[1:]};base64,{data}'
     webm = codec in ('vp8', 'vp9', 'av1')
     output = tmp / ('clip.webm' if webm else 'clip.mp4')
     tag = ['-tag:v', 'hvc1'] if codec == 'hevc' else []
@@ -193,10 +215,10 @@ def main(app, route, variant, filename, module):
     if not match:
         raise ValueError(f'Unknown compat video {filename}')
     codec = match[1]
-    sample = SAMPLES / filename
-    if not sample.is_file():
-        raise RuntimeError(f'Missing {sample}, build compat-samples first')
-    if codec in ('mpeg4', 'vc1') and app != 'ffmpeg':
+    sample = inventory(driver.parent).get(filename)
+    if sample is None:
+        raise RuntimeError(f'Missing {filename}, build playback-samples first')
+    if codec in ('mpeg4', 'h263', 'vc1', 'wmv3') and app != 'ffmpeg':
         skip(f'No {app} adapter for {codec}')
     if codec == 'mpeg2' and app in ('firefox', 'chrome'):
         skip('No browser adapter for MPEG-2')
@@ -222,9 +244,9 @@ def main(app, route, variant, filename, module):
 
 
 if __name__ == '__main__':
-    if sys.argv[1:] == ['--list']:
-        for path in sorted(SAMPLES.iterdir()):
-            if VIDEO.fullmatch(path.name):
-                print(path.name)
+    if sys.argv[1:2] == ['--list']:
+        build = Path(sys.argv[2]) if len(sys.argv) > 2 else Path('build')
+        for name in sorted(inventory(build)):
+            print(name)
     else:
         main(*sys.argv[1:])

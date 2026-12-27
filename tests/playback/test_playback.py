@@ -1,15 +1,42 @@
 """Hardware-independent checks for the playback matrix."""
 from pathlib import Path
 import os
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from playback import chrome_flags, environment, main, verify
+from playback import browser_media, chrome_flags, environment, inventory, main, verify
 
 
 class Playback(unittest.TestCase):
     module = Path('/build/nvidia_drv_video.so')
     success = 'nv-va: debug: nv_va_end_picture: vaEndPicture context 0x1a -> 0 (decode 1, DRM 129)'
+
+    def test_inventory(self):
+        with TemporaryDirectory() as directory:
+            build = Path(directory)
+            compat = build / 'compat'
+            va = build / 'va-samples'
+            web = build / 'codec-test/videos'
+            for folder in (compat, va, web):
+                folder.mkdir(parents=True)
+            inputs = [compat / 'av1-key.ivf', va / 'h263-va-short-0.avi',
+                      va / 'wmv3-va-SMM0015.rcv', web / 'h264-high.mp4',
+                      web / 'vp8-8.webm', web / 'h263-baseline.3gp']
+            for path in inputs + [compat / 'mpeg1-ipb.ts', compat / 'av1-key.raw', va / 'h264-va-test.nv12']:
+                path.touch()
+            with patch('playback.SAMPLES', compat):
+                self.assertEqual(inventory(build), {path.name: path for path in inputs})
+                (va / 'av1-key.ivf').touch()
+                with self.assertRaises(ValueError):
+                    inventory(build)
+
+    def test_browser_containers(self):
+        with TemporaryDirectory() as directory:
+            for codec, ext in [('h264', 'mp4'), ('vp8', 'webm')]:
+                sample = Path(directory) / f'{codec}-test.{ext}'
+                sample.write_bytes(b'abc')
+                self.assertEqual(browser_media(sample, codec, Path(directory)), f'data:video/{ext};base64,YWJj')
 
     def test_chrome_skips_split_planes(self):
         with self.assertRaises(SystemExit) as result:

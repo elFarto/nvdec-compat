@@ -2,8 +2,8 @@ python = find_program('python3')
 runner = files('playback.py')
 samples = get_option('playback_samples')
 if samples == ['all']
-  samples = run_command(python, runner, '--list', check: true).stdout().strip().split()
-  assert(samples.length() > 0, 'Generate compat-samples before configuring playback_samples=all')
+  samples = run_command(python, runner, '--list', meson.project_build_root(), check: true).stdout().strip().split()
+  assert(samples.length() > 0, 'Generate playback-samples before configuring playback_samples=all')
 endif
 
 foreach app : get_option('playback_apps')

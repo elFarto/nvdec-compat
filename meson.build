@@ -112,6 +112,7 @@ foreach launcher : ['trace-nvdec', 'trace-vdpau']
 endforeach
 
 sh = find_program('sh')
+run_target('playback-samples', command: [find_program('bash'), files('samples/genplayback.sh'), meson.project_build_root()])
 run_target('compat-samples', command: [sh, files('samples/gencompat.sh'), '--av1-variants'])
 
 profile_check = executable('check-rm-profile',

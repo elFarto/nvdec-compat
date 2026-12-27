@@ -49,21 +49,6 @@ verify_fixture() {
     compare "$input" "$size" "$frames" "$format"
 }
 
-encode() {
-    local name=$1 size=$2 frames=$3 crf=$4 format=$5
-    shift 5
-    local pix_fmt reference_pix_fmt=()
-    case $format in
-        nv12) pix_fmt=yuv420p ;;
-        p010) pix_fmt=yuv420p10le ;;
-        *) echo "unknown format $format" >&2; exit 2 ;;
-    esac
-    ffmpeg -nostdin -y -v error -xerror -f lavfi -i "testsrc2=size=$size:rate=30" \
-        -frames:v "$frames" -an -c:v libaom-av1 -cpu-used 8 -crf "$crf" -g "$frames" \
-        -pix_fmt "$pix_fmt" "$@" -f ivf "$tmp/$name.ivf"
-    compare "$tmp/$name.ivf" "$size" "$frames" "$format"
-}
-
 verify_fixture av1-key 640x360 1 nv12
 verify_fixture av1-key-10bit 640x360 1 p010
 verify_fixture av1-key-10bit-q3 640x360 1 p010
@@ -76,40 +61,9 @@ verify_fixture av1-superres 640x360 24 nv12
 verify_fixture av1-grain 640x360 24 nv12
 verify_fixture av1-grain-10bit 640x360 24 p010
 
-# Additional frame sizes, quantizer categories, tiles and split export.
-encode small 284x160 12 32 nv12
-encode padded 398x258 12 32 nv12
-encode category0 640x360 6 5 nv12
-encode category1 640x360 6 20 nv12
-encode tiles 640x360 8 32 nv12 -aom-params tile-columns=1:tile-rows=1
-encode hd 1024x576 6 32 nv12
+source samples/va/common.sh
+source samples/va/av1.sh
 
 if [[ -f samples/compat/av1-inter-8bit.ivf ]]; then
     compare samples/compat/av1-inter-8bit.ivf 640x360 24 nv12 split
-fi
-
-# AV1 Main 10-bit is part of VAProfileAV1Profile0 on capable hardware.
-high_depth=${NV_TEST_HIGH_DEPTH:-}
-if [[ -z $high_depth ]] && command -v vainfo >/dev/null 2>&1; then
-    if LIBVA_DRIVER_NAME=nvidia LIBVA_DRIVERS_PATH="$build" \
-        vainfo --display drm --device "$node" 2>/dev/null | grep -q "VAProfileAV1Profile0"; then
-        high_depth=1
-    else
-        high_depth=0
-    fi
-fi
-if [[ $high_depth == 1 ]]; then
-    encode small-10bit 284x160 10 32 p010
-    encode hd-10bit 1024x576 6 32 p010
-    if ffmpeg -hide_banner -encoders 2>/dev/null | grep libsvtav1 >/dev/null; then
-        ffmpeg -nostdin -y -v error -xerror -f lavfi -i "testsrc2=size=640x360:rate=30" \
-            -frames:v 12 -an -threads 4 -g 12 -pix_fmt yuv420p10le -c:v libsvtav1 -preset 8 -crf 40 \
-            -svtav1-params superres-mode=1:superres-denom=13:superres-kf-denom=13:enable-restoration=1 \
-            -f ivf "$tmp/superres-10bit.ivf"
-        compare "$tmp/superres-10bit.ivf" 640x360 12 p010
-    else
-        echo "Skipping AV1 10-bit super-resolution fixture (libsvtav1 unavailable)" >&2
-    fi
-else
-    echo "Skipping AV1 10-bit extra fixture (hardware does not advertise VAProfileAV1Profile0)" >&2
 fi
