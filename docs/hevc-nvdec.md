@@ -59,6 +59,13 @@ The implemented subset uses Annex B, single-slice IDR/P pictures, one active sho
 
 ## VA-API driver
 
+HEVC NVDEC submission is asynchronous. Its state tail tracks reference-picture
+slot assignments and writer sequences until retirement, while each job owns
+its input mapping and pins the auxiliary allocation containing filtering
+scratch, intra-top, method `0x4dc` storage and co-located motion data. The
+NVDEC channel executes queued jobs in order, so no host worker is required.
+The RTX 5070 VA-API suite was rechecked with asynchronous submission enabled.
+
 The VA-API frontend (`src/va/va/decode/hevc.c`) accepts the base and extension
 `VAPictureParameterBufferHEVC` and `VASliceParameterBufferHEVC` layouts, IQ
 matrices, and one or more slice-data buffers per picture. It builds the Annex B

@@ -370,4 +370,5 @@ const nv_decoder_ops nv_hevc_nvdec_ops = {
     .decode = hevc_nvdec_decode,
     .retire = hevc_nvdec_retire,
     .close = hevc_nvdec_close,
+    .async_safe = true,
 };
