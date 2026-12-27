@@ -32,6 +32,7 @@ bool nv_copy_supports_nv12(const rm_profile* profile, const nv_surface_alloc* ds
 bool nv_copy_supports_444_planar(const rm_profile* profile, const nv_surface_alloc* dst);
 int nv_copy_init(nv_copy_context* ctx, rm_device* dev);
 void nv_copy_close(nv_copy_context* ctx);
+void nv_copy_orphan(nv_copy_context* ctx, nv_channel** channel, rm_semaphore** timeline);
 int nv_copy_reserve_fence(nv_copy_context* ctx, nv_fence* fence);
 int nv_copy_context_reserve(nv_copy_context* ctx, nv_channel_reservation* reservation);
 int nv_copy_context_reserve_wait(nv_copy_context* ctx, nv_channel_reservation* reservation, uint32_t timeout_ms);
@@ -42,8 +43,6 @@ int nv_copy_submit_reserved(nv_copy_context* ctx, const nv_copy_region* regions,
 /* Zero a contiguous device range without a source read, using copy-engine
  * component remapping to write the constant-zero component. */
 int nv_copy_memset(nv_copy_context* ctx, uint64_t address, uint64_t bytes, const nv_fence* wait, const nv_fence* done);
-int nv_copy_memset_reserved(nv_copy_context* ctx, uint64_t address, uint64_t bytes, const nv_fence* wait, const nv_fence* done,
-                            nv_channel_reservation* reservation);
 int nv_copy_cancel(nv_copy_context* ctx);
 bool nv_copy_context_quarantined(const nv_copy_context* ctx);
 

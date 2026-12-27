@@ -327,10 +327,15 @@ host probability parsing, as on the direct path. The compressed-header
 probability update and backward adaptation are shared with the compatibility
 decoder in [src/common](../src/common/vp9_probs.c). Persistent frame contexts,
 loop-filter deltas and segmentation feature sets live in the decoder state.
-The segmentation-map buffers are cleared on sequence resets by a copy-engine
-constant-zero fill ordered before decode; the host does not write the shared
-scratch allocation. The map and motion-vector bindings swap after successful
-use, and queued submissions read the previous job's finalized swap state.
+A per-context worker waits for each preceding decode fence, adapts its symbol
+counts and prepares the next job's probability table and compressed-header
+descriptor fields before releasing an NVDEC host gate, so VP9 submissions can
+queue without blocking on GPU completion. The segmentation-map buffers are
+cleared on sequence resets by a copy-engine constant-zero fill after the
+preceding decode and before the current gate is released; the host does not
+write the shared scratch allocation. The map and motion-vector bindings swap
+after successful use, and queued submissions read the previous job's
+finalized swap state.
 Scratch is a decoder-owned coherent system allocation sized from the active
 geometry: 32 bytes per superblock for each segmentation map, 2048
 bytes per superblock for each motion-vector field, `(3072 + 256) * h64 * fmax`

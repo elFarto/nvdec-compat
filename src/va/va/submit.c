@@ -463,6 +463,7 @@ VAStatus nv_va_submit_picture(nv_va_context* ctx, const nv_picture* pic) {
    nv_bindings bindings;
    nv_picture_update update;
    bool update_staged = false;
+   bool copy_reserved = false;
 
    for (;;) {
       count = lock_picture(pic, locked);
@@ -479,39 +480,8 @@ VAStatus nv_va_submit_picture(nv_va_context* ctx, const nv_picture* pic) {
       }
       update_staged = true;
 
-      bool needs_output_copy = bindings.output == NV_OUTPUT_COPY || bindings.clean_output == NV_OUTPUT_COPY;
-      bool needs_aux_clear = dec->ops->needs_aux_clear && dec->ops->needs_aux_clear(dec, pic);
-      if (!needs_output_copy && job->copy_reservation.active) {
-         channel_reservation_cancel(&job->copy_reservation);
-      }
-      if (!needs_aux_clear && job->aux_clear_reservation.active) {
-         channel_reservation_cancel(&job->aux_clear_reservation);
-      }
-      if (needs_aux_clear && !job->aux_clear_reservation.active) {
-         if (!dec->copy) {
-            status = VA_STATUS_ERROR_UNIMPLEMENTED;
-            goto done;
-         }
-         rc = nv_copy_context_reserve(dec->copy, &job->aux_clear_reservation);
-         if (rc == -EAGAIN) {
-            nv_finish_picture_locked(&update, false);
-            update_staged = false;
-            while (count) {
-               pthread_mutex_unlock(&locked[--count]->lock);
-            }
-            rc = nv_copy_context_reserve_wait(dec->copy, &job->aux_clear_reservation, 2000);
-            if (rc) {
-               status = rc == -ETIMEDOUT ? VA_STATUS_ERROR_TIMEDOUT : VA_STATUS_ERROR_OPERATION_FAILED;
-               goto done;
-            }
-            continue;
-         }
-         if (rc) {
-            status = rc == -ENOTSUP ? VA_STATUS_ERROR_UNIMPLEMENTED : VA_STATUS_ERROR_OPERATION_FAILED;
-            goto done;
-         }
-      }
-      if (needs_output_copy && !job->copy_reservation.active) {
+      bool needs_copy = bindings.output == NV_OUTPUT_COPY || bindings.clean_output == NV_OUTPUT_COPY;
+      if (needs_copy && !copy_reserved) {
          if (!dec->copy) {
             status = VA_STATUS_ERROR_UNIMPLEMENTED;
             goto done;
@@ -528,12 +498,17 @@ VAStatus nv_va_submit_picture(nv_va_context* ctx, const nv_picture* pic) {
                status = rc == -ETIMEDOUT ? VA_STATUS_ERROR_TIMEDOUT : VA_STATUS_ERROR_OPERATION_FAILED;
                goto done;
             }
+            copy_reserved = true;
             continue;
          }
          if (rc) {
             status = rc == -ENOTSUP ? VA_STATUS_ERROR_UNIMPLEMENTED : VA_STATUS_ERROR_OPERATION_FAILED;
             goto done;
          }
+         copy_reserved = true;
+      } else if (!needs_copy && copy_reserved) {
+         channel_reservation_cancel(&job->copy_reservation);
+         copy_reserved = false;
       }
       break;
    }
@@ -598,6 +573,9 @@ VAStatus nv_va_submit_picture(nv_va_context* ctx, const nv_picture* pic) {
    }
    count = 0;
 
+   if (dec->ops->job_queued) {
+      dec->ops->job_queued(dec, job);
+   }
    if (dec->ops->async_safe) {
       nv_job_unref(job);
       job = NULL;

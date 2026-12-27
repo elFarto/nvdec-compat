@@ -527,6 +527,27 @@ void nv_copy_close(nv_copy_context* ctx) {
    ctx->dev = NULL;
 }
 
+void nv_copy_orphan(nv_copy_context* ctx, nv_channel** channel, rm_semaphore** timeline) {
+   if (!ctx) {
+      return;
+   }
+   if (channel) {
+      *channel = ctx->channel;
+   } else if (ctx->channel) {
+      channel_destroy(ctx->channel);
+   }
+   if (timeline) {
+      *timeline = ctx->timeline;
+   } else if (ctx->timeline) {
+      rm_semaphore_destroy(ctx->timeline);
+   }
+   ctx->channel = NULL;
+   ctx->timeline = NULL;
+   ctx->dev = NULL;
+   ctx->sequence = 0;
+   pthread_mutex_destroy(&ctx->lock);
+}
+
 int nv_copy_reserve_fence(nv_copy_context* ctx, nv_fence* fence) {
    if (!ctx || !ctx->dev || !fence) {
       return -EINVAL;
@@ -659,7 +680,7 @@ int nv_copy_submit_reserved(nv_copy_context* ctx, const nv_copy_region* regions,
 }
 
 static int copy_submit_memset_common(nv_copy_context* ctx, uint64_t address, uint64_t bytes, const nv_fence* wait,
-                                     const nv_fence* done, nv_channel_reservation* reservation) {
+                                     const nv_fence* done) {
    if (!ctx || !ctx->dev || !bytes || !nv_fence_valid(done) || (wait && !nv_fence_valid(wait))) {
       return -EINVAL;
    }
@@ -693,26 +714,14 @@ static int copy_submit_memset_common(nv_copy_context* ctx, uint64_t address, uin
       rc = nv_copy_encode_memset(&ctx->dev->profile, &writer, address, bytes, done_address, done->value, true);
    }
    if (!rc) {
-      if (reservation) {
-         rc = channel_submit_reserved_with_point(ctx->channel, reservation, writer.words, writer.count, done->semaphore, done->slot, done->value);
-      } else {
-         rc = channel_submit_with_point(ctx->channel, writer.words, writer.count, done->semaphore, done->slot, done->value);
-      }
+      rc = channel_submit_with_point(ctx->channel, writer.words, writer.count, done->semaphore, done->slot, done->value);
    }
    pthread_mutex_unlock(&ctx->lock);
    return rc;
 }
 
 int nv_copy_memset(nv_copy_context* ctx, uint64_t address, uint64_t bytes, const nv_fence* wait, const nv_fence* done) {
-   return copy_submit_memset_common(ctx, address, bytes, wait, done, NULL);
-}
-
-int nv_copy_memset_reserved(nv_copy_context* ctx, uint64_t address, uint64_t bytes, const nv_fence* wait, const nv_fence* done,
-                            nv_channel_reservation* reservation) {
-   if (!reservation || !reservation->active) {
-      return -EINVAL;
-   }
-   return copy_submit_memset_common(ctx, address, bytes, wait, done, reservation);
+   return copy_submit_memset_common(ctx, address, bytes, wait, done);
 }
 
 int nv_copy_cancel(nv_copy_context* ctx) {

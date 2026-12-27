@@ -2,12 +2,15 @@
 
 #include <drm_fourcc.h>
 #include <errno.h>
+#include <pthread.h>
+#include <stdatomic.h>
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include <classes/video/clc9b0.h>
 
+#include "copy.h"
 #include "drm/layout.h"
 #include "layout.h"
 #include "nvdec.h"
@@ -49,12 +52,10 @@ typedef struct vp9_workspace {
 } vp9_workspace;
 
 typedef struct vp9_input {
-   uint64_t setup, tiles, probs, counts, status, stream, total;
+   uint64_t setup, tiles, probs, counts, status, compressed, stream, total;
 } vp9_input;
 
-typedef struct vp9_state {
-   nvdec_vp9EntropyProbs_t contexts[VP9_CONTEXTS];
-   nvdec_vp9EntropyProbs_t initial;
+typedef struct vp9_det_state {
    bool have_last, last_key, last_show;
    unsigned last_width, last_height;
    bool seg_absolute;
@@ -66,10 +67,29 @@ typedef struct vp9_state {
    bool workspace_valid;
    unsigned ws_width, ws_height, ws_fmax;
    uint64_t ws_bytes;
+} vp9_det_state;
+
+typedef struct vp9_nvdec_job vp9_nvdec_job;
+
+typedef struct vp9_state {
+   nvdec_vp9EntropyProbs_t contexts[VP9_CONTEXTS];
+   nvdec_vp9EntropyProbs_t initial;
+   vp9_det_state det;
+   nv_copy_context worker_copy;
+   rm_semaphore* done;
+   pthread_t worker;
+   pthread_mutex_t lock;
+   pthread_cond_t cond;
+   bool worker_started;
+   atomic_bool worker_stop;
+   vp9_nvdec_job* queue_head;
+   vp9_nvdec_job* queue_tail;
+   nv_job* stopped_job;
 } vp9_state;
 
-/* Scratch is system memory so the host can clear segmentation maps and
- * keep the probability and loop-filter context outside VA buffers. */
+static void* vp9_worker_thread(void* arg);
+static void vp9_worker_join(nv_decoder* dec);
+
 static uint64_t align_unit(uint64_t bytes) {
    return (bytes + UNIT - 1) & ~(uint64_t)(UNIT - 1);
 }
@@ -108,22 +128,24 @@ static void workspace_build(vp9_workspace* ws, unsigned width, unsigned height) 
    ws->total = align_unit(ws->blk + ws->blk_size);
 }
 
-static void input_build(vp9_input* in, uint32_t frame_size) {
+static void input_build(vp9_input* in, uint32_t frame_size, uint32_t compressed_size) {
    in->setup = 0;
    in->tiles = align_unit(SETUP_RESERVE);
    in->probs = align_unit(in->tiles + align_unit((uint64_t)MAX_TILE_ENTRIES * sizeof(vp9_tile_geometry)));
    in->counts = align_unit(in->probs + sizeof(nvdec_vp9EntropyProbs_t));
    in->status = align_unit(in->counts + sizeof(nvdec_vp9EntropyCounts_t));
-   in->stream = align_unit(in->status + sizeof(nvdec_status_s));
+   in->compressed = align_unit(in->status + sizeof(nvdec_status_s));
+   in->stream = align_unit(in->compressed + compressed_size);
    in->total = in->stream + frame_size;
 }
 
-static const vp9_state* vp9_visible_state(const nv_decoder* dec) {
-   if (!dec) {
+static const vp9_det_state* vp9_visible_det(const nv_decoder* dec) {
+   if (!dec || !dec->private_data) {
       return NULL;
    }
    nv_job* tail = nv_decoder_state_tail(dec);
-   return tail && tail->next_state ? (const vp9_state*)tail->next_state : (const vp9_state*)dec->private_data;
+   const vp9_state* state = dec->private_data;
+   return tail && tail->next_state ? (const vp9_det_state*)tail->next_state : &state->det;
 }
 
 static bool vp9_picture_independent(const nv_picture_vp9* pic) {
@@ -132,7 +154,7 @@ static bool vp9_picture_independent(const nv_picture_vp9* pic) {
 
 static bool vp9_aux_clear_plan(const nv_decoder* dec, const nv_picture_vp9* pic, const vp9_workspace* ws, bool grow,
                                bool* layout_changed, bool* clear_seg) {
-   const vp9_state* state = vp9_visible_state(dec);
+   const vp9_det_state* state = vp9_visible_det(dec);
    if (!state) {
       return false;
    }
@@ -153,20 +175,6 @@ static bool vp9_aux_grow_needed(const nv_decoder* dec, const vp9_workspace* ws) 
    return !dec->aux || dec->aux->size < ws->total || !dec->aux->cpu.base;
 }
 
-static bool vp9_nvdec_needs_aux_clear(const nv_decoder* dec, const nv_picture* picture) {
-   if (!dec || !dec->private_data || !picture) {
-      return false;
-   }
-   const nv_picture_vp9* pic = (const nv_picture_vp9*)picture;
-   if (!pic->setup.width || !pic->setup.height) {
-      return false;
-   }
-   vp9_workspace ws;
-   workspace_build(&ws, pic->setup.width, pic->setup.height);
-   bool grow = vp9_aux_grow_needed(dec, &ws);
-   return vp9_aux_clear_plan(dec, pic, &ws, grow, NULL, NULL);
-}
-
 static int vp9_nvdec_open(nv_decoder* dec) {
    vp9_state* state = calloc(1, sizeof *state);
    if (!state) {
@@ -176,21 +184,60 @@ static int vp9_nvdec_open(nv_decoder* dec) {
    for (unsigned i = 0; i < VP9_CONTEXTS; ++i) {
       state->contexts[i] = state->initial;
    }
-   state->lf_ref[0] = 1;
-   state->lf_ref[2] = -1;
-   state->lf_ref[3] = -1;
-   dec->private_data = state;
-   int rc = nvdec_open(dec, NVC9B0_SET_APPLICATION_ID_ID_VP9);
+   state->det.lf_ref[0] = 1;
+   state->det.lf_ref[2] = -1;
+   state->det.lf_ref[3] = -1;
+   atomic_init(&state->worker_stop, false);
+   int rc = pthread_mutex_init(&state->lock, NULL);
    if (rc) {
-      dec->private_data = NULL;
       free(state);
+      return -rc;
+   }
+   rc = pthread_cond_init(&state->cond, NULL);
+   if (rc) {
+      pthread_mutex_destroy(&state->lock);
+      free(state);
+      return -rc;
+   }
+   rc = nv_copy_init(&state->worker_copy, dec->dev);
+   if (rc) {
+      pthread_cond_destroy(&state->cond);
+      pthread_mutex_destroy(&state->lock);
+      free(state);
+      return rc;
+   }
+   rc = nvdec_open(dec, NVC9B0_SET_APPLICATION_ID_ID_VP9);
+   if (rc) {
+      nv_copy_close(&state->worker_copy);
+      pthread_cond_destroy(&state->cond);
+      pthread_mutex_destroy(&state->lock);
+      free(state);
+      return rc;
+   }
+   dec->private_data = state;
+   rc = rm_semaphore_ref(dec->done);
+   if (!rc) {
+      state->done = dec->done;
+      rc = pthread_create(&state->worker, NULL, vp9_worker_thread, state);
+      if (!rc) {
+         state->worker_started = true;
+      } else {
+         rm_semaphore_unref(state->done);
+         state->done = NULL;
+      }
    }
    return rc;
 }
 
 static void vp9_nvdec_close(nv_decoder* dec) {
-   free(dec->private_data);
-   dec->private_data = NULL;
+   vp9_state* state = dec->private_data;
+   if (state) {
+      vp9_worker_join(dec);
+      pthread_cond_destroy(&state->cond);
+      pthread_mutex_destroy(&state->lock);
+      free(state);
+      dec->private_data = NULL;
+   }
    nv_decoder_release(dec);
 }
 
@@ -241,49 +288,284 @@ static int prepare_tiles(vp9_tile_geometry* geometry, unsigned width, unsigned h
    return (int)count;
 }
 
-static void reset_contexts(vp9_state* state) {
-   for (unsigned i = 0; i < VP9_CONTEXTS; ++i) {
-      state->contexts[i] = state->initial;
+typedef struct vp9_nvdec_job {
+   struct vp9_nvdec_job* queued_next;
+   nv_job* job;
+   vp9_det_state det;
+   nvdec_vp9EntropyProbs_t working;
+   nvdec_vp9_pic_s desc;
+   atomic_int error;
+   uint64_t status_offset, counts_offset, setup_offset, probs_offset, compressed_offset;
+   uint64_t clear_address, clear_bytes;
+   uint32_t compressed_bytes;
+   uint32_t gate_value;
+   unsigned context_idx, reset_index;
+   bool key, intra_only, show_frame;
+   bool refresh_frame_context, frame_parallel_decoding;
+   bool seg_enabled;
+   bool reset_all, reset_one;
+} vp9_nvdec_job;
+
+static uint8_t* vp9_job_input(nv_job* job) {
+   return job && job->input && job->input->cpu.ptr ? (uint8_t*)job->input->cpu.ptr : NULL;
+}
+
+static int vp9_worker_wait(vp9_state* state, const nv_fence* fence) {
+   if (!nv_fence_valid(fence)) {
+      return -EINVAL;
+   }
+   for (;;) {
+      if (atomic_load_explicit(&state->worker_stop, memory_order_acquire)) {
+         return -ECANCELED;
+      }
+      int rc = nv_fence_wait(fence, 100);
+      if (rc != -ETIMEDOUT) {
+         return rc;
+      }
    }
 }
 
-typedef struct vp9_nvdec_job {
-   nvdec_status_check check;
-   vp9_state next;
-   nvdec_vp9EntropyProbs_t working;
-   nvdec_vp9_pic_s desc;
-   const nvdec_vp9EntropyCounts_t* counts;
-   unsigned context_idx;
-   bool key;
-   bool intra_only;
-   bool show_frame;
-   bool refresh_frame_context;
-   bool frame_parallel_decoding;
-} vp9_nvdec_job;
+static void vp9_worker_adapt(vp9_state* state, vp9_nvdec_job* item, const uint8_t* mem) {
+   if (item->reset_all) {
+      for (unsigned i = 0; i < VP9_CONTEXTS; ++i) {
+         state->contexts[i] = state->initial;
+      }
+   } else if (item->reset_one) {
+      state->contexts[item->reset_index] = state->initial;
+   }
+   if (!item->refresh_frame_context) {
+      return;
+   }
+   if (item->frame_parallel_decoding) {
+      state->contexts[item->context_idx].a = item->working.a;
+      return;
+   }
+   nvdec_vp9EntropyProbs_t adapted = state->contexts[item->context_idx];
+   vp9_adapt_probabilities(&adapted, (const void*)(mem + item->counts_offset), &item->desc);
+   if (item->key || item->intra_only) {
+      memcpy(&adapted.a, &item->working.a, offsetof(nvdec_vp9AdaptiveEntropyProbs_t, probCoeffs));
+   }
+   state->contexts[item->context_idx] = adapted;
+}
+
+static int vp9_worker_clear(vp9_state* state, vp9_nvdec_job* item) {
+   if (!item->clear_bytes) {
+      return 0;
+   }
+   if (!state->worker_copy.dev || !state->done) {
+      return -ECANCELED;
+   }
+   nv_fence clear = {0};
+   int rc = nv_fence_assign(&clear, state->done, NVDEC_CLEARED, item->gate_value);
+   if (rc) {
+      return rc;
+   }
+   rc = nv_copy_memset(&state->worker_copy, item->clear_address, item->clear_bytes, NULL, &clear);
+   if (!rc) {
+      for (;;) {
+         if (atomic_load_explicit(&state->worker_stop, memory_order_acquire)) {
+            rc = -ECANCELED;
+            break;
+         }
+         rc = nv_fence_wait(&clear, 100);
+         if (rc != -ETIMEDOUT) {
+            break;
+         }
+      }
+   }
+   nv_fence_clear(&clear);
+   return rc;
+}
+
+static int vp9_worker_prepare(vp9_state* state, vp9_nvdec_job* item) {
+   uint8_t* mem = vp9_job_input(item->job);
+   if (!mem) {
+      return -ECANCELED;
+   }
+   nvdec_vp9EntropyProbs_t contexts[VP9_CONTEXTS];
+   memcpy(contexts, state->contexts, sizeof contexts);
+   if (item->reset_all) {
+      for (unsigned i = 0; i < VP9_CONTEXTS; ++i) {
+         contexts[i] = state->initial;
+      }
+   } else if (item->reset_one) {
+      contexts[item->reset_index] = state->initial;
+   }
+   nvdec_vp9EntropyProbs_t working = contexts[item->context_idx];
+   nvdec_vp9_pic_s desc = item->desc;
+   int rc = vp9_update_probabilities(&working, mem + item->compressed_offset, item->compressed_bytes, &desc);
+   if (!rc && item->seg_enabled) {
+      memcpy(working.mb_segment_tree_probs, item->det.seg_tree, sizeof item->det.seg_tree);
+      memcpy(working.segment_pred_probs, item->det.seg_pred, sizeof item->det.seg_pred);
+   }
+   item->working = working;
+   item->desc = desc;
+   memcpy(mem + item->setup_offset, &desc, sizeof desc);
+   memcpy(mem + item->probs_offset, &working, sizeof working);
+   __asm__ volatile("sfence" ::: "memory");
+   return rc;
+}
+
+static void* vp9_worker_thread(void* arg) {
+   vp9_state* state = arg;
+   for (;;) {
+      pthread_mutex_lock(&state->lock);
+      while (!atomic_load_explicit(&state->worker_stop, memory_order_acquire) && !state->queue_head) {
+         pthread_cond_wait(&state->cond, &state->lock);
+      }
+      if (atomic_load_explicit(&state->worker_stop, memory_order_acquire)) {
+         pthread_mutex_unlock(&state->lock);
+         break;
+      }
+      vp9_nvdec_job* current = state->queue_head;
+      state->queue_head = current->queued_next;
+      if (!state->queue_head) {
+         state->queue_tail = NULL;
+      }
+      current->queued_next = NULL;
+      pthread_mutex_unlock(&state->lock);
+
+      int rc = vp9_worker_prepare(state, current);
+      if (!rc) {
+         rc = vp9_worker_clear(state, current);
+      }
+      atomic_store_explicit(&current->error, rc, memory_order_release);
+      if (state->done) {
+         (void)rm_semaphore_write(state->done, NVDEC_HOST_GATE, current->gate_value);
+      }
+      int wait_rc = vp9_worker_wait(state, &current->job->decode_fence);
+      if (wait_rc == 0) {
+         int prepare_error = atomic_load_explicit(&current->error, memory_order_acquire);
+         uint8_t* mem = vp9_job_input(current->job);
+         if (!prepare_error && mem) {
+            nvdec_status_check check = {
+                .status = (const void*)(mem + current->status_offset),
+                .require_nonzero = true,
+            };
+            if (nvdec_check_status(&check) == 0) {
+               vp9_worker_adapt(state, current, mem);
+            }
+         }
+      }
+      nv_job* job = current->job;
+      current->job = NULL;
+      if (wait_rc == -ECANCELED) {
+         pthread_mutex_lock(&state->lock);
+         state->stopped_job = job;
+         pthread_mutex_unlock(&state->lock);
+         break;
+      }
+      if (job) {
+         nv_job_unref(job);
+      }
+   }
+   return NULL;
+}
+
+static void vp9_worker_join(nv_decoder* dec) {
+   vp9_state* state = dec ? dec->private_data : NULL;
+   if (!state) {
+      return;
+   }
+   pthread_mutex_lock(&state->lock);
+   atomic_store_explicit(&state->worker_stop, true, memory_order_release);
+   pthread_cond_broadcast(&state->cond);
+   pthread_mutex_unlock(&state->lock);
+   if (state->worker_started) {
+      pthread_join(state->worker, NULL);
+      state->worker_started = false;
+   }
+   if (state->worker_copy.dev) {
+      int stop_rc = nv_copy_cancel(&state->worker_copy);
+      if (!stop_rc) {
+         nv_copy_close(&state->worker_copy);
+      } else {
+         nv_channel* channel = NULL;
+         rm_semaphore* timeline = NULL;
+         nv_copy_orphan(&state->worker_copy, &channel, &timeline);
+         if (!dec->guard.dev) {
+            dec->guard.dev = dec->dev;
+         }
+         dec->guard.worker_copy = channel;
+         dec->guard.worker_timeline = timeline;
+      }
+   }
+   if (state->done) {
+      rm_semaphore_unref(state->done);
+      state->done = NULL;
+   }
+   pthread_mutex_lock(&state->lock);
+   nv_job* stopped_job = state->stopped_job;
+   state->stopped_job = NULL;
+   vp9_nvdec_job* item = state->queue_head;
+   state->queue_head = NULL;
+   state->queue_tail = NULL;
+   pthread_mutex_unlock(&state->lock);
+   if (stopped_job) {
+      nv_job_unref(stopped_job);
+   }
+   while (item) {
+      vp9_nvdec_job* next = item->queued_next;
+      item->queued_next = NULL;
+      nv_job* job = item->job;
+      item->job = NULL;
+      if (job) {
+         nv_job_unref(job);
+      }
+      item = next;
+   }
+}
+
+static void vp9_nvdec_job_queued(nv_decoder* dec, nv_job* job) {
+   vp9_state* state = dec ? dec->private_data : NULL;
+   vp9_nvdec_job* item = job ? job->backend : NULL;
+   if (!state || !item || !state->worker_started) {
+      return;
+   }
+   nv_job_ref(job);
+   item->job = job;
+   item->queued_next = NULL;
+   pthread_mutex_lock(&state->lock);
+   if (state->queue_tail) {
+      state->queue_tail->queued_next = item;
+   } else {
+      state->queue_head = item;
+   }
+   state->queue_tail = item;
+   pthread_cond_signal(&state->cond);
+   pthread_mutex_unlock(&state->lock);
+}
+
+static void vp9_nvdec_drain_worker(nv_decoder* dec) {
+   vp9_worker_join(dec);
+}
 
 static int vp9_nvdec_retire(nv_decoder* dec, nv_job* job) {
    vp9_nvdec_job* state_job = job->backend;
    if (!state_job) {
       return -EINVAL;
    }
-   int rc = nvdec_check_status(&state_job->check);
+   int rc = atomic_load_explicit(&state_job->error, memory_order_acquire);
    if (rc) {
       return rc;
    }
-   if (state_job->refresh_frame_context) {
-      if (state_job->frame_parallel_decoding) {
-         state_job->next.contexts[state_job->context_idx].a = state_job->working.a;
-      } else {
-         nvdec_vp9EntropyProbs_t adapted = state_job->next.contexts[state_job->context_idx];
-         vp9_adapt_probabilities(&adapted, state_job->counts, &state_job->desc);
-         if (state_job->key || state_job->intra_only) {
-            memcpy(&adapted.a, &state_job->working.a, offsetof(nvdec_vp9AdaptiveEntropyProbs_t, probCoeffs));
-         }
-         state_job->next.contexts[state_job->context_idx] = adapted;
-      }
+   uint8_t* mem = vp9_job_input(job);
+   if (!mem) {
+      return -EIO;
+   }
+   nvdec_status_check check = {
+       .status = (const void*)(mem + state_job->status_offset),
+       .require_nonzero = true,
+   };
+   rc = nvdec_check_status(&check);
+   if (rc) {
+      return rc;
    }
    vp9_state* state = dec->private_data;
-   *state = state_job->next;
+   if (!state) {
+      return -EINVAL;
+   }
+   state->det = state_job->det;
    return 0;
 }
 
@@ -324,7 +606,7 @@ static int vp9_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
       }
    }
 
-   const vp9_state* visible = vp9_visible_state(dec);
+   const vp9_det_state* visible = vp9_visible_det(dec);
    nv_job* tail = nv_decoder_state_tail(dec);
 
    vp9_workspace ws;
@@ -349,7 +631,7 @@ static int vp9_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
       clear_bytes = ws.seg[1] + ws.seg_size - ws.seg[0];
    }
 
-   vp9_state next = *visible;
+   vp9_det_state next = *visible;
    bool independence = vp9_picture_independent(pic);
    if (independence) {
       next.lf_ref[0] = 1;
@@ -388,16 +670,13 @@ static int vp9_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
          }
       }
    }
-   if (key || pic->error_resilient || (pic->intra_only && pic->reset_frame_context == 3)) {
-      reset_contexts(&next);
-   } else if (pic->intra_only && pic->reset_frame_context == 2) {
-      next.contexts[pic->frame_context_idx] = next.initial;
-   }
    unsigned context_idx = (key || pic->intra_only || pic->error_resilient) ? 0 : pic->frame_context_idx;
    if (context_idx >= VP9_CONTEXTS) {
       return -EINVAL;
    }
-   nvdec_vp9EntropyProbs_t working = next.contexts[context_idx];
+   bool reset_all = key || pic->error_resilient || (pic->intra_only && pic->reset_frame_context == 3);
+   bool reset_one = !reset_all && pic->intra_only && pic->reset_frame_context == 2;
+   int rc;
    nvdec_vp9_pic_s desc = pic->setup;
    desc.prevIsKeyFrame = visible->have_last && visible->last_key;
    desc.prevShowFrame = visible->have_last && visible->last_show;
@@ -428,15 +707,6 @@ static int vp9_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
       memcpy(desc.segmentFeatureEnable, next.seg_enable, sizeof next.seg_enable);
       memcpy(desc.segmentFeatureData, next.seg_data, sizeof next.seg_data);
    }
-   int rc = vp9_update_probabilities(&working, stream->data + pic->header_size, pic->first_partition_size, &desc);
-   if (rc) {
-      return rc;
-   }
-   if (pic->seg_enabled) {
-      memcpy(working.mb_segment_tree_probs, next.seg_tree, sizeof next.seg_tree);
-      memcpy(working.segment_pred_probs, next.seg_pred, sizeof next.seg_pred);
-   }
-
    unsigned log2_cols = (unsigned char)pic->setup.log2_tile_columns;
    unsigned log2_rows = (unsigned char)pic->setup.log2_tile_rows;
    unsigned f1 = log2_cols > 1 ? (1u << log2_cols) - 1 : 1;
@@ -457,7 +727,7 @@ static int vp9_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
    desc.framestride[0] = desc.framestride[1] = (unsigned short)(y->pitch / bytes_per_sample);
 
    vp9_input in;
-   input_build(&in, pic->frame_size);
+   input_build(&in, pic->frame_size, pic->first_partition_size);
    nv_decoder_input* workspace = nv_decoder_acquire_input(dec, job, in.total);
    if (!workspace) {
       return -ENOMEM;
@@ -477,10 +747,9 @@ static int vp9_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
       return tile_count;
    }
    (void)tile_count;
-   memcpy(mem + in.setup, &desc, sizeof desc);
+   memcpy(mem + in.compressed, stream->data + pic->header_size, pic->first_partition_size);
    uint32_t extension = profile->video.extended_setup ? (width + 127) / 128 + 1 : profile->video.vp9_extension;
    memcpy(mem + in.setup + 0x108, &extension, sizeof extension);
-   memcpy(mem + in.probs, &working, sizeof working);
    size_t copied = stream->size - pic->tile_offset;
    memcpy(mem + in.stream, stream->data + pic->tile_offset, copied);
    memset(mem + in.stream + copied, 0, pic->frame_size - copied);
@@ -559,27 +828,35 @@ static int vp9_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
    if (!state_job) {
       return -ENOMEM;
    }
-   state_job->check = (nvdec_status_check){
-       .status = (const void*)(mem + in.status),
-       .require_nonzero = true,
-   };
-   state_job->next = next;
-   state_job->working = working;
+   state_job->det = next;
    state_job->desc = desc;
-   state_job->counts = (const void*)(mem + in.counts);
+   atomic_init(&state_job->error, 0);
+   state_job->status_offset = in.status;
+   state_job->counts_offset = in.counts;
+   state_job->setup_offset = in.setup;
+   state_job->probs_offset = in.probs;
+   state_job->compressed_offset = in.compressed;
+   state_job->clear_address = clear_address;
+   state_job->clear_bytes = clear_bytes;
+   state_job->compressed_bytes = pic->first_partition_size;
    state_job->context_idx = context_idx;
    state_job->key = key;
    state_job->intra_only = pic->intra_only;
    state_job->show_frame = pic->show_frame;
    state_job->refresh_frame_context = pic->refresh_frame_context;
    state_job->frame_parallel_decoding = pic->frame_parallel_decoding;
+   state_job->seg_enabled = pic->seg_enabled;
+   state_job->reset_all = reset_all;
+   state_job->reset_one = reset_one;
+   state_job->reset_index = pic->frame_context_idx;
+   state_job->gate_value = dec->sequence + 1;
    job->backend = state_job;
-   /* The deterministic ping-pong, loop-filter and workspace fields are
-    * visible to the next queued submission. Entropy contexts still adapt in
-    * retire, so VP9 stays on the synchronous path until that is addressed. */
-   job->next_state = &state_job->next;
-   const nv_fence* clear_wait = tail ? &tail->decode_fence : NULL;
-   rc = nvdec_submit_with_clear(dec, &writer, bindings, job, clear_address, clear_bytes, clear_wait);
+   /* Deterministic ping-pong, loop-filter and workspace fields are visible to
+    * the next queued submission. A per-context worker computes and adapts the
+    * entropy context after the preceding decode fence and releases the host
+    * gate for this job before NVDEC starts it. */
+   job->next_state = &state_job->det;
+   rc = nvdec_submit_with_host_gate(dec, &writer, bindings, job);
    if (!rc) {
       nv_decoder_state_tail_set(dec, job);
    }
@@ -596,5 +873,7 @@ const nv_decoder_ops nv_vp9_nvdec_ops = {
     .decode = vp9_nvdec_decode,
     .retire = vp9_nvdec_retire,
     .close = vp9_nvdec_close,
-    .needs_aux_clear = vp9_nvdec_needs_aux_clear,
+    .job_queued = vp9_nvdec_job_queued,
+    .drain_worker = vp9_nvdec_drain_worker,
+    .async_safe = true,
 };

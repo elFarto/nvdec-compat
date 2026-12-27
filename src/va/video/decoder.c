@@ -65,7 +65,9 @@ void nv_decoder_guard_move(nv_decoder_guard* dst, nv_decoder_guard* src) {
    dst->present = src->present;
    dst->reconstruct = src->reconstruct;
    dst->channel = src->channel;
+   dst->worker_copy = src->worker_copy;
    dst->done = src->done;
+   dst->worker_timeline = src->worker_timeline;
    dst->aux = src->aux;
    dst->memory = src->memory;
    dst->cpu = src->cpu;
@@ -113,8 +115,14 @@ void nv_decoder_guard_release(nv_decoder_guard* guard) {
    if (guard->channel) {
       channel_destroy(guard->channel);
    }
+   if (guard->worker_copy) {
+      channel_destroy(guard->worker_copy);
+   }
    if (guard->done) {
       rm_semaphore_destroy(guard->done);
+   }
+   if (guard->worker_timeline) {
+      rm_semaphore_destroy(guard->worker_timeline);
    }
    if (guard->gpu.va) {
       rm_memory_gpu_unmap(dev, &guard->gpu);

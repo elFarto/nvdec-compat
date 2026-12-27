@@ -30,7 +30,6 @@ void nv_job_cancel_channel_reservations(nv_job* job) {
       channel_reservation_cancel(&job->channel_reservations[i]);
    }
    channel_reservation_cancel(&job->copy_reservation);
-   channel_reservation_cancel(&job->aux_clear_reservation);
 }
 
 void nv_job_unref(nv_job* job) {
