@@ -133,4 +133,5 @@ const nv_decoder_ops nv_mpeg4_nvdec_ops = {
     .decode = mpeg4_nvdec_decode,
     .retire = mpeg4_nvdec_retire,
     .close = nv_decoder_release,
+    .async_safe = true,
 };
