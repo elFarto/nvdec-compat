@@ -505,7 +505,7 @@ See the [early export regression test](va-api-design.md#ffmpeg-hardware-check).
 ### Kepler MPEG-2 workspace sizing
 
 The [VA-API backend](../src/va/nvdec/mpeg2_mspdec.c) packs the firmware
-buffers into one mapping per decoder. R470 uses multiple allocations, so
+buffers into one job-owned input mapping per picture. R470 uses multiple allocations, so
 the distances between addresses in a capture include allocator padding.
 The exception to watch for is the slice table at stream parameters +128
 bytes. There is no independent method for its address.

@@ -423,6 +423,7 @@ static void check_display_target(nv_va_context *ctx, nv_decoder_ops *ops)
 
 static void check_mspdec_workspace(void)
 {
+    CHECK(nv_mpeg2_mspdec_ops.async_safe);
     /* R470.256.02 on GK104, MSVLD method 0x60c and MSPDEC setup +0x24. */
     static const struct {
         nv_dimensions coded;
