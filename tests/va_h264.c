@@ -7,6 +7,7 @@
 #include "driver.h"
 #include "fourcc.h"
 #include "nvdec/h264.h"
+#include "nvdec/h264_mspdec.h"
 #include "nvdec/h264_new_nvdec.h"
 #include "nvdec/h264_nvdec.h"
 #include "video/h264.h"
@@ -292,6 +293,9 @@ static void check_high422(nv_driver* drv, VASurfaceID nv16, VASurfaceID p210)
 
 int main(void)
 {
+    CHECK(nv_h264_nvdec_ops.async_safe);
+    CHECK(nv_h264_new_nvdec_ops.async_safe);
+    CHECK(nv_h264_mspdec_ops.async_safe);
     check_workspace();
     check_state_finalize();
     static const uint32_t formats[] = {

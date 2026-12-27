@@ -189,4 +189,5 @@ const nv_decoder_ops nv_h264_mspdec_ops = {
     .decode = h264_mspdec_decode,
     .retire = h264_mspdec_retire,
     .close = h264_close,
+    .async_safe = true,
 };

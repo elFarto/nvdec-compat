@@ -577,4 +577,5 @@ const nv_decoder_ops nv_h264_new_nvdec_ops = {
     .decode = h264_new_decode,
     .retire = nv_h264_nvdec_job_retire,
     .close = h264_close,
+    .async_safe = true,
 };

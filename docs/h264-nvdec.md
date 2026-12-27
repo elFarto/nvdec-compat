@@ -89,6 +89,15 @@ High 10 progressive 4:2:0 with P010 surfaces and High 4:2:2 progressive 4:2:2
 with P208/P210 surfaces on Blackwell. MBAFF streams still use application 3. The compatibility
 executable retains its smaller single-reference implementation.
 
+All three VA-API H.264 backends submit asynchronously. The H.264 state tail
+carries DPB positions, picture-slot assignments and field-pair state until
+retirement; each job owns its input mapping and pins the auxiliary allocation
+holding history, macroblock history, co-located motion data and filter
+scratch. Queued NVDEC or MSPDEC reconstruction jobs execute in submission
+order, so no host worker is required. The RTX 5070 suite was rechecked with
+asynchronous submission; the Kepler MSPDEC asynchronous path still needs a
+GTX 760 rerun.
+
 FFmpeg supplies complete escaped slice NALs, picture parameters, raster-order
 scaling lists and the decoded picture buffer (DPB). The adapter normalises
 each slice to a three-byte Annex B prefix followed by the NAL header and
