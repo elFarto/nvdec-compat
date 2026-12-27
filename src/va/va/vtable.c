@@ -2,6 +2,8 @@
 
 #include <drm_fourcc.h>
 #include <errno.h>
+#include <sys/stat.h>
+#include <sys/sysmacros.h>
 
 #include <va/va_backend.h>
 
@@ -229,7 +231,11 @@ static VAStatus nv_va_end_picture(VADriverContextP ctx, VAContextID context) {
    NV_VA_GET_DRIVER(ctx, drv);
    NV_LOG(NV_LOG_DEBUG, "vaEndPicture context 0x%x", context);
    VAStatus status = nv_va_context_end(drv, context);
-   NV_LOG(NV_LOG_DEBUG, "vaEndPicture context 0x%x -> %d", context, status);
+   if (nv_log_enabled(NV_LOG_DEBUG)) {
+      struct stat st;
+      int node = fstat(drv->drm_fd, &st) == 0 ? (int)minor(st.st_rdev) : -1;
+      NV_LOG(NV_LOG_DEBUG, "vaEndPicture context 0x%x -> %d (decode %u, DRM %d)", context, status, drv->decode_minor_number, node);
+   }
    return status;
 }
 

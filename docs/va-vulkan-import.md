@@ -124,3 +124,38 @@ A frame-stepped mpv comparison used the two-object build with Vulkan and
 the original single-object build with EGL. All 72 presentation timestamps
 matched across the two moving streams. The maximum difference between
 corresponding 640×360 window screenshots was one 8-bit RGB channel level.
+
+## Chrome X11 split-plane crash
+
+Leave `NVD_SPLIT_PLANES` unset for Chrome on X11. On the RTX 5070 with
+620.85.02 and Chrome 159.0.8154.112, the [playback suite](va-playback.md)
+logged a fatal bad file descriptor for H.264, VP9 and AV1 with split planes.
+The same three clips completed with the default single object. H.264 reached
+the browser's ended event even in the failing run.
+
+A temporary Vulkan layer traced the first 640×360 VP9 image in
+`vp9-inter.ivf`. Both runs created a `VK_FORMAT_G8_B8R8_2PLANE_420_UNORM`
+image with flags zero, so the planes share a single memory binding.
+
+| Export | Imported FD size (bytes) | Requested bytes | vkAllocateMemory |
+| --- | ---: | ---: | --- |
+| Single object | 393216 | 358400 | VK_SUCCESS |
+| Split objects, Y only | 262144 | 358400 | VK_ERROR_OUT_OF_DEVICE_MEMORY |
+
+[Chromium's VA wrapper](https://github.com/chromium/chromium/blob/159.0.8154.112/media/gpu/vaapi/vaapi_wrapper.cc#L2735-L2825)
+resolves the object index for each plane. The
+[Linux Vulkan importer](https://github.com/chromium/chromium/blob/159.0.8154.112/gpu/vulkan/vulkan_image_linux.cc#L50-L123)
+uses only plane zero's FD for the whole image. With split storage that FD
+cannot address UV. The adjacent NVDEC virtual mappings are private to the
+decoder. Chromium should reject this layout before import or use an import
+path that binds both objects.
+
+In a syscall trace Chrome duplicated FDs 118 and 123 to 124 and 125.
+The GPU process closed 124 and 125, then closed 124 again and got EBADF.
+A separate stack trace placed the first close of the Y duplicate inside
+NVIDIA's libnvidia-glcore. The Vulkan layer confirmed that FD 124 was
+already invalid on return from the failed allocation. Chromium restores
+ownership on allocation failure and its
+[ScopedFD close check](https://github.com/chromium/chromium/blob/159.0.8154.112/base/files/scoped_file.cc#L30-L45)
+makes EBADF fatal. The trace establishes the behavior on this undersized
+import. It does not establish how NVIDIA handles failure for valid imports.

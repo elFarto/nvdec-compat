@@ -7,6 +7,8 @@ The tester reports your hardware and driver versions. When the driver branch and
 it also decodes test videos, compares the frames with reference images and checks DMA-BUF export and EGL import.
 If your combination is unverified, an NVDEC trace helps us add support.
 
+For driver development, see [VA-API application playback tests](docs/va-playback.md).
+
 ## GPU support
 
 **The table records hardware we’ve tested.**
@@ -134,6 +136,8 @@ On Wayland, Firefox 162 can fail with `zwp_linux_buffer_params_v1 error 7` when 
 H.264, HEVC, VP8, VP9 and AV1 are the browser playback targets. Legacy VA-API profiles such as MPEG-2, MPEG-4, H.263 and VC-1 are implemented for VA clients and may be rejected by Firefox itself.
 
 ### Chrome and Chromium setup
+
+Leave `NVD_SPLIT_PLANES` unset on X11. Chrome’s Vulkan importer expects both planes in one DMA-BUF. Separate objects can [crash the GPU process](docs/va-vulkan-import.md#chrome-x11-split-plane-crash).
 
 Chrome and Chromium on X11 use ANGLE's OpenGL backend by default. That backend cannot import the NV12 and P010 DMA-BUFs the driver exports, so Chrome tries its image processor and falls back to software. Enable ANGLE's Vulkan backend so the driver's native surfaces can be rendered zero-copy on X11. Do not pass `--use-angle=gl`; it overrides the Vulkan backend and returns to software decoding.
 

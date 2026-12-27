@@ -296,3 +296,8 @@ if gl.found()
     )
   endif
 endif
+
+test('playback-runner', find_program('python3'), args: ['-B', files('tests/playback/test_playback.py')])
+if get_option('playback_apps').length() > 0
+  subdir('tests/playback')
+endif

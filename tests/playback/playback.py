@@ -1,0 +1,230 @@
+"""Run one Meson playback case with the in-tree VA module."""
+import base64
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+SAMPLES = Path(__file__).resolve().parents[2] / 'samples/compat'
+VIDEO = re.compile(r'(mpeg2|mpeg4|vc1|h264|hevc|vp8|vp9|av1)-[\w-]+\.(ts|m4v|vc1|h264|hevc|ivf)')
+SUBMISSION = re.compile(r'vaEndPicture context 0x[\da-f]+ -> 0 \(decode (\d+), DRM (\d+)\)')
+
+
+def skip(reason):
+    print(reason)
+    sys.exit(77)
+
+
+def program(*names):
+    for name in names:
+        path = shutil.which(name)
+        if path:
+            return path
+    skip(f'Missing application: {names[0]}')
+
+
+def environment(route, variant, driver):
+    if not re.fullmatch(r'(auto|0|[1-9]\d*)@[1-9]\d*', route):
+        raise ValueError(f'Invalid GPU route {route}')
+    gpu, node = route.split('@')
+    env = os.environ.copy()
+    for key in ['NVD_GPU', 'NVD_SPLIT_PLANES']:
+        env.pop(key, None)
+    env.update(LIBVA_DRIVER_NAME='nvidia', LIBVA_DRIVERS_PATH=str(driver.parent),
+               NV_LOG='debug', GST_VA_ALL_DRIVERS='1')
+    if gpu != 'auto':
+        env['NVD_GPU'] = gpu
+    label, *settings = variant.split('+')
+    if not re.fullmatch(r'[\w-]+', label):
+        raise ValueError(f'Invalid variant name {label}')
+    for setting in settings:
+        key, sep, value = setting.partition('=')
+        if not sep or not re.fullmatch(r'[A-Za-z_]\w*', key) or key in (
+                'LIBVA_DRIVER_NAME', 'LIBVA_DRIVERS_PATH', 'NV_LOG', 'NVD_GPU'):
+            raise ValueError(f'Invalid or reserved setting {key}')
+        env[key] = value
+    return env, gpu, node
+
+
+def verify(log, gpu, node):
+    if ':FATAL:' in log or 'GPU process exited unexpectedly' in log:
+        raise RuntimeError('Fatal client error or GPU process crash during playback')
+    submissions = SUBMISSION.findall(log)
+    if not submissions:
+        raise RuntimeError('No successful driver submissions observed (software fallback or missing diagnostics)')
+    for actual, drm in set(submissions):
+        if drm != node or gpu not in ('auto', actual):
+            raise RuntimeError(f'Unexpected route {actual}@{drm}, requested {gpu}@{node}')
+    print(f'{len(submissions)} VA submissions on {submissions[0][0]}@{node}')
+
+
+def ffmpeg(sample, codec, device):
+    decoder = {'mpeg2': 'mpeg2video'}.get(codec, codec)
+    return [program('ffmpeg'), '-nostdin', '-v', 'error', '-xerror', '-abort_on', 'empty_output',
+            '-init_hw_device', f'drm=out:{device}', '-filter_hw_device', 'out',
+            '-hwaccel', 'vaapi', '-hwaccel_device', device, '-hwaccel_output_format', 'vaapi',
+            '-c:v', decoder, '-i', str(sample), '-an',
+            '-vf', 'hwmap=mode=read,format=drm_prime', '-fps_mode', 'passthrough', '-f', 'null', '-']
+
+
+def gstreamer(sample, codec, device, env, tmp):
+    # GStreamer caches the devices and profiles discovered at plugin registration.
+    env['GST_REGISTRY'] = str(tmp / 'registry.bin')
+    env['LC_ALL'] = 'C'
+    inspect = program('gst-inspect-1.0')
+    def query(name):
+        return subprocess.run([inspect, name], env=env, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, text=True, timeout=20, check=True).stdout
+
+    name = 'h265' if codec == 'hevc' else codec
+    factories = re.findall(rf'^\s*(va\w*{name}dec):', query('va'), re.M)
+    for factory in factories:
+        if re.search(r'device-path\s+:.*?Default: "' + re.escape(device) + '"',
+                     query(factory), re.S):
+            break
+    else:
+        raise RuntimeError(f'No GStreamer VA {codec} decoder for {device}, found {factories}')
+    parsers = {'mpeg2': 'tsdemux ! mpegvideoparse', 'h264': 'h264parse', 'hevc': 'h265parse',
+               'av1': 'ivfparse ! av1parse', 'vp9': 'ivfparse ! vp9parse', 'vp8': 'ivfparse'}
+    return [program('gst-launch-1.0'), '-v', 'filesrc', f'location={sample}', '!',
+            *parsers[codec].split(), '!', factory, '!', 'fakesink', 'sync=false', 'silent=false']
+
+
+def browser_media(sample, codec, tmp):
+    webm = codec in ('vp8', 'vp9', 'av1')
+    output = tmp / ('clip.webm' if webm else 'clip.mp4')
+    tag = ['-tag:v', 'hvc1'] if codec == 'hevc' else []
+    subprocess.run([program('ffmpeg'), '-nostdin', '-v', 'error', '-xerror', '-i', str(sample),
+                    '-c:v', 'copy', *tag, str(output)], timeout=15, check=True)
+    data = base64.b64encode(output.read_bytes()).decode('ascii')
+    return f'data:video/{output.suffix[1:]};base64,{data}'
+
+
+def chrome_flags(env):
+    # Keep in sync with README.md, "Chrome and Chromium setup".
+    features = ('AcceleratedVideoDecodeLinuxGL,AcceleratedVideoDecodeLinuxZeroCopyGL,'
+                'VaapiOnNvidiaGPUs,VaapiIgnoreDriverChecks')
+    if not env.get('WAYLAND_DISPLAY'):
+        return ['--enable-features=Vulkan,DefaultANGLEVulkan,VulkanFromANGLE,' + features]
+
+    flags = ['--ozone-platform=wayland', '--use-gl=angle', '--use-angle=gl',
+             '--disable-features=Vulkan', '--enable-features=' + features]
+    if env.get('NV_TEST_DISABLE_GPU_SANDBOX') == '1':
+        flags.append('--disable-gpu-sandbox')
+    return flags
+
+
+def browser(app, sample, codec, device, env, tmp, log):
+    if not (env.get('DISPLAY') or env.get('WAYLAND_DISPLAY')):
+        skip('Browser tests require a desktop session')
+    profile = tmp / 'profile'
+    profile.mkdir()
+    if app == 'firefox':
+        env.setdefault('MOZ_DRM_DEVICE', device)
+        (profile / 'user.js').write_text('user_pref("media.ffmpeg.vaapi.enabled", true);\n'
+                                         'user_pref("media.hardware-video-decoding.force-enabled", true);\n')
+        cmd = [program('firefox'), '-no-remote', '-profile', str(profile)]
+    else:
+        cmd = [program('google-chrome', 'chromium', 'chromium-browser'),
+               f'--user-data-dir={profile}', '--no-first-run', '--no-default-browser-check',
+               *chrome_flags(env),
+               f'--render-node-override={device}']
+
+    # Small, self-contained clips avoid HTTP range handling and filesystem access.
+    media = browser_media(sample, codec, tmp)
+    page = ("""<!doctype html><video muted playsinline></video><script>
+    const v = document.querySelector('video');
+    const report = msg => fetch('/' + msg);
+    v.onended = () => report('ended/' + v.getVideoPlaybackQuality().totalVideoFrames);
+    v.onerror = () => report('error/' + v.error.code);
+    v.src = '""" + media + """';
+    v.play().catch(e => report('error/' + e.name));
+    </script>""").encode()
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path == '/':
+                self.send_response(200)
+                self.send_header('Content-Type', 'text/html')
+                self.send_header('Content-Length', str(len(page)))
+                self.end_headers()
+                self.wfile.write(page)
+            else:
+                if self.path.startswith(('/ended/', '/error/')):
+                    self.server.result = self.path
+                self.send_response(204)
+                self.end_headers()
+
+    with ThreadingHTTPServer(('127.0.0.1', 0), Handler) as server:
+        server.result = None
+        server.timeout = 0.25
+        cmd.append(f'http://127.0.0.1:{server.server_port}/')
+        proc = subprocess.Popen(cmd, env=env, stdout=log, stderr=log, start_new_session=True)
+        try:
+            deadline = time.monotonic() + 40
+            while not server.result and proc.poll() is None and time.monotonic() < deadline:
+                server.handle_request()
+            if not re.fullmatch(r'/ended/[1-9]\d*', server.result or ''):
+                raise RuntimeError(f'Browser playback failed: {server.result or "exit or timeout"}')
+            print(server.result)
+        finally:
+            if proc.poll() is None:
+                os.killpg(proc.pid, signal.SIGTERM)
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                    proc.wait()
+
+
+def main(app, route, variant, filename, module):
+    driver = Path(module)
+    env, gpu, node = environment(route, variant, driver)
+    if app == 'chrome' and env.get('NVD_SPLIT_PLANES') == '1':
+        skip('Chrome and Chromium require single-object export in playback tests')
+    device = f'/dev/dri/renderD{node}'
+    match = VIDEO.fullmatch(filename)
+    if not match:
+        raise ValueError(f'Unknown compat video {filename}')
+    codec = match[1]
+    sample = SAMPLES / filename
+    if not sample.is_file():
+        raise RuntimeError(f'Missing {sample}, build compat-samples first')
+    if codec in ('mpeg4', 'vc1') and app != 'ffmpeg':
+        skip(f'No {app} adapter for {codec}')
+    if codec == 'mpeg2' and app in ('firefox', 'chrome'):
+        skip('No browser adapter for MPEG-2')
+    if not Path(device).exists():
+        skip(f'Missing {device}')
+    print(app, route, variant, filename, flush=True)
+    with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryFile() as log:
+        tmp = Path(directory)
+        try:
+            if app in ('chrome', 'firefox'):
+                browser(app, sample, codec, device, env, tmp, log)
+            else:
+                cmd = (ffmpeg(sample, codec, device) if app == 'ffmpeg' else
+                       gstreamer(sample, codec, device, env, tmp))
+                subprocess.run(cmd, env=env, stdout=log, stderr=log, timeout=40, check=True)
+        finally:
+            log.seek(0)
+            output = log.read().decode(errors='replace')
+            print(output)
+        if app == 'gstreamer' and 'last-message = chain' not in output:
+            raise RuntimeError('No decoded buffers reached the GStreamer sink')
+        verify(output, gpu, node)
+
+
+if __name__ == '__main__':
+    if sys.argv[1:] == ['--list']:
+        for path in sorted(SAMPLES.iterdir()):
+            if VIDEO.fullmatch(path.name):
+                print(path.name)
+    else:
+        main(*sys.argv[1:])
