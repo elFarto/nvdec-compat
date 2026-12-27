@@ -64,6 +64,7 @@ typedef struct nv_job {
    nv_channel_reservation channel_reservations[3];
    unsigned channel_reservation_count;
    nv_channel_reservation copy_reservation;
+   nv_channel_reservation aux_clear_reservation;
 
    nv_decoder_input* input;
    nv_decoder_aux* aux;

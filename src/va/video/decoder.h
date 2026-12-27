@@ -62,6 +62,9 @@ typedef struct nv_decoder_ops {
    /* Validate status and commit CPU state after job->completion. */
    int (*retire)(nv_decoder* dec, nv_job* job);
    void (*close)(nv_decoder* dec);
+   /* Pure check: decode must clear part of the decoder auxiliary buffer on the
+    * GPU before running, ordered after the previous job. */
+   bool (*needs_aux_clear)(const nv_decoder* dec, const nv_picture* pic);
    /* True when queued submissions only need job-owned input and GPU ordering. */
    bool async_safe;
 } nv_decoder_ops;

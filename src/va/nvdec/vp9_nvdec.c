@@ -118,6 +118,55 @@ static void input_build(vp9_input* in, uint32_t frame_size) {
    in->total = in->stream + frame_size;
 }
 
+static const vp9_state* vp9_visible_state(const nv_decoder* dec) {
+   if (!dec) {
+      return NULL;
+   }
+   nv_job* tail = nv_decoder_state_tail(dec);
+   return tail && tail->next_state ? (const vp9_state*)tail->next_state : (const vp9_state*)dec->private_data;
+}
+
+static bool vp9_picture_independent(const nv_picture_vp9* pic) {
+   return pic->key_frame || pic->intra_only || pic->error_resilient;
+}
+
+static bool vp9_aux_clear_plan(const nv_decoder* dec, const nv_picture_vp9* pic, const vp9_workspace* ws, bool grow,
+                               bool* layout_changed, bool* clear_seg) {
+   const vp9_state* state = vp9_visible_state(dec);
+   if (!state) {
+      return false;
+   }
+   bool layout = grow || !state->workspace_valid || state->ws_width != pic->setup.width || state->ws_height != pic->setup.height ||
+                 state->ws_fmax != ws->fmax;
+   bool seg = vp9_picture_independent(pic) || !state->have_last || pic->setup.width != state->last_width ||
+              pic->setup.height != state->last_height;
+   if (layout_changed) {
+      *layout_changed = layout;
+   }
+   if (clear_seg) {
+      *clear_seg = seg;
+   }
+   return layout || seg;
+}
+
+static bool vp9_aux_grow_needed(const nv_decoder* dec, const vp9_workspace* ws) {
+   return !dec->aux || dec->aux->size < ws->total || !dec->aux->cpu.base;
+}
+
+static bool vp9_nvdec_needs_aux_clear(const nv_decoder* dec, const nv_picture* picture) {
+   if (!dec || !dec->private_data || !picture) {
+      return false;
+   }
+   const nv_picture_vp9* pic = (const nv_picture_vp9*)picture;
+   if (!pic->setup.width || !pic->setup.height) {
+      return false;
+   }
+   vp9_workspace ws;
+   workspace_build(&ws, pic->setup.width, pic->setup.height);
+   bool grow = vp9_aux_grow_needed(dec, &ws);
+   return vp9_aux_clear_plan(dec, pic, &ws, grow, NULL, NULL);
+}
+
 static int vp9_nvdec_open(nv_decoder* dec) {
    vp9_state* state = calloc(1, sizeof *state);
    if (!state) {
@@ -275,9 +324,12 @@ static int vp9_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
       }
    }
 
+   const vp9_state* visible = vp9_visible_state(dec);
+   nv_job* tail = nv_decoder_state_tail(dec);
+
    vp9_workspace ws;
    workspace_build(&ws, width, height);
-   bool grow = dec->aux->size < ws.total || !dec->aux->cpu.base;
+   bool grow = vp9_aux_grow_needed(dec, &ws);
    if (grow) {
       int rc = nv_decoder_reserve_aux_cpu(dec, ws.total);
       if (rc) {
@@ -285,15 +337,20 @@ static int vp9_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
       }
    }
    nv_decoder_aux_pin(dec, job);
-   bool layout_changed = grow || !state->workspace_valid || state->ws_width != width || state->ws_height != height || state->ws_fmax != ws.fmax;
-   uint8_t* aux = dec->aux->cpu.ptr;
+   bool layout_changed = false, clear_seg = false;
+   (void)vp9_aux_clear_plan(dec, pic, &ws, grow, &layout_changed, &clear_seg);
+   uint64_t aux_va = dec->aux->gpu.va;
+   uint64_t clear_address = 0, clear_bytes = 0;
    if (layout_changed) {
-      memset(aux, 0, dec->aux->size);
+      clear_address = aux_va;
+      clear_bytes = dec->aux->size;
+   } else if (clear_seg) {
+      clear_address = aux_va + ws.seg[0];
+      clear_bytes = ws.seg[1] + ws.seg_size - ws.seg[0];
    }
 
-   vp9_state next = *state;
-   bool independence = key || pic->intra_only || pic->error_resilient;
-   bool size_changed = !state->have_last || width != state->last_width || height != state->last_height;
+   vp9_state next = *visible;
+   bool independence = vp9_picture_independent(pic);
    if (independence) {
       next.lf_ref[0] = 1;
       next.lf_ref[1] = 0;
@@ -305,9 +362,6 @@ static int vp9_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
       memset(next.seg_pred, 0, sizeof next.seg_pred);
       memset(next.seg_enable, 0, sizeof next.seg_enable);
       memset(next.seg_data, 0, sizeof next.seg_data);
-   }
-   if (independence || size_changed) {
-      memset(aux + ws.seg[0], 0, ws.seg[1] + ws.seg_size);
    }
    if (pic->lf_delta_enabled && pic->lf_delta_updated) {
       for (unsigned i = 0; i < 4; ++i) {
@@ -345,9 +399,9 @@ static int vp9_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
    }
    nvdec_vp9EntropyProbs_t working = next.contexts[context_idx];
    nvdec_vp9_pic_s desc = pic->setup;
-   desc.prevIsKeyFrame = state->have_last && state->last_key;
-   desc.prevShowFrame = state->have_last && state->last_show;
-   desc.resolutionChange = !state->have_last || width != state->last_width || height != state->last_height;
+   desc.prevIsKeyFrame = visible->have_last && visible->last_key;
+   desc.prevShowFrame = visible->have_last && visible->last_show;
+   desc.resolutionChange = !visible->have_last || width != visible->last_width || height != visible->last_height;
    desc.modeRefLfEnabled = pic->lf_delta_enabled;
    memcpy(desc.mbRefLfDelta, next.lf_ref, sizeof next.lf_ref);
    memcpy(desc.mbModeLfDelta, next.lf_mode, sizeof next.lf_mode);
@@ -408,11 +462,11 @@ static int vp9_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
    if (!workspace) {
       return -ENOMEM;
    }
-   uint64_t base = workspace->gpu.va, aux_va = dec->aux->gpu.va;
+   uint64_t base = workspace->gpu.va;
    uint64_t dest = bindings->target.va;
    uint64_t addresses = base | aux_va | dest | refs[0] | refs[1] | refs[2] | uv->offset;
    if (((base | aux_va) & (UNIT - 1)) || (addresses & (UNIT - 1)) || ((base + in.total - 1) >> 40) || ((aux_va + ws.total - 1) >> 40) ||
-       ((dest + layout->allocation_size - 1) >> 40)) {
+       ((dest + layout->allocation_size - 1) >> 40) || ((clear_bytes && ((clear_address + clear_bytes - 1) >> 40)))) {
       return -EOVERFLOW;
    }
    uint8_t* mem = workspace->cpu.ptr;
@@ -435,10 +489,10 @@ static int vp9_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
    uint32_t control = DRF_DEF(C9B0, _SET_CONTROL_PARAMS, _CODEC_TYPE, _VP9) | DRF_NUM(C9B0, _SET_CONTROL_PARAMS, _GPTIMER_ON, 1) |
                       DRF_NUM(C9B0, _SET_CONTROL_PARAMS, _ERR_CONCEAL_ON, 1) | DRF_NUM(C9B0, _SET_CONTROL_PARAMS, _MBTIMER_ON, 1) |
                       DRF_NUM(C9B0, _SET_CONTROL_PARAMS, _EVENT_TRACE_LOGGING_ON, 1);
-   uint64_t seg_read = aux_va + (state->seg_index ? ws.seg[1] : ws.seg[0]);
-   uint64_t seg_write = aux_va + (state->seg_index ? ws.seg[0] : ws.seg[1]);
-   uint64_t mv_read = aux_va + (state->mv_index ? ws.mv[1] : ws.mv[0]);
-   uint64_t mv_write = aux_va + (state->mv_index ? ws.mv[0] : ws.mv[1]);
+   uint64_t seg_read = aux_va + (visible->seg_index ? ws.seg[1] : ws.seg[0]);
+   uint64_t seg_write = aux_va + (visible->seg_index ? ws.seg[0] : ws.seg[1]);
+   uint64_t mv_read = aux_va + (visible->mv_index ? ws.mv[1] : ws.mv[0]);
+   uint64_t mv_write = aux_va + (visible->mv_index ? ws.mv[0] : ws.mv[1]);
    const struct {
       uint32_t method, value;
    } commands[] = {
@@ -495,6 +549,12 @@ static int vp9_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
    next.ws_height = height;
    next.ws_fmax = ws.fmax;
    next.ws_bytes = ws.total;
+   if (tail) {
+      rc = nv_job_add_dependency(job, tail);
+      if (rc) {
+         return rc;
+      }
+   }
    vp9_nvdec_job* state_job = calloc(1, sizeof *state_job);
    if (!state_job) {
       return -ENOMEM;
@@ -514,7 +574,16 @@ static int vp9_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
    state_job->refresh_frame_context = pic->refresh_frame_context;
    state_job->frame_parallel_decoding = pic->frame_parallel_decoding;
    job->backend = state_job;
-   return nvdec_submit(dec, &writer, bindings, job);
+   /* The deterministic ping-pong, loop-filter and workspace fields are
+    * visible to the next queued submission. Entropy contexts still adapt in
+    * retire, so VP9 stays on the synchronous path until that is addressed. */
+   job->next_state = &state_job->next;
+   const nv_fence* clear_wait = tail ? &tail->decode_fence : NULL;
+   rc = nvdec_submit_with_clear(dec, &writer, bindings, job, clear_address, clear_bytes, clear_wait);
+   if (!rc) {
+      nv_decoder_state_tail_set(dec, job);
+   }
+   return rc;
 }
 
 const nv_decoder_ops nv_vp9_nvdec_ops = {
@@ -527,4 +596,5 @@ const nv_decoder_ops nv_vp9_nvdec_ops = {
     .decode = vp9_nvdec_decode,
     .retire = vp9_nvdec_retire,
     .close = vp9_nvdec_close,
+    .needs_aux_clear = vp9_nvdec_needs_aux_clear,
 };

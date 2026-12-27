@@ -5,6 +5,7 @@
 
 #include <drm_fourcc.h>
 #include <errno.h>
+#include <string.h>
 
 #include <class/cl2080.h>
 #include <classes/video/clc9b0.h>
@@ -194,7 +195,7 @@ int nvdec_open_desc(nv_decoder* dec, uint32_t application, const nv_channel_desc
    if (rc) {
       return rc;
    }
-   rc = rm_semaphore_create(&dec->done, dev, NVDEC_COPIED + 1);
+   rc = rm_semaphore_create(&dec->done, dev, NVDEC_CLEARED + 1);
    if (rc) {
       return rc;
    }
@@ -265,9 +266,11 @@ static int build_copy_regions(const nv_bindings* bindings, nv_copy_region* regio
    return 0;
 }
 
-int nvdec_submit(nv_decoder* dec, const nv_cmd_writer* writer, const nv_bindings* bindings, nv_job* job) {
+static int nvdec_submit_impl(nv_decoder* dec, const nv_cmd_writer* writer, const nv_bindings* bindings, nv_job* job,
+                             uint64_t clear_address, uint64_t clear_bytes, const nv_fence* clear_wait) {
    uint32_t value = dec->sequence + 1;
    bool needs_copy = bindings->output == NV_OUTPUT_COPY || bindings->clean_output == NV_OUTPUT_COPY;
+   bool needs_clear = clear_bytes != 0;
    nv_copy_region regions[2];
    unsigned region_count = 0;
    if (needs_copy) {
@@ -279,16 +282,57 @@ int nvdec_submit(nv_decoder* dec, const nv_cmd_writer* writer, const nv_bindings
          return rc;
       }
    }
+   if (needs_clear) {
+      if (!dec->copy) {
+         return -ENOTSUP;
+      }
+      if (!job->aux_clear_reservation.active || (clear_address >> 40) || clear_bytes > (1ull << 40) - clear_address ||
+          (clear_wait && !nv_fence_valid(clear_wait))) {
+         return -EINVAL;
+      }
+   }
 
-   int rc;
+   nv_fence clear_done = {0};
+   int rc = 0;
+   uint32_t queued_words[512];
+   nv_cmd_writer combined = {0};
+   const nv_cmd_writer* submit_writer = writer;
+   if (needs_clear) {
+      rc = nv_fence_assign(&clear_done, dec->done, NVDEC_CLEARED, value);
+      uint64_t clear_done_address = 0;
+      if (!rc) {
+         rc = nv_fence_address(&clear_done, &clear_done_address);
+      }
+      if (rc) {
+         nv_fence_clear(&clear_done);
+         return rc;
+      }
+      channel_writer_init(&combined, queued_words, sizeof queued_words / sizeof *queued_words);
+      rc = channel_encode_semaphore(dec->channel, &combined, 0, dec->channel->ops->host_semaphore, NV_SEM_ACQUIRE, clear_done_address, value);
+      if (!rc && (writer->count > combined.capacity - combined.count)) {
+         rc = -ENOSPC;
+      }
+      if (!rc) {
+         memcpy(&combined.words[combined.count], writer->words, writer->count * sizeof *writer->words);
+         combined.count += writer->count;
+         submit_writer = &combined;
+      }
+      if (rc) {
+         nv_fence_clear(&clear_done);
+         return rc;
+      }
+   }
+
    if (job->channel_reservation_count && job->channel_reservations[0].active) {
-      rc = channel_submit_reserved_with_release(dec->channel, &job->channel_reservations[0], writer->words, writer->count, NVDEC_SUBCHANNEL,
-                                                NV_SEM_METHOD_VIDEO, dec->done, NVDEC_DECODED, value);
+      rc = channel_submit_reserved_with_release(dec->channel, &job->channel_reservations[0], submit_writer->words, submit_writer->count,
+                                                NVDEC_SUBCHANNEL, NV_SEM_METHOD_VIDEO, dec->done, NVDEC_DECODED, value);
    } else {
-      rc = channel_submit_with_release(dec->channel, writer->words, writer->count, NVDEC_SUBCHANNEL, NV_SEM_METHOD_VIDEO, dec->done, NVDEC_DECODED, value);
+      rc = channel_submit_with_release(dec->channel, submit_writer->words, submit_writer->count, NVDEC_SUBCHANNEL, NV_SEM_METHOD_VIDEO, dec->done,
+                                       NVDEC_DECODED, value);
    }
    if (rc) {
       /* Nothing was queued; keep the channel for a later frame. */
+      nv_fence_clear(&clear_done);
       return rc;
    }
    dec->sequence = value;
@@ -301,10 +345,19 @@ int nvdec_submit(nv_decoder* dec, const nv_cmd_writer* writer, const nv_bindings
       nv_job_cancel_channel_reservations(job);
       nv_channel* queued[] = {dec->channel};
       nv_decoder_cancel(dec, queued, 1);
+      nv_fence_clear(&clear_done);
       return rc;
    }
+   if (needs_clear) {
+      rc = nv_copy_memset_reserved(dec->copy, clear_address, clear_bytes, clear_wait, &clear_done, &job->aux_clear_reservation);
+      if (!rc) {
+         copy_queued = true;
+      }
+   }
    if (needs_copy) {
-      rc = nv_fence_assign(&copy_done, dec->done, NVDEC_COPIED, value);
+      if (!rc) {
+         rc = nv_fence_assign(&copy_done, dec->done, NVDEC_COPIED, value);
+      }
       if (!rc) {
          if (job->copy_reservation.active) {
             rc = nv_copy_submit_reserved(dec->copy, regions, region_count, &decoded, &copy_done, &job->copy_reservation);
@@ -316,7 +369,7 @@ int nvdec_submit(nv_decoder* dec, const nv_cmd_writer* writer, const nv_bindings
          copy_queued = true;
          rc = nv_fence_copy(&final, &copy_done);
       }
-   } else {
+   } else if (!rc) {
       rc = nv_fence_copy(&final, &decoded);
    }
    if (!rc) {
@@ -341,6 +394,7 @@ int nvdec_submit(nv_decoder* dec, const nv_cmd_writer* writer, const nv_bindings
    nv_fence_clear(&decoded);
    nv_fence_clear(&copy_done);
    nv_fence_clear(&final);
+   nv_fence_clear(&clear_done);
    if (rc) {
       nv_job_cancel_channel_reservations(job);
       int copy_rc = 0;
@@ -354,4 +408,16 @@ int nvdec_submit(nv_decoder* dec, const nv_cmd_writer* writer, const nv_bindings
       }
    }
    return rc;
+}
+
+int nvdec_submit(nv_decoder* dec, const nv_cmd_writer* writer, const nv_bindings* bindings, nv_job* job) {
+   return nvdec_submit_impl(dec, writer, bindings, job, 0, 0, NULL);
+}
+
+int nvdec_submit_with_clear(nv_decoder* dec, const nv_cmd_writer* writer, const nv_bindings* bindings, nv_job* job,
+                            uint64_t clear_address, uint64_t clear_bytes, const nv_fence* clear_wait) {
+   if (!clear_bytes) {
+      return nvdec_submit_impl(dec, writer, bindings, job, 0, 0, NULL);
+   }
+   return nvdec_submit_impl(dec, writer, bindings, job, clear_address, clear_bytes, clear_wait);
 }

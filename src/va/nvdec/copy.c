@@ -54,6 +54,30 @@ _Static_assert(DRF_DEF(A0B5, _LAUNCH_DMA, _DST_MEMORY_LAYOUT, _PITCH) == DRF_DEF
 _Static_assert(DRF_DEF(A0B5, _LAUNCH_DMA, _MULTI_LINE_ENABLE, _TRUE) == DRF_DEF(C1B5, _LAUNCH_DMA, _MULTI_LINE_ENABLE, _TRUE) &&
                    DRF_DEF(C1B5, _LAUNCH_DMA, _MULTI_LINE_ENABLE, _TRUE) == DRF_DEF(CAB5, _LAUNCH_DMA, _MULTI_LINE_ENABLE, _TRUE),
                "copy multi-line");
+_Static_assert(NVA0B5_OFFSET_OUT_UPPER == NVC1B5_OFFSET_OUT_UPPER && NVC1B5_OFFSET_OUT_UPPER == NVCAB5_OFFSET_OUT_UPPER &&
+                   NVA0B5_LINE_LENGTH_IN == NVC1B5_LINE_LENGTH_IN && NVC1B5_LINE_LENGTH_IN == NVCAB5_LINE_LENGTH_IN,
+               "copy memset destination methods");
+_Static_assert(NVA0B5_SET_REMAP_CONST_B == NVC1B5_SET_REMAP_CONST_B && NVC1B5_SET_REMAP_CONST_B == NVCAB5_SET_REMAP_CONST_B &&
+                   NVA0B5_SET_REMAP_COMPONENTS == NVC1B5_SET_REMAP_COMPONENTS && NVC1B5_SET_REMAP_COMPONENTS == NVCAB5_SET_REMAP_COMPONENTS,
+               "copy remap methods");
+_Static_assert(DRF_DEF(A0B5, _SET_REMAP_COMPONENTS, _DST_X, _CONST_B) == DRF_DEF(C1B5, _SET_REMAP_COMPONENTS, _DST_X, _CONST_B) &&
+                   DRF_DEF(C1B5, _SET_REMAP_COMPONENTS, _DST_X, _CONST_B) == DRF_DEF(CAB5, _SET_REMAP_COMPONENTS, _DST_X, _CONST_B) &&
+                   DRF_DEF(A0B5, _SET_REMAP_COMPONENTS, _COMPONENT_SIZE, _ONE) ==
+                       DRF_DEF(C1B5, _SET_REMAP_COMPONENTS, _COMPONENT_SIZE, _ONE) &&
+                   DRF_DEF(C1B5, _SET_REMAP_COMPONENTS, _COMPONENT_SIZE, _ONE) ==
+                       DRF_DEF(CAB5, _SET_REMAP_COMPONENTS, _COMPONENT_SIZE, _ONE) &&
+                   DRF_DEF(A0B5, _SET_REMAP_COMPONENTS, _NUM_DST_COMPONENTS, _ONE) ==
+                       DRF_DEF(C1B5, _SET_REMAP_COMPONENTS, _NUM_DST_COMPONENTS, _ONE) &&
+                   DRF_DEF(C1B5, _SET_REMAP_COMPONENTS, _NUM_DST_COMPONENTS, _ONE) ==
+                       DRF_DEF(CAB5, _SET_REMAP_COMPONENTS, _NUM_DST_COMPONENTS, _ONE),
+               "copy remap fields");
+_Static_assert(DRF_DEF(A0B5, _LAUNCH_DMA, _REMAP_ENABLE, _TRUE) == DRF_DEF(C1B5, _LAUNCH_DMA, _REMAP_ENABLE, _TRUE) &&
+                   DRF_DEF(C1B5, _LAUNCH_DMA, _REMAP_ENABLE, _TRUE) == DRF_DEF(CAB5, _LAUNCH_DMA, _REMAP_ENABLE, _TRUE) &&
+                   DRF_DEF(A0B5, _LAUNCH_DMA, _MULTI_LINE_ENABLE, _FALSE) ==
+                       DRF_DEF(C1B5, _LAUNCH_DMA, _MULTI_LINE_ENABLE, _FALSE) &&
+                   DRF_DEF(C1B5, _LAUNCH_DMA, _MULTI_LINE_ENABLE, _FALSE) ==
+                       DRF_DEF(CAB5, _LAUNCH_DMA, _MULTI_LINE_ENABLE, _FALSE),
+               "copy launch fields");
 
 bool nv_copy_class_supported(uint32_t copy_class) {
    return copy_class == KEPLER_DMA_COPY_A || copy_class == PASCAL_DMA_COPY_B || copy_class == BLACKWELL_DMA_COPY_B;
@@ -385,6 +409,56 @@ int nv_copy_encode_regions(const rm_profile* profile, nv_cmd_writer* writer, con
    return 0;
 }
 
+int nv_copy_encode_memset(const rm_profile* profile, nv_cmd_writer* writer, uint64_t address, uint64_t bytes,
+                          uint64_t done_address, uint32_t done_value, bool release) {
+   if (!profile || !writer || !bytes) {
+      return -EINVAL;
+   }
+   if (!nv_copy_class_supported(profile->copy_class)) {
+      return -ENOTSUP;
+   }
+   if (release && (done_address & 3)) {
+      return -EINVAL;
+   }
+   if ((address >> 40) || bytes > (1ull << 40) - address) {
+      return -EOVERFLOW;
+   }
+   const uint32_t remap = DRF_DEF(C1B5, _SET_REMAP_COMPONENTS, _DST_X, _CONST_B) |
+                          DRF_DEF(C1B5, _SET_REMAP_COMPONENTS, _COMPONENT_SIZE, _ONE) |
+                          DRF_DEF(C1B5, _SET_REMAP_COMPONENTS, _NUM_DST_COMPONENTS, _ONE);
+   int rc = write_method(writer, NVC1B5_SET_REMAP_CONST_B, 0);
+   if (!rc) {
+      rc = write_method(writer, NVC1B5_SET_REMAP_COMPONENTS, remap);
+   }
+   for (uint64_t offset = 0; !rc && offset < bytes;) {
+      uint32_t chunk = bytes - offset > UINT32_MAX ? UINT32_MAX : (uint32_t)(bytes - offset);
+      bool last = offset + chunk == bytes;
+      uint64_t destination = address + offset;
+      const uint32_t out_words[] = {(uint32_t)(destination >> 32), (uint32_t)destination};
+      rc = write_values(writer, NVC1B5_OFFSET_OUT_UPPER, out_words, sizeof out_words / sizeof *out_words);
+      if (!rc) {
+         rc = write_method(writer, NVC1B5_LINE_LENGTH_IN, chunk);
+      }
+      if (!rc && release && last) {
+         const uint32_t semaphore[] = {(uint32_t)(done_address >> 32), (uint32_t)done_address, done_value};
+         rc = write_values(writer, NVC1B5_SET_SEMAPHORE_A, semaphore, sizeof semaphore / sizeof *semaphore);
+      }
+      if (!rc) {
+         uint32_t launch = DRF_DEF(C1B5, _LAUNCH_DMA, _DATA_TRANSFER_TYPE, _NON_PIPELINED) |
+                           DRF_DEF(C1B5, _LAUNCH_DMA, _FLUSH_ENABLE, _TRUE) |
+                           DRF_DEF(C1B5, _LAUNCH_DMA, _MULTI_LINE_ENABLE, _FALSE) |
+                           DRF_DEF(C1B5, _LAUNCH_DMA, _REMAP_ENABLE, _TRUE) |
+                           DRF_DEF(C1B5, _LAUNCH_DMA, _SRC_MEMORY_LAYOUT, _PITCH) |
+                           DRF_DEF(C1B5, _LAUNCH_DMA, _DST_MEMORY_LAYOUT, _PITCH) |
+                           (release && last ? DRF_DEF(C1B5, _LAUNCH_DMA, _SEMAPHORE_TYPE, _RELEASE_ONE_WORD_SEMAPHORE)
+                                            : DRF_DEF(C1B5, _LAUNCH_DMA, _SEMAPHORE_TYPE, _NONE));
+         rc = write_method(writer, NVC1B5_LAUNCH_DMA, launch);
+      }
+      offset += chunk;
+   }
+   return rc;
+}
+
 int nv_copy_init(nv_copy_context* ctx, rm_device* dev) {
    if (!ctx || !dev) {
       return -EINVAL;
@@ -582,6 +656,63 @@ int nv_copy_submit_reserved(nv_copy_context* ctx, const nv_copy_region* regions,
       return -EINVAL;
    }
    return copy_submit_common(ctx, regions, count, wait, done, reservation);
+}
+
+static int copy_submit_memset_common(nv_copy_context* ctx, uint64_t address, uint64_t bytes, const nv_fence* wait,
+                                     const nv_fence* done, nv_channel_reservation* reservation) {
+   if (!ctx || !ctx->dev || !bytes || !nv_fence_valid(done) || (wait && !nv_fence_valid(wait))) {
+      return -EINVAL;
+   }
+   pthread_mutex_lock(&ctx->lock);
+   if (ctx->quarantined) {
+      pthread_mutex_unlock(&ctx->lock);
+      return -EIO;
+   }
+   int rc = 0;
+   if (!ctx->channel) {
+      rc = copy_open(ctx);
+   }
+   if (rc || !nv_copy_class_supported(ctx->dev->profile.copy_class)) {
+      pthread_mutex_unlock(&ctx->lock);
+      return rc ? rc : -ENOTSUP;
+   }
+   uint64_t wait_address = 0, done_address = 0;
+   if (!rc && wait) {
+      rc = nv_fence_address(wait, &wait_address);
+   }
+   if (!rc) {
+      rc = nv_fence_address(done, &done_address);
+   }
+   uint32_t words[512];
+   nv_cmd_writer writer;
+   channel_writer_init(&writer, words, sizeof words / sizeof *words);
+   if (!rc && wait) {
+      rc = channel_encode_semaphore(ctx->channel, &writer, 0, ctx->channel->ops->host_semaphore, NV_SEM_ACQUIRE, wait_address, wait->value);
+   }
+   if (!rc) {
+      rc = nv_copy_encode_memset(&ctx->dev->profile, &writer, address, bytes, done_address, done->value, true);
+   }
+   if (!rc) {
+      if (reservation) {
+         rc = channel_submit_reserved_with_point(ctx->channel, reservation, writer.words, writer.count, done->semaphore, done->slot, done->value);
+      } else {
+         rc = channel_submit_with_point(ctx->channel, writer.words, writer.count, done->semaphore, done->slot, done->value);
+      }
+   }
+   pthread_mutex_unlock(&ctx->lock);
+   return rc;
+}
+
+int nv_copy_memset(nv_copy_context* ctx, uint64_t address, uint64_t bytes, const nv_fence* wait, const nv_fence* done) {
+   return copy_submit_memset_common(ctx, address, bytes, wait, done, NULL);
+}
+
+int nv_copy_memset_reserved(nv_copy_context* ctx, uint64_t address, uint64_t bytes, const nv_fence* wait, const nv_fence* done,
+                            nv_channel_reservation* reservation) {
+   if (!reservation || !reservation->active) {
+      return -EINVAL;
+   }
+   return copy_submit_memset_common(ctx, address, bytes, wait, done, reservation);
 }
 
 int nv_copy_cancel(nv_copy_context* ctx) {

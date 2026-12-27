@@ -327,10 +327,12 @@ host probability parsing, as on the direct path. The compressed-header
 probability update and backward adaptation are shared with the compatibility
 decoder in [src/common](../src/common/vp9_probs.c). Persistent frame contexts,
 loop-filter deltas and segmentation feature sets live in the decoder state.
-The segmentation map and motion-vector buffers are cleared on sequence
-resets, and the map and motion-vector bindings swap after successful use.
-Scratch is a decoder-owned CPU-mapped coherent system allocation sized from
-the active geometry: 32 bytes per superblock for each segmentation map, 2048
+The segmentation-map buffers are cleared on sequence resets by a copy-engine
+constant-zero fill ordered before decode; the host does not write the shared
+scratch allocation. The map and motion-vector bindings swap after successful
+use, and queued submissions read the previous job's finalized swap state.
+Scratch is a decoder-owned coherent system allocation sized from the active
+geometry: 32 bytes per superblock for each segmentation map, 2048
 bytes per superblock for each motion-vector field, `(3072 + 256) * h64 * fmax`
 bytes for the filter left/tile-edge area plus `8192 * (w64 + 2)` above rows,
 a 64 KiB minimum intra-top buffer and a `(ceil(width / 128) + 1) * 16384`-byte

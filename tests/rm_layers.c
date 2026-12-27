@@ -870,6 +870,35 @@ static int test_copy_image_view(void)
     CHECK(words[14] == 0 && words[15] == 0x20000000 + 384 * 192);
     CHECK(words[16] == 640 && words[17] == 384 && words[18] == 320 && words[19] == 90);
 
+    /* Component remapping can write a constant zero without a source read. */
+    channel_writer_init(&writer, words, sizeof words / sizeof *words);
+    CHECK_RC(nv_copy_encode_memset(&pascal, &writer, 0x123456780ULL, 0x400, 0x234567840ULL, 7, true));
+    CHECK(writer.count == 15);
+    CHECK(words[0] == pb_inc(4, NVC1B5_SET_REMAP_CONST_B, 1) && words[1] == 0);
+    CHECK(words[2] == pb_inc(4, NVC1B5_SET_REMAP_COMPONENTS, 1));
+    CHECK(words[3] == (DRF_DEF(C1B5, _SET_REMAP_COMPONENTS, _DST_X, _CONST_B) |
+                       DRF_DEF(C1B5, _SET_REMAP_COMPONENTS, _COMPONENT_SIZE, _ONE) |
+                       DRF_DEF(C1B5, _SET_REMAP_COMPONENTS, _NUM_DST_COMPONENTS, _ONE)));
+    CHECK(words[4] == pb_inc(4, NVC1B5_OFFSET_OUT_UPPER, 2));
+    CHECK(words[5] == 1 && words[6] == 0x23456780u);
+    CHECK(words[7] == pb_inc(4, NVC1B5_LINE_LENGTH_IN, 1) && words[8] == 0x400);
+    CHECK(words[9] == pb_inc(4, NVC1B5_SET_SEMAPHORE_A, 3));
+    CHECK(words[10] == 2 && words[11] == 0x34567840u && words[12] == 7);
+    CHECK(words[13] == pb_inc(4, NVC1B5_LAUNCH_DMA, 1));
+    CHECK(DRF_VAL(C1B5, _LAUNCH_DMA, _DATA_TRANSFER_TYPE, words[14]) ==
+          NVC1B5_LAUNCH_DMA_DATA_TRANSFER_TYPE_NON_PIPELINED);
+    CHECK(DRF_VAL(C1B5, _LAUNCH_DMA, _REMAP_ENABLE, words[14]) == 1);
+    CHECK(DRF_VAL(C1B5, _LAUNCH_DMA, _MULTI_LINE_ENABLE, words[14]) == 0);
+    CHECK(DRF_VAL(C1B5, _LAUNCH_DMA, _SEMAPHORE_TYPE, words[14]) ==
+          NVC1B5_LAUNCH_DMA_SEMAPHORE_TYPE_RELEASE_ONE_WORD_SEMAPHORE);
+    CHECK(DRF_VAL(C1B5, _LAUNCH_DMA, _SRC_MEMORY_LAYOUT, words[14]) ==
+          NVC1B5_LAUNCH_DMA_SRC_MEMORY_LAYOUT_PITCH);
+    CHECK(DRF_VAL(C1B5, _LAUNCH_DMA, _DST_MEMORY_LAYOUT, words[14]) ==
+          NVC1B5_LAUNCH_DMA_DST_MEMORY_LAYOUT_PITCH);
+    CHECK(nv_copy_encode_memset(&none, &writer, 0x1000, 0x100, 0, 1, true) == -ENOTSUP);
+    CHECK(nv_copy_encode_memset(&pascal, &writer, 0x1000, 0, 0, 1, true) == -EINVAL);
+    CHECK(nv_copy_encode_memset(&pascal, &writer, 1ull << 40, 1, 0, 1, true) == -EOVERFLOW);
+
     /* Border validation. */
     nv_rect bad = rect;
     bad.x = 3;
@@ -1956,10 +1985,15 @@ static int test_decoder_reserve(void)
     nv_decoder_aux_pin(&dec, aux_job);
     nv_decoder_aux *pinned = dec.aux;
     CHECK(aux_job->aux == pinned);
+    CHECK(!nv_decoder_state_tail(&dec));
+    nv_decoder_state_tail_set(&dec, aux_job);
+    CHECK(nv_decoder_state_tail(&dec) == aux_job);
     unmaps = fake.unmap_dma_count;
     CHECK_RC(nv_decoder_reserve_aux(&dec, 0x40000));
     CHECK(dec.aux != pinned && dec.aux->size == 0x40000);
     CHECK(pinned->gpu.va && fake.unmap_dma_count == unmaps);
+    nv_decoder_state_tail_clear(&dec, aux_job);
+    CHECK(!nv_decoder_state_tail(&dec));
     nv_job_unref(aux_job);
     CHECK(fake.unmap_dma_count == unmaps + 1);
 

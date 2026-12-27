@@ -39,11 +39,18 @@ int nv_copy_submit(nv_copy_context* ctx, const nv_copy_region* regions, unsigned
                    const nv_fence* done);
 int nv_copy_submit_reserved(nv_copy_context* ctx, const nv_copy_region* regions, unsigned count, const nv_fence* wait,
                             const nv_fence* done, nv_channel_reservation* reservation);
+/* Zero a contiguous device range without a source read, using copy-engine
+ * component remapping to write the constant-zero component. */
+int nv_copy_memset(nv_copy_context* ctx, uint64_t address, uint64_t bytes, const nv_fence* wait, const nv_fence* done);
+int nv_copy_memset_reserved(nv_copy_context* ctx, uint64_t address, uint64_t bytes, const nv_fence* wait, const nv_fence* done,
+                            nv_channel_reservation* reservation);
 int nv_copy_cancel(nv_copy_context* ctx);
 bool nv_copy_context_quarantined(const nv_copy_context* ctx);
 
 /* Internal encoder used by the copy context and packet unit tests. */
 int nv_copy_encode_regions(const rm_profile* profile, nv_cmd_writer* writer, const nv_copy_region* regions, unsigned count,
                            uint64_t done_address, uint32_t done_value, bool release);
+int nv_copy_encode_memset(const rm_profile* profile, nv_cmd_writer* writer, uint64_t address, uint64_t bytes,
+                          uint64_t done_address, uint32_t done_value, bool release);
 
 #endif

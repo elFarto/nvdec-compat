@@ -8,7 +8,7 @@
 #include "video/decoder.h"
 
 enum { NVDEC_SUBCHANNEL = 2 };
-enum { NVDEC_DECODED, NVDEC_COPIED };
+enum { NVDEC_DECODED, NVDEC_COPIED, NVDEC_CLEARED };
 
 typedef struct nvdec_status_check {
    const nvdec_status_s* status;
@@ -36,6 +36,11 @@ int nvdec_plan_display_nv12(const nv_decoder* dec, const nv_picture* pic, const 
 int nvdec_open(nv_decoder* dec, uint32_t application);
 int nvdec_open_desc(nv_decoder* dec, uint32_t application, const nv_channel_desc* desc);
 int nvdec_submit(nv_decoder* dec, const nv_cmd_writer* writer, const nv_bindings* bindings, nv_job* job);
+/* Optionally clear a device range on the copy engine before the decode
+ * executes. The clear waits on clear_wait and the decode acquires its
+ * completion fence. The caller holds job->aux_clear_reservation. */
+int nvdec_submit_with_clear(nv_decoder* dec, const nv_cmd_writer* writer, const nv_bindings* bindings, nv_job* job,
+                            uint64_t clear_address, uint64_t clear_bytes, const nv_fence* clear_wait);
 int nvdec_method(nv_cmd_writer* writer, uint32_t method, uint32_t value);
 int nvdec_address(nv_cmd_writer* writer, uint32_t method, uint64_t address, bool wide);
 
