@@ -155,8 +155,6 @@ static void check_packets(void)
 
 int main(void)
 {
-    CHECK(nv_mpeg4_nvdec_ops.async_safe);
-    CHECK(nv_mpeg4_mspdec_ops.async_safe);
     check_packets();
     for (unsigned i = 0; i < 8; ++i) {
         check_alignment(i, 1, 1);

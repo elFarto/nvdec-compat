@@ -66,8 +66,6 @@ typedef struct nv_decoder_ops {
    void (*job_queued)(nv_decoder* dec, nv_job* job);
    /* Stop and release worker-held job references after all context jobs drain. */
    void (*drain_worker)(nv_decoder* dec);
-   /* True when queued submissions only need job-owned input and GPU ordering. */
-   bool async_safe;
 } nv_decoder_ops;
 
 /* Detached GPU-visible decoder allocations retained when RM could not prove

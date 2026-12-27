@@ -821,5 +821,4 @@ const nv_decoder_ops nv_av1_nvdec_ops = {
    .close = av1_nvdec_close,
    .job_queued = av1_nvdec_job_queued,
    .drain_worker = av1_nvdec_drain_worker,
-   .async_safe = true,
 };

@@ -293,9 +293,6 @@ static void check_high422(nv_driver* drv, VASurfaceID nv16, VASurfaceID p210)
 
 int main(void)
 {
-    CHECK(nv_h264_nvdec_ops.async_safe);
-    CHECK(nv_h264_new_nvdec_ops.async_safe);
-    CHECK(nv_h264_mspdec_ops.async_safe);
     check_workspace();
     check_state_finalize();
     static const uint32_t formats[] = {

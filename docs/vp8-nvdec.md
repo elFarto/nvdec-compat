@@ -51,6 +51,10 @@ pitch divided by 16 in `FrameStride`, and half-plane offsets in 256-byte
 units. Luma and chroma methods use the plane bases directly, so the
 descriptor's chroma top and frame offsets stay zero. Firmware status must
 report the full macroblock count. Other bitstream versions remain rejected.
+VP8 submission is asynchronous: each job owns its input workspace and pins
+the 64 KiB probability/history context, which NVDEC updates in submission
+order. No host worker is required. The RTX 5070 VA-API suite was rechecked
+with asynchronous submission enabled.
 
 VP8 availability is filtered by the 8-byte NVDEC capability table returned
 by `NV0080_CTRL_CMD_NVDEC_GET_CAPS`. Inspection of libnvcuvid shows that both

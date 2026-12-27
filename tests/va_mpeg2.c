@@ -241,6 +241,9 @@ static void check_assembly(nv_va_context *ctx)
         reject_picture = frame == 0;
         CHECK(vt.vaEndPicture(&va, context) ==
               (frame ? VA_STATUS_SUCCESS : VA_STATUS_ERROR_DECODING_ERROR));
+        if (frame) {
+            CHECK(vt.vaSyncSurface(&va, targets[0]) == VA_STATUS_SUCCESS);
+        }
         CHECK(ctx->decoder.coded.height == (frame ? 360 : 0));
         if (!frame) {
             void *info = NULL;
@@ -330,9 +333,9 @@ static void check_display_target(nv_va_context *ctx, nv_decoder_ops *ops)
     CHECK(surfaces[1]->writer_id == context && surfaces[1]->generation == generation + 2);
     CHECK(!surfaces[1]->decode && surfaces[1]->display == surfaces[1]->presentation);
     CHECK(surfaces[0]->decode && !surfaces[0]->display);
+    CHECK(vt.vaSyncSurface(&va, targets[1]) == VA_STATUS_SUCCESS);
 
-    /* The async path publishes pending state and retires on vaSyncSurface. */
-    ops->async_safe = true;
+    /* Submission publishes pending state and retires on vaSyncSurface. */
     unsigned before = retire_calls;
     CHECK(nv_va_submit_picture(ctx, pic) == VA_STATUS_SUCCESS);
     CHECK(retire_calls == before);
@@ -346,7 +349,6 @@ static void check_display_target(nv_va_context *ctx, nv_decoder_ops *ops)
     ops->plan = nvdec_plan_nv12;
     ops->decode = compare_any;
     ops->retire = fake_retire;
-    ops->async_safe = true;
     nv_surface *saved_display = pic->display_target;
     nv_surface *saved_target = pic->target;
     pic->display_target = NULL;
@@ -373,13 +375,11 @@ static void check_display_target(nv_va_context *ctx, nv_decoder_ops *ops)
     pic->refs[MPEG2_FORWARD] = NULL;
     pic->target = saved_target;
     pic->display_target = saved_display;
-    ops->async_safe = false;
 
     /* Error queries retire a pending write before reporting its error. */
     ops->plan = nvdec_plan_nv12;
     ops->decode = compare_any;
     ops->retire = fake_retire;
-    ops->async_safe = true;
     pic->display_target = NULL;
     pic->target = surfaces[2];
     pic->refs[0] = NULL;
@@ -405,7 +405,6 @@ static void check_display_target(nv_va_context *ctx, nv_decoder_ops *ops)
     ops->plan = nvdec_plan_nv12;
     ops->decode = compare_any;
     ops->retire = fake_retire;
-    ops->async_safe = true;
     pic->display_target = NULL;
     pic->target = surfaces[2];
     pic->refs[0] = NULL;
@@ -418,12 +417,10 @@ static void check_display_target(nv_va_context *ctx, nv_decoder_ops *ops)
     pending_teardown_retire = before + 1;
     pic->target = saved_target;
     pic->display_target = saved_display;
-    ops->async_safe = false;
 }
 
 static void check_mspdec_workspace(void)
 {
-    CHECK(nv_mpeg2_mspdec_ops.async_safe);
     /* R470.256.02 on GK104, MSVLD method 0x60c and MSPDEC setup +0x24. */
     static const struct {
         nv_dimensions coded;
@@ -548,7 +545,6 @@ int main(int argc, char **argv)
     fake.close = fake_close;
     fake.decode = compare_picture;
     fake.retire = fake_retire;
-    fake.async_safe = false;
     ctx->decoder.ops = &fake;
     if (argc > 1) {
         fixture(argv[1]);

@@ -747,5 +747,4 @@ const nv_decoder_ops nv_vp9_nvdec_ops = {
     .close = vp9_nvdec_close,
     .job_queued = vp9_nvdec_job_queued,
     .drain_worker = vp9_nvdec_drain_worker,
-    .async_safe = true,
 };

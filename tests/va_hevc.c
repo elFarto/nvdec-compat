@@ -496,7 +496,7 @@ int main(void) {
    };
    drv.profiles.frontend[NV_DECODE_CODEC_HEVC] = &nv_va_hevc_ops;
    drv.profiles.backend[NV_DECODE_CODEC_HEVC] = &nv_hevc_nvdec_ops;
-   CHECK(nv_hevc_nvdec_ops.codec == NV_DECODE_CODEC_HEVC && nv_hevc_nvdec_ops.async_safe);
+   CHECK(nv_hevc_nvdec_ops.codec == NV_DECODE_CODEC_HEVC);
    check_attributes(&drv);
 
    VASurfaceID ids[4], p010, p012, nv16, p210, p212, yuv444, s416_10, s416_12, nv24, p410, p412;

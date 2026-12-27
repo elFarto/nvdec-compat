@@ -576,62 +576,9 @@ VAStatus nv_va_submit_picture(nv_va_context* ctx, const nv_picture* pic) {
    if (dec->ops->job_queued) {
       dec->ops->job_queued(dec, job);
    }
-   if (dec->ops->async_safe) {
-      nv_job_unref(job);
-      job = NULL;
-      status = VA_STATUS_SUCCESS;
-      goto done;
-   }
-
-   /* Synchronous compatibility for backends that still need the host wait. */
-   int wait_rc = wait_job(job);
-   int result = 0;
-   if (wait_rc) {
-      bool copy_failed = false;
-      if (dec->copy) {
-         int copy_rc = nv_copy_cancel(dec->copy);
-         if (copy_rc) {
-            copy_failed = true;
-         }
-      }
-      nv_channel* queued[] = {dec->channel, dec->reconstruct, dec->present};
-      nv_decoder_cancel(dec, queued, 3);
-      if (copy_failed) {
-         dec->quarantined = true;
-      }
-      quarantine_job_input(job, dec);
-      if (dec->quarantined) {
-         if (nv_quarantine_add(ctx->drv, pic, &update.target, &update.display_target, &dec->guard)) {
-            dec->quarantined = false;
-         }
-      }
-      result = wait_rc == -ETIMEDOUT ? -ETIMEDOUT : -EIO;
-      job->state = NV_JOB_FAILED;
-      job->result = result;
-      publish_result(job, result);
-      nv_decoder_state_tail_clear(dec, job);
-      nv_job_registry_remove(&ctx->drv->jobs, job);
-      nv_job_unref(job);
-      job = NULL;
-      status = VA_STATUS_ERROR_DECODING_ERROR;
-      goto done;
-   }
-
-   result = job->retire ? job->retire(job) : 0;
-   job->result = result;
-   job->state = result ? NV_JOB_FAILED : NV_JOB_RETIRED;
-   publish_result(job, result);
-   if (!result) {
-      dec->coded = job->coded;
-   }
-   nv_decoder_state_tail_clear(dec, job);
-   nv_job_registry_remove(&ctx->drv->jobs, job);
    nv_job_unref(job);
    job = NULL;
-   if (result) {
-      NV_LOG(NV_LOG_ERROR, "retire %s: %s (%d)", dec->ops->name, rm_error_string(result), result);
-      status = VA_STATUS_ERROR_DECODING_ERROR;
-   }
+   status = VA_STATUS_SUCCESS;
 done:
    if (update_staged) {
       nv_finish_picture_locked(&update, false);

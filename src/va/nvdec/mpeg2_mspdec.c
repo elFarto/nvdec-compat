@@ -195,5 +195,4 @@ const nv_decoder_ops nv_mpeg2_mspdec_ops = {
     .reference_compatible = nv_decode_matching_reference,
     .decode = mpeg2_mspdec_decode,
     .close = nv_decoder_release,
-    .async_safe = true,
 };
