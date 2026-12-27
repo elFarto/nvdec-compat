@@ -132,40 +132,30 @@ egl_modifiers = executable('egl-modifiers', 'tests/egl_modifiers.c',
   ],
   build_by_default: false,
 )
-rm_sources = files(
+va_config = declare_dependency(
+  include_directories: [include_directories('src/va', 'src/va/va', 'src/common'), nv_headers],
+  compile_args: ['-D_GNU_SOURCE'],
+  dependencies: [dependency('libva'), dependency('libdrm'), dependency('threads')],
+)
+
+# Compile once. The module needs every object, including the libva entry point.
+# Tests and tools link only the archive members they reference.
+va_core = static_library('va-core',
   'src/va/rm/backend.c',
   'src/va/rm/channel.c',
   'src/va/rm/device.c',
   'src/va/rm/memory.c',
   'src/va/rm/profile.c',
+  'src/va/rm/decode_caps.c',
   'src/va/rm/semaphore.c',
   'src/va/rm/transport.c',
   'src/va/drm/layout.c',
-)
-rm_smoke = executable('rm-smoke', 'tests/rm_smoke.c', rm_sources,
-  include_directories: [include_directories('src/va', 'src/va/va', 'src/common'), headers, nv_headers],
-  c_args: ['-D_GNU_SOURCE'],
-  dependencies: [
-    dependency('libdrm'),
-    dependency('threads'),
-  ],
-  build_by_default: false,
-)
-
-presentation_sources = files(
   'src/va/video/plan.c',
   'src/va/video/presentation.c',
   'src/va/drm/device.c',
   'src/va/drm/dmabuf.c',
   'src/va/video/surface.c',
   'src/va/video/fence.c',
-  'src/va/rm/semaphore.c',
-  'src/va/rm/memory.c',
-  'src/va/rm/transport.c',
-  'src/va/drm/layout.c',
-)
-
-decoder_sources = files(
   'src/va/video/aux.c',
   'src/va/video/decoder.c',
   'src/va/video/input.c',
@@ -193,8 +183,6 @@ decoder_sources = files(
   'src/common/vp9_probs.c',
   'src/common/av1_cdf.c',
   'src/common/av1_grain.c',
-)
-va_sources = files(
   'src/common/bitreader.c',
   'src/va/va/decode/bitstream.c',
   'src/va/va/decode/mpeg2.c',
@@ -220,182 +208,44 @@ va_sources = files(
   'src/va/va/quarantine.c',
   'src/va/va/surface.c',
   'src/va/va/vtable.c',
-  'src/va/drm/device.c',
-  'src/va/rm/backend.c',
-  'src/va/rm/channel.c',
-  'src/va/rm/decode_caps.c',
-  'src/va/rm/device.c',
-  'src/va/rm/profile.c',
-) + presentation_sources + decoder_sources
-rm_timeout = executable('rm-timeout', 'tests/rm_timeout.c',
-  rm_sources, decoder_sources,
-  'src/va/va/gpu_select.c',
-  'src/va/video/surface.c', 'src/va/video/presentation.c', 'src/va/video/plan.c', 'src/va/video/fence.c',
-  'src/va/drm/device.c', 'src/va/drm/dmabuf.c',
-  include_directories: [include_directories('src/va', 'src/va/va', 'src/common'), headers, nv_headers],
-  c_args: ['-D_GNU_SOURCE'],
-  dependencies: [
-    dependency('libdrm'),
-    dependency('threads'),
-  ],
-  build_by_default: false,
+  dependencies: va_config,
+  pic: true,
 )
-rm_copy_local = executable('rm-copy-local', 'tests/rm_copy_local.c',
-  rm_sources, 'src/va/va/gpu_select.c',
-  include_directories: [include_directories('src/va', 'src/va/va', 'src/common'), headers, nv_headers],
-  c_args: ['-D_GNU_SOURCE'],
-  dependencies: [
-    dependency('libdrm'),
-    dependency('threads'),
-  ],
-  build_by_default: false,
-)
-alias_target('tools', egl_modifiers, rm_smoke, rm_timeout, rm_copy_local)
-va_driver = shared_module('nvidia_drv_video', va_sources,
-  include_directories: [include_directories('src/va', 'src/va/va', 'src/common'), nv_headers],
-  c_args: ['-D_GNU_SOURCE'],
-  dependencies: [
-    dependency('libva'),
-    dependency('libdrm'),
-    dependency('threads'),
-  ],
+va_driver = shared_module('nvidia_drv_video',
+  link_whole: va_core,
+  dependencies: va_config,
   name_prefix: '',
 )
 alias_target('va', va_driver)
+
+va_dep = declare_dependency(link_with: va_core, dependencies: va_config)
+rm_tools = []
+foreach name : ['rm-smoke', 'rm-timeout', 'rm-copy-local']
+  rm_tools += executable(name, 'tests/' + name.replace('-', '_') + '.c',
+    include_directories: headers,
+    dependencies: va_dep,
+    build_by_default: false,
+  )
+endforeach
+alias_target('tools', egl_modifiers, rm_tools)
+
 test('check-rm-profile', profile_check)
 test('rm-abi', abi)
-test('rm-layers', executable('rm-layers',
-  'tests/rm_layers.c', rm_sources, decoder_sources,
-  'src/va/video/surface.c', 'src/va/video/presentation.c', 'src/va/video/plan.c', 'src/va/video/fence.c', 'src/va/drm/device.c', 'src/va/drm/dmabuf.c',
-  include_directories: [include_directories('src/va', 'src/va/va', 'src/common'), headers, nv_headers],
-  c_args: ['-D_GNU_SOURCE'],
-  dependencies: [dependency('libdrm'), dependency('threads')],
+test('rm-layers', executable('rm-layers', 'tests/rm_layers.c',
+  include_directories: headers,
+  dependencies: va_dep,
   build_by_default: false,
 ))
-test('va-profiles', executable('va-profiles',
-  'tests/va_profiles.c', va_sources,
-  include_directories: [include_directories('src/va', 'src/va/va', 'src/common'), nv_headers],
-  c_args: ['-D_GNU_SOURCE'],
-  dependencies: [
-    dependency('libva'),
-    dependency('threads'),
-    dependency('libdrm'),
-  ],
-))
-test('va-mpeg4', executable('va-mpeg4',
-  'tests/va_mpeg4.c', va_sources,
-  include_directories: [include_directories('src/va', 'src/va/va', 'src/common'), nv_headers],
-  c_args: ['-D_GNU_SOURCE'],
-  dependencies: [
-    dependency('libva'),
-    dependency('threads'),
-    dependency('libdrm'),
-  ],
-))
-test('va-vc1', executable('va-vc1',
-  'tests/va_vc1.c', va_sources,
-  include_directories: [include_directories('src/va', 'src/va/va', 'src/common'), nv_headers],
-  c_args: ['-D_GNU_SOURCE'],
-  dependencies: [
-    dependency('libva'),
-    dependency('threads'),
-    dependency('libdrm'),
-  ],
-))
-test('va-h264', executable('va-h264',
-  'tests/va_h264.c', va_sources,
-  include_directories: [include_directories('src/va', 'src/va/va', 'src/common'), nv_headers],
-  c_args: ['-D_GNU_SOURCE'],
-  dependencies: [
-    dependency('libva'),
-    dependency('threads'),
-    dependency('libdrm'),
-  ],
-))
-test('va-hevc', executable('va-hevc',
-  'tests/va_hevc.c', va_sources,
-  include_directories: [include_directories('src/va', 'src/va/va', 'src/common'), nv_headers],
-  c_args: ['-D_GNU_SOURCE'],
-  dependencies: [
-    dependency('libva'),
-    dependency('threads'),
-    dependency('libdrm'),
-  ],
-))
-test('va-vp8', executable('va-vp8',
-  'tests/va_vp8.c', va_sources,
-  include_directories: [include_directories('src/va', 'src/va/va', 'src/common'), nv_headers],
-  c_args: ['-D_GNU_SOURCE'],
-  dependencies: [
-    dependency('libva'),
-    dependency('threads'),
-    dependency('libdrm'),
-  ],
-))
-test('va-vp9', executable('va-vp9',
-  'tests/va_vp9.c', va_sources,
-  include_directories: [include_directories('src/va', 'src/va/va', 'src/common'), nv_headers],
-  c_args: ['-D_GNU_SOURCE'],
-  dependencies: [
-    dependency('libva'),
-    dependency('threads'),
-    dependency('libdrm'),
-  ],
-))
-test('va-av1', executable('va-av1',
-  'tests/va_av1.c', va_sources,
-  include_directories: [include_directories('src/va', 'src/va/va', 'src/common'), nv_headers],
-  c_args: ['-D_GNU_SOURCE'],
-  dependencies: [
-    dependency('libva'),
-    dependency('threads'),
-    dependency('libdrm'),
-  ],
-))
-test('bitreader', executable('bitreader',
-  'tests/bitreader.c', 'src/common/bitreader.c',
-  include_directories: [include_directories('src/common')],
-  c_args: ['-D_GNU_SOURCE'],
-))
-test('va-gpu-select', executable('va-gpu-select',
-  'tests/va_gpu_select.c',
-  'src/va/va/gpu_select.c',
-  include_directories: [include_directories('src/va', 'src/va/va', 'src/common'), nv_headers],
-  c_args: ['-D_GNU_SOURCE'],
-))
-test('va-surfaces', executable('va-surfaces',
-  'tests/va_surfaces.c',
-  'src/va/va/surface.c', 'src/va/va/pool.c', presentation_sources,
-  include_directories: [include_directories('src/va', 'src/va/va', 'src/common'), nv_headers],
-  c_args: ['-D_GNU_SOURCE'],
-  dependencies: [
-    dependency('libva'),
-    dependency('libdrm'),
-    dependency('threads'),
-  ],
-))
-test('va-pools', executable('va-pools',
-  'tests/va_pools.c', va_sources,
-  include_directories: [include_directories('src/va', 'src/va/va', 'src/common'), nv_headers],
-  c_args: ['-D_GNU_SOURCE'],
-  dependencies: [
-    dependency('libva'),
-    dependency('libdrm'),
-    dependency('threads'),
-  ],
-))
-test('va-export', executable('va-export',
-  'tests/va_export.c',
-  'src/va/va/export_desc.c', presentation_sources,
-  include_directories: [include_directories('src/va', 'src/va/va', 'src/common'), nv_headers],
-  c_args: ['-D_GNU_SOURCE'],
-  dependencies: [
-    dependency('libva'),
-    dependency('libdrm'),
-    dependency('threads'),
-  ],
-))
-test('trace-kepler', executable('trace-kepler', 'tests/trace_kepler.c', link_with: trace_core))
+foreach name : [
+  'va-profiles', 'va-mpeg4', 'va-vc1', 'va-h264', 'va-hevc', 'va-vp8', 'va-vp9', 'va-av1',
+  'bitreader', 'va-gpu-select', 'va-surfaces', 'va-pools', 'va-export',
+]
+  test(name, executable(name, 'tests/' + name.replace('-', '_') + '.c',
+    dependencies: va_dep,
+    build_by_default: false,
+  ))
+endforeach
+test('trace-kepler', executable('trace-kepler', 'tests/trace_kepler.c', link_with: trace_core, build_by_default: false))
 test('trace-nvdec', find_program('python3'), args: files('tests/test_trace_vdpau.py'))
 runner_check = executable('check-test-runner',
   'tests/test_runner.c', 'src/compat/test_runner.c',
@@ -406,15 +256,9 @@ runner_check = executable('check-test-runner',
 test('test-runner', runner_check, timeout: 10)
 
 va_mpeg2 = executable('va-mpeg2',
-  'tests/va_mpeg2.c', 'src/compat/decode/mpeg2_ts.c', va_sources,
-  include_directories: [include_directories('src/va', 'src/va/va', 'src/common'), nv_headers],
-  c_args: ['-D_GNU_SOURCE'],
-  dependencies: [
-    dependency('libva'),
-    dependency('libdrm'),
-    dependency('threads'),
-    dependency('gstreamer-codecparsers-1.0'),
-  ],
+  'tests/va_mpeg2.c', 'src/compat/decode/mpeg2_ts.c',
+  dependencies: [va_dep, dependency('gstreamer-codecparsers-1.0')],
+  build_by_default: false,
 )
 test('va-mpeg2', va_mpeg2)
 foreach fixture : ['mpeg2-ip', 'mpeg2-ipb']

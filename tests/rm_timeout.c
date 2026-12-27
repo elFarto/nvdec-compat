@@ -12,6 +12,7 @@
 #include "rm/semaphore.h"
 #include "rm/transport.h"
 #include "video/decoder.h"
+#include "video/job.h"
 
 #define CHECK(cond)                                                        \
     do {                                                                   \
@@ -42,6 +43,7 @@ int main(void)
     rm_device *dev = NULL;
     rm_semaphore *stall = NULL;
     rm_semaphore *done = NULL;
+    nv_job *job = NULL;
     nv_decoder dec = {0};
     nv_decoder fresh = {0};
 
@@ -87,8 +89,15 @@ int main(void)
     nv_bindings bindings = { .output = NV_OUTPUT_DIRECT };
 
     printf("submitting stalled channel; waiting for timeout...\n");
-    int decode_rc = nvdec_submit(&dec, &writer, &bindings);
-    printf("nvdec_submit returned %d (%s), failed=%d opened=%d quarantined=%d\n",
+    job = nv_job_create();
+    CHECK(job);
+    CHECK_RC(nvdec_submit(&dec, &writer, &bindings, job));
+    int decode_rc = nv_fence_wait(&job->completion, 2000);
+    if (decode_rc) {
+        nv_channel *queued[] = {dec.channel};
+        nv_decoder_cancel(&dec, queued, 1);
+    }
+    printf("completion wait returned %d (%s), failed=%d opened=%d quarantined=%d\n",
            decode_rc, rm_error_string(decode_rc), dec.failed, dec.opened,
            dec.quarantined);
     CHECK(decode_rc == -ETIMEDOUT);
@@ -107,6 +116,7 @@ int main(void)
     rc = 0;
 
 out:
+    nv_job_unref(job);
     nv_decoder_close(&fresh);
     if (!dec.quarantined) {
         nv_decoder_close(&dec);
