@@ -197,3 +197,21 @@ The NV24/P410/P412 runs used the native block-linear vendor modifier for the
 zero-copy decode/presentation storage, imported as separate EGL layers and
 also compared through exact `vaGetImage` readback. The 398×258 fixtures cover
 both native P410 and planar Q416 output.
+
+## FFmpeg 8.1.4 surface negotiation
+
+The stock FFmpeg playback path on RTX 5070 / 620.85.02 identified the
+correct range extension profiles. The driver returned a codec-wide list
+of formats from `vaQuerySurfaceAttributes`. FFmpeg skipped unknown FourCCs
+and chose P010 for both 10-bit 4:2:2 and 10-bit 4:4:4. Those targets have
+the wrong chroma geometry, so the HEVC frontend rejected the picture with
+`VA_STATUS_ERROR_INVALID_SURFACE`. The 8-bit 4:4:4 control chose 444P and
+passed. Filtering the list by configuration could prevent incompatible
+choices but would not supply the missing client mappings.
+
+In a [local FFmpeg 8.1.4 experiment](ffmpeg/README.md#va-api-playback), adding P208 → NV16, P210 → P210,
+P212 → P212, P410 → P410 and P412 → P412 to the VA format tables in
+`libavcodec/vaapi_decode.c` and `libavutil/hwcontext_vaapi.c` enabled
+all five 4:2:2 and three high-depth 4:4:4 playback cases. With the test
+probe's FourCC substitutions disabled, all 344 displayed frames matched
+software exactly. This used the unchanged driver and a modified client.

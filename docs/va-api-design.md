@@ -877,6 +877,26 @@ first export without forcing a copy on every context teardown. If a codec
 needs transient state for synthesis, produce that output while the state
 is live or retain the required inputs independently.
 
+### Future option: additional presentation formats via the copy engine
+
+Stock FFmpeg 8.1.4 recognises `422H`, `Y210` and `Y212` for HEVC 4:2:2
+but lacks VA mappings for the native `P208`, `P210` and `P212` surfaces.
+Prefer native presentation when possible and keep native reconstruction
+for references. When a client requests another layout, the planner could
+queue a lossless copy into separate presentation storage.
+
+Start with `P208` to `422H`. Generalise the existing planar 4:4:4 copy
+to split interleaved UV at half the luma width. For packed `Y210` and
+`Y212`, first test whether two copy passes can write alternating luma
+and chroma components while `NO_WRITE` preserves the other components.
+Verify exact results on linear and block-linear destinations before
+advertising each conversion. Check playback and DRM PRIME export with
+unpatched FFmpeg and no test aliases.
+
+If masked writes work, consider `YUY2`, `UYVY`, `XYUV` and `Y412` as
+client needs arise. `Y410` requires bit packing beyond simple component
+remapping.
+
 ### Selection and class parameterisation
 
 Implementations are not keyed on a raw class ID or one enum per GPU generation.

@@ -396,6 +396,8 @@ The cause of the CUVID discrepancy remains open.
 
 ### Main Profile conformance check
 
+See the [FFmpeg patches and verification script](ffmpeg/vc1/README.md).
+
 For the observed differences, the RTX 5070 VA/EGL output agrees with
 [SMPTE ST 421:2013](https://pub.smpte.org/doc/st421/20131008-pub/).
 An isolated FFmpeg 8.1.4 software build with the following Main Profile

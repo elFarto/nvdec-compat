@@ -79,12 +79,14 @@ def verify(log, gpu, node):
 
 
 def ffmpeg(sample, codec, device):
+    # FFmpeg 8.1 can feed software frames to hwmap after falling back
+    # (e.g. H.264 High 4:2:2). Require VA frames before DRM export.
     decoder = {'mpeg2': 'mpeg2video'}.get(codec, codec)
     return [program('ffmpeg'), '-nostdin', '-v', 'error', '-xerror', '-abort_on', 'empty_output',
             '-init_hw_device', f'drm=out:{device}', '-filter_hw_device', 'out',
             '-hwaccel', 'vaapi', '-hwaccel_device', device, '-hwaccel_output_format', 'vaapi',
             '-c:v', decoder, '-i', str(sample), '-an',
-            '-vf', 'hwmap=mode=read,format=drm_prime', '-fps_mode', 'passthrough', '-f', 'null', '-']
+            '-vf', 'format=vaapi,hwmap=mode=read,format=drm_prime', '-fps_mode', 'passthrough', '-f', 'null', '-']
 
 
 def gstreamer(sample, codec, device, env, tmp):

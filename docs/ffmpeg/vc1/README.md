@@ -45,7 +45,7 @@ damaged packet during decode. All 129 frames requested by the FATE test
 were compared through EGL. The three BI pictures in bloodyback use the
 direct VA/EGL output, which agrees with software and differs from CUVID.
 
-See the [experiment notes](../../docs/vc1-nvdec.md#main-profile-conformance-check)
+See the [experiment notes](../../vc1-nvdec.md#main-profile-conformance-check)
 for the controls and coverage limits. Neither the mixed intra/inter AC
 special case nor chroma range clipping was isolated by these fixtures.
 

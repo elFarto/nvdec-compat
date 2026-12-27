@@ -230,6 +230,27 @@ does not report `VAProfileH264High10` or `VAProfileH264High422`; set
 not expose VA-API for H.264 4:2:2, so the High 4:2:2 fixtures use the direct
 VA-API client in `tests/va_h264_422_egl.c`.
 
+### FFmpeg 8.1.4 High 4:2:2 playback
+
+On RTX 5070 / 620.85.02, FFmpeg's `h264_slice.c` offers software pixel
+formats for 8/10-bit 4:2:2 without offering VA-API. The VA profile map also
+lacks High 4:2:2. With the original playback command, GDB showed the 8-bit
+software frame entering `hwmap` as yuv422p, followed by a fault in
+`av_frame_replace` from `hwmap_filter_frame`. The playback runner requires
+`format=vaapi` before `hwmap` so software fallback fails filter negotiation
+before reaching this path.
+
+An [experimental FFmpeg 8.1.4 build](ffmpeg/README.md#va-api-playback) added the VA candidate, profile and
+[semiplanar format mappings](hevc-nvdec.md#ffmpeg-814-surface-negotiation).
+The 8-bit inputs passed. The 10-bit input submitted four pictures but failed
+at surface sync. FFmpeg's PPS parser adds `6 * (bit_depth_luma - 8)` to
+`init_qp`. For this stream, `pic_init_qp_minus26` in the bitstream was
+−3 and FFmpeg passed +9. Subtracting the offset in the experimental VA
+adapter for 4:2:2 restored the syntax value used by the direct client.
+All 128 frames across the three clips then matched software through EGL
+with the VA driver unchanged. The experiment left the existing High 10
+4:2:0 convention alone.
+
 ### Display verification
 
 Run after generating the compatibility samples. FFmpeg needs the native

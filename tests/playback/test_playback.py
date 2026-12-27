@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from playback import browser_media, chrome_flags, environment, inventory, main, verify
+from playback import browser_media, chrome_flags, environment, ffmpeg, inventory, main, verify
 
 
 class Playback(unittest.TestCase):
@@ -30,6 +30,11 @@ class Playback(unittest.TestCase):
                 (va / 'av1-key.ivf').touch()
                 with self.assertRaises(ValueError):
                     inventory(build)
+
+    @patch('playback.program', return_value='ffmpeg')
+    def test_ffmpeg_requires_va_frames(self, _program):
+        cmd = ffmpeg(Path('h264-high422.mp4'), 'h264', '/dev/dri/renderD128')
+        self.assertEqual(cmd[cmd.index('-vf') + 1], 'format=vaapi,hwmap=mode=read,format=drm_prime')
 
     def test_browser_containers(self):
         with TemporaryDirectory() as directory:
