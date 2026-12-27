@@ -121,3 +121,37 @@ Inspect `meson-logs/playback.txt` and `meson-logs/playback.json` under the build
 directory when using `--logbase playback`. These smoke tests cannot rule out
 partial software fallback, dropped frames or pixel corruption. Keep using
 the codec-specific `tests/check-va-*.sh` scripts for exact output and cadence.
+
+## GStreamer 1.28.10 on RTX 5070
+
+The default `auto@128` run with NVIDIA 620.85.02 used the in-tree driver
+and the GStreamer `va` plugin. Reproduce it after generating the full
+inventory with `meson test -C "$b" --suite gstreamer --logbase gst-full`.
+
+Of 182 clips, 99 passed, 14 failed and 69 were skipped because the plugin
+had no VA decoder for MPEG-4 Part 2, H.263, VC-1 or WMV3. All AV1 (30),
+VP8 (11), VP9 (17) and MPEG-2 (3) clips passed, along with 26 of 32 H.264
+and 12 of 20 HEVC clips. A separate check confirmed EOS and matched sink
+buffer counts against `ffprobe -count_frames` for each passing clip
+(3,265 frames total).
+
+Two groups failed before the first `vaEndPicture` call.
+
+- `vah264dec` omitted High 10 and High 4:2:2 from its sink caps. Three
+  clips of each profile failed to link or negotiate.
+- `vah265dec` advertised the corresponding HEVC profiles but exposed only
+  NV12, P010_10LE, P012_LE and Y444 output formats. All five 4:2:2 and
+  three high-depth 4:4:4 clips failed output negotiation. The 8-bit 4:4:4
+  clip passed.
+
+The inventory run used `fakesink` before writable export was enabled.
+On `h264-high.mp4`, that sink still required `vaGetImage` for all 120
+frames after the change. Use `fakevideosink` for video metadata support
+and force `video/x-raw(memory:DMABuf)` to test DMA-BUF delivery.
+
+With [writable exports](va-api-design.md#writable-dma-buf-exports) enabled,
+the forced path delivered all 120 frames as DMA-BUF memory with NV12
+modifier `0x0300000000606011`. A libva trace showed 12 successful
+read/write exports with separate layers (flags `0x7`) and no
+`vaGetImage` calls. This checks buffer delivery without exercising client
+writes or verifying pixels.

@@ -23,7 +23,7 @@ typedef struct nv_picture_plan {
 
 /* Planning is allocation-free. Hold all input and output locks through finish. */
 int nv_surface_plan_decode(const nv_presentation_policy* policy, const nv_decoder* dec, const nv_picture* pic, nv_picture_plan* plan);
-int nv_surface_plan_export(const nv_presentation_policy* policy, const nv_surface* surface, bool write, nv_surface_plan* plan);
+int nv_surface_plan_export(const nv_presentation_policy* policy, const nv_surface* surface, nv_surface_plan* plan);
 
 /* Unchanged slots are borrowed. Changed slots hold provisional references
  * until the caller commits or discards the update. */

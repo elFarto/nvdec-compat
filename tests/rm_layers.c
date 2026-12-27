@@ -1125,7 +1125,7 @@ static int prepare_and_commit(const nv_presentation_policy *policy, const nv_dec
 static int prepare_export(const nv_presentation_policy *policy, nv_surface *surface)
 {
     nv_surface_plan plan;
-    int rc = nv_surface_plan_export(policy, surface, false, &plan);
+    int rc = nv_surface_plan_export(policy, surface, &plan);
     if (rc) {
         return rc;
     }
@@ -1256,7 +1256,7 @@ static int test_surface(void)
             CHECK_RC(nv_presentation_default(&policy, surface, &req));
             CHECK_RC(surface_storage_alloc(&dev, &req, &surface->decode));
             nv_surface_plan plan;
-            CHECK_RC(nv_surface_plan_export(&policy, surface, false, &plan));
+            CHECK_RC(nv_surface_plan_export(&policy, surface, &plan));
             CHECK(plan.presentation_action == NV_STORAGE_SHARE);
             CHECK_RC(prepare_export(&policy, surface));
         }
@@ -1331,7 +1331,7 @@ static int test_decode_plans(void)
     CHECK_RC(nv_presentation_default(&policy, pic.target, &tiled));
     nv_surface_plan export_plan;
     nv_picture_plan picture_plan;
-    CHECK_RC(nv_surface_plan_export(&policy, pic.target, false, &export_plan));
+    CHECK_RC(nv_surface_plan_export(&policy, pic.target, &export_plan));
     nv_surface_update cancelled;
     CHECK_RC(nv_surface_stage_locked(pic.target, &export_plan, &cancelled));
     CHECK(cancelled.presentation && !pic.target->presentation && !cancelled.decode);
@@ -1350,16 +1350,16 @@ static int test_decode_plans(void)
         .decode = &larger, .lock = PTHREAD_MUTEX_INITIALIZER,
     };
     pthread_mutex_lock(&view.lock);
-    CHECK_RC(nv_surface_plan_export(&policy, &view, false, &export_plan));
+    CHECK_RC(nv_surface_plan_export(&policy, &view, &export_plan));
     CHECK(export_plan.presentation_action == NV_STORAGE_SHARE);
     CHECK(export_plan.presentation.layout.width == 672 && export_plan.presentation.layout.height == 416);
     view.presentation = &larger;
-    CHECK_RC(nv_surface_plan_export(&policy, &view, false, &export_plan));
+    CHECK_RC(nv_surface_plan_export(&policy, &view, &export_plan));
     CHECK(export_plan.presentation_action == NV_STORAGE_KEEP);
     CHECK(export_plan.presentation.layout.width == 672 && export_plan.presentation.layout.height == 416);
     CHECK(larger.spec.layout.width == 704 && larger.spec.layout.height == 448);
     view.width = 705;
-    CHECK(nv_surface_plan_export(&policy, &view, false, &export_plan) == -ENOTSUP);
+    CHECK(nv_surface_plan_export(&policy, &view, &export_plan) == -ENOTSUP);
     pthread_mutex_unlock(&view.lock);
     pthread_mutex_destroy(&view.lock);
     uint32_t allocations = fake.alloc_count;

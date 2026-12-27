@@ -1,6 +1,7 @@
 #include "export.h"
 
 #include <errno.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <string.h>
 #include <unistd.h>
@@ -18,12 +19,6 @@ static VAStatus build_export(nv_driver* drv, nv_surface* surface, uint32_t mem_t
    if (separate == composed) {
       return VA_STATUS_ERROR_INVALID_PARAMETER;
    }
-   /* READ_WRITE includes WRITE_ONLY. Writable export is unsupported until
-    * presentation storage can be kept separate from reconstruction. */
-   bool write = (flags & VA_EXPORT_SURFACE_WRITE_ONLY) != 0;
-   if (write) {
-      return VA_STATUS_ERROR_UNIMPLEMENTED;
-   }
    uint32_t va_fourcc = nv_va_fourcc_from_drm(surface->fourcc);
    if (!va_fourcc) {
       return VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT;
@@ -40,7 +35,7 @@ static VAStatus build_export(nv_driver* drv, nv_surface* surface, uint32_t mem_t
       return lock_status;
    }
    nv_surface_plan plan;
-   int rc = nv_surface_plan_export(&drv->presentation, surface, false, &plan);
+   int rc = nv_surface_plan_export(&drv->presentation, surface, &plan);
    if (rc) {
       pthread_mutex_unlock(&surface->lock);
       return rc == -EIO ? VA_STATUS_ERROR_DECODING_ERROR : rc == -ENOTSUP ? VA_STATUS_ERROR_UNIMPLEMENTED : VA_STATUS_ERROR_ALLOCATION_FAILED;
@@ -95,6 +90,11 @@ static VAStatus build_export(nv_driver* drv, nv_surface* surface, uint32_t mem_t
             out->layers[i].pitch[p] = desc.layers[i].pitch[p];
          }
       }
+   }
+   /* READ_WRITE includes WRITE_ONLY. GStreamer also requests it for modifier probes. */
+   static atomic_flag warned = ATOMIC_FLAG_INIT;
+   if ((flags & VA_EXPORT_SURFACE_WRITE_ONLY) && !atomic_flag_test_and_set_explicit(&warned, memory_order_relaxed)) {
+      NV_LOG(NV_LOG_WARN, "writable DMA-BUF exports may share decoder reference storage. Client writes can corrupt subsequent decoded frames");
    }
    return VA_STATUS_SUCCESS;
 }

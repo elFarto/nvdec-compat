@@ -791,16 +791,15 @@ static void test_nv12_presentation(rm_device *dev)
             CHECK((spec.placement.memory_flags & RM_MEMORY_BLOCK_LINEAR) ==
                   (mode == NV_PRESENTATION_SAME_GPU ? RM_MEMORY_BLOCK_LINEAR : 0));
             CHECK(spec.layout.modifier == DRM_FORMAT_MOD_NVIDIA_BLOCK_LINEAR_2D(0, 1, 0, 6, 1));
-            nv_surface_plan plan;
-            CHECK(nv_surface_plan_export(&policy, &surface, true, &plan) == -ENOTSUP);
         } else {
             CHECK(policy.default_modifier == DRM_FORMAT_MOD_LINEAR);
             CHECK(spec.layout.image_kind == NV_IMAGE_LINEAR);
             CHECK(spec.layout.gob_height == 0);
             CHECK(spec.layout.modifier == DRM_FORMAT_MOD_LINEAR);
-            nv_surface_plan plan;
-            CHECK(nv_surface_plan_export(&policy, &surface, true, &plan) == -ENOTSUP);
         }
+        nv_surface_plan export_plan;
+        CHECK(nv_surface_plan_export(&policy, &surface, &export_plan) == 0);
+        CHECK(export_plan.presentation.layout.modifier == spec.layout.modifier);
     }
 
     info.gpu_id = 1;
@@ -841,7 +840,7 @@ static void test_nv12_presentation(rm_device *dev)
     surface.modifier_count = 2;
     surface.usage = NV_SURFACE_USAGE_DECODE | NV_SURFACE_USAGE_EXPORT;
     nv_surface_plan plan;
-    CHECK(nv_surface_plan_export(&policy, &surface, false, &plan) == 0);
+    CHECK(nv_surface_plan_export(&policy, &surface, &plan) == 0);
     CHECK(plan.presentation.layout.modifier == DRM_FORMAT_MOD_LINEAR);
     CHECK(plan.presentation_action == NV_STORAGE_ALLOCATE);
     surface.usage = NV_SURFACE_USAGE_EXPORT;

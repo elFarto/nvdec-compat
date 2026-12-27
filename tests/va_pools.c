@@ -129,7 +129,7 @@ int main(void)
     rm_device dev = {0};
     dev.profile.surface_fourccs = nv12_formats;
     dev.profile.surface_fourcc_count = 1;
-    nv_driver drv = { .rm = &dev };
+    nv_driver drv = { .rm = &dev, .export_lock = PTHREAD_MUTEX_INITIALIZER };
     struct VADriverVTable table;
     struct VADriverContext ctx = { .vtable = &table };
     nv_va_init_vtable(&ctx, &drv);
@@ -219,25 +219,6 @@ int main(void)
     CHECK(table.vaCreateContext(&ctx, config, 640, 360, 0, NULL, 0,
                                 &stale) == VA_STATUS_ERROR_INVALID_CONFIG);
     check_buffers(&ctx, context);
-
-    /* Writable export requests are rejected before any export resource is made. */
-    VASurfaceID export_surface;
-    CHECK(table.vaCreateSurfaces(&ctx, 640, 360, VA_RT_FORMAT_YUV420, 1,
-                                 &export_surface) == VA_STATUS_SUCCESS);
-    VADRMPRIME3SurfaceDescriptor export_desc;
-    CHECK(table.vaExportSurfaceHandle(&ctx, export_surface,
-                                      VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_3,
-                                      VA_EXPORT_SURFACE_WRITE_ONLY |
-                                      VA_EXPORT_SURFACE_COMPOSED_LAYERS,
-                                      &export_desc) ==
-          VA_STATUS_ERROR_UNIMPLEMENTED);
-    CHECK(table.vaExportSurfaceHandle(&ctx, export_surface,
-                                      VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_3,
-                                      VA_EXPORT_SURFACE_READ_WRITE |
-                                      VA_EXPORT_SURFACE_COMPOSED_LAYERS,
-                                      &export_desc) ==
-          VA_STATUS_ERROR_UNIMPLEMENTED);
-    CHECK(table.vaDestroySurfaces(&ctx, &export_surface, 1) == VA_STATUS_SUCCESS);
 
     /* Config and surface queries must both report the device capabilities. */
     CHECK(rm_decode_caps_resolve(5, NULL, 0, &caps) == 0);
@@ -393,6 +374,20 @@ int main(void)
           records[1].status == -1);
     CHECK(table.vaSyncSurface2(&ctx, error_surface, 0) ==
           VA_STATUS_ERROR_DECODING_ERROR);
+    /* Both writable modes reach decode error handling before hardware allocation. */
+    VADRMPRIME3SurfaceDescriptor export_desc;
+    CHECK(table.vaExportSurfaceHandle(&ctx, error_surface,
+                                      VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_3,
+                                      VA_EXPORT_SURFACE_WRITE_ONLY |
+                                      VA_EXPORT_SURFACE_COMPOSED_LAYERS,
+                                      &export_desc) ==
+          VA_STATUS_ERROR_DECODING_ERROR);
+    CHECK(table.vaExportSurfaceHandle(&ctx, error_surface,
+                                      VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_3,
+                                      VA_EXPORT_SURFACE_READ_WRITE |
+                                      VA_EXPORT_SURFACE_SEPARATE_LAYERS,
+                                      &export_desc) ==
+          VA_STATUS_ERROR_DECODING_ERROR);
     VASurfaceStatus error_status = VASurfaceDisplaying;
     CHECK(table.vaQuerySurfaceStatus(&ctx, error_surface, &error_status) ==
           VA_STATUS_SUCCESS);
@@ -461,6 +456,7 @@ int main(void)
     nv_va_pool_fini(&drv.buffers, nv_va_buffer_free);
     nv_va_pool_fini(&drv.configs, free);
     nv_va_surface_pool_fini(&drv.surfaces);
+    pthread_mutex_destroy(&drv.export_lock);
     pthread_mutex_destroy(&drv.lock);
     return 0;
 }

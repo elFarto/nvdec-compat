@@ -58,13 +58,9 @@ static int plan_presentation(const nv_presentation_policy* policy, const nv_surf
    return 0;
 }
 
-int nv_surface_plan_export(const nv_presentation_policy* policy, const nv_surface* surface, bool write, nv_surface_plan* plan) {
+int nv_surface_plan_export(const nv_presentation_policy* policy, const nv_surface* surface, nv_surface_plan* plan) {
    if (nv_surface_decode_failed(surface)) {
       return -EIO;
-   }
-   /* Writable export needs presentation storage separate from decode/display. */
-   if (write) {
-      return -ENOTSUP;
    }
    int rc = plan_presentation(policy, surface, plan);
    if (rc) {

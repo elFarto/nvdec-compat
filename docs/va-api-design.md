@@ -275,9 +275,25 @@ For linear output, allocate a separate presentation region on first export.
 Keep references in native VRAM. Copy the current generation if necessary,
 then update the same linear allocation on **every subsequent write** even
 when the client exports only once. Include the copy in surface completion
-and track its read of the native image. Support read-only presentation first.
-Reject writable export of a detached copy until write-back is defined.
+and track its read of the native image.
 Release the region with its surface after outstanding copies retire.
+
+### Writable DMA-BUF exports
+
+The driver accepts both `VA_EXPORT_SURFACE_WRITE_ONLY` and
+`VA_EXPORT_SURFACE_READ_WRITE` using the same presentation plan as a
+read-only export. [GStreamer](va-playback.md#gstreamer-12810-on-rtx-5070)
+requests read/write access even when probing modifiers. The driver warns
+once per process on the first successful writable export. A client write
+can corrupt later pictures if the decoder still uses the image as a
+reference. Writes to separate presentation storage do not update private
+reconstruction.
+
+The RM to NvKMS export path has no known way to restrict only the
+importer's GPU mappings while retaining decoder writes. Consider forcing
+separate presentation storage for writable exports in future. Account for
+exports before first decode and preserve any previously published DMA-BUF
+when separating reconstruction.
 
 ### Shared format database
 
