@@ -546,7 +546,7 @@ def main(app, route, variant, filename, module):
     device = f'/dev/dri/renderD{node}'
     match = VIDEO.fullmatch(filename)
     if not match:
-        raise ValueError(f'Unknown compat video {filename}')
+        raise ValueError(f'Unknown sample video {filename}')
     codec = match[1]
     sample = inventory(driver.parent).get(filename)
     if sample is None:

@@ -1,17 +1,19 @@
 # Direct MPEG-4 Part 2 decode and EGL import
 
-The compatibility suite decodes two generated 640×360 progressive 8-bit 4:2:0 elementary streams. The Simple Profile fixture has one I-VOP and 11 P-VOPs. The Advanced Simple Profile fixture has two I-VOPs, four P-VOPs and ten B-VOPs. The suite compares the native EGL rendering of every decoded picture in display order. [Fixture generator](../samples/gencompat.sh) · [MPEG-4 Part 2 implementation](../src/compat/decode/mpeg4.c)
+The former compatibility suite decoded two generated 640×360 progressive 8-bit
+4:2:0 elementary streams: a Simple Profile fixture with one I-VOP and 11
+P-VOPs, and an Advanced Simple Profile fixture with two I-VOPs, four P-VOPs
+and ten B-VOPs. The compatibility executable has been removed. The fixtures
+remain in `samples/compat` and the VA hardware check uses the broader set
+described under [Verification](#verification).
 
 ```sh
-meson setup build
-meson compile -C build
 meson compile -C build compat-samples
-./build/nvdec_compat
-
-# With VDPAU available on the local X display
-./samples/gencompat.sh --av1-variants --vdpau
-./build/nvdec_compat --vdpau-reference
+tests/check-va-mpeg4.sh build /dev/dri/renderD128
 ```
+
+`./samples/gencompat.sh --av1-variants --vdpau` still generates the fixtures
+and historical VDPAU references on a working VDPAU display.
 
 ## Pascal and Blackwell traces
 
@@ -38,7 +40,7 @@ Both captures use the same reference relationships. The Advanced Simple sequence
 
 ## NV12 layout and results
 
-The direct path selects KBL and two GOBs per block, with current and reference layout fields set to zero. Bind luma and chroma methods to the same surface base and set the chroma offset in the descriptor. Export each displayed allocation through DRM PRIME and import as NV12 with the device-specific modifier above, a 640-byte pitch per plane and UV at `0x3c000`. The exact same VRAM serves as the reconstruction, reference and EGL image. [DRM export](../src/compat/dmabuf.c) · [EGL comparison](../src/compat/dmabuf_display.c)
+The direct path selects KBL and two GOBs per block, with current and reference layout fields set to zero. Bind luma and chroma methods to the same surface base and set the chroma offset in the descriptor. Export each displayed allocation through DRM PRIME and import as NV12 with the device-specific modifier above, a 640-byte pitch per plane and UV at `0x3c000`. The exact same VRAM serves as the reconstruction, reference and EGL image. [DRM export](../src/va/drm/dmabuf.c) · [EGL comparison](../tests/va_mpeg2_egl.c)
 
 Both GPUs matched their own VDPAU references with zero differing RGB pixels in all 28 frames. The Simple fixture used two EGL imports and Advanced Simple used three. The NV12 reference files from the two machines matched byte for byte. On the GTX 1060, VDPAU also produced identical NV12 bytes from `DX50` and `XVID` AVI remuxes of the Advanced Simple stream. Those remuxes preserve the elementary stream and do not exercise packed DivX syntax. The FFmpeg software reference uses its Xvid IDCT. Both fixtures had a maximum rendered RGB channel delta of 6 against software with a limit of 8. A separate Advanced Simple encode at quantizer 4 matched VDPAU exactly but showed isolated larger differences against software on B-VOPs. The software tolerance is specific to the generated regression streams.
 
@@ -46,7 +48,7 @@ The implemented subset covers coded rectangular I/P/B VOPs with H.263 quantizati
 
 ## Kepler on R470
 
-The [GTX 760 trace](nvdec-compat.md#gtx-760-trace-on-r470) uses the split MSVLD/MSPDEC engines for the same Simple and Advanced Simple fixtures. The [Kepler path](../src/compat/decode/mpeg4_kepler.c) submits the compact MSVLD BSP header with macroblock-padded dimensions and the MSPDEC descriptor at method `0x710`. MSVLD uses setup methods `0xe00` through `0xe14` with a `0xe1200`-byte ring and a `0x400`-byte bucket. MSPDEC uses the shared `0x700`/`0x710`/`0x714`/`0x718`/`0x71c`/`0x720`/`0x724` sequence and binds destination, forward and backward surfaces at `0x72c`, `0x730` and `0x734`.
+The [GTX 760 trace](rm-tracer.md#gtx-760-trace-on-r470) uses the split MSVLD/MSPDEC engines for the same Simple and Advanced Simple fixtures. The [Kepler path](../src/va/nvdec/mpeg4_mspdec.c) submits the compact MSVLD BSP header with macroblock-padded dimensions and the MSPDEC descriptor at method `0x710`. MSVLD uses setup methods `0xe00` through `0xe14` with a `0xe1200`-byte ring and a `0x400`-byte bucket. MSPDEC uses the shared `0x700`/`0x710`/`0x714`/`0x718`/`0x71c`/`0x720`/`0x724` sequence and binds destination, forward and backward surfaces at `0x72c`, `0x730` and `0x734`.
 
 The compact descriptor maps the public fields directly: strides and plane offsets, `trd`/`trb`, motion-vector range, rounding, picture type and flags. The trace also supplies the constant `+0x2c = 0x5a000` and `+0x30 = 0x2d0` words, named `unknown1` and `unknown2` until their meaning is established. The path shares the three-surface display-order comparison with the modern decoder and waits before comparing surfaces. On the GTX 760 with R470.256.02, the I/P fixture matched VDPAU exactly. The I/P/B fixture differed by one NV12 byte with an absolute delta of 3 across 16 frames. This occurred with both the original segmented and corrected contiguous MSVLD stream descriptors. Both fixtures passed the standard FFmpeg comparison.
 
@@ -56,7 +58,7 @@ The [VA frontend](../src/va/va/decode/mpeg4.c) accepts Simple and Advanced Simpl
 
 The [NVDEC backend](../src/va/nvdec/mpeg4_nvdec.c) keeps co-located data in decoder-owned VRAM across bitstream reallocations. It reserves three history units per macroblock column and budgets 256 bytes per macroblock with an even row count for co-located data. This is a conservative allocation, and the minimum has not been established. Native presentation shares the NV12 reconstruction allocation. Both MPEG-4 backends submit asynchronously: the input mapping is job-owned, the auxiliary allocation holding scratch, history and co-located data is pinned by each job, and the NVDEC or MSPDEC reconstruction channel consumes submissions in order. No host worker is needed because the host does not update those auxiliary buffers.
 
-The [Kepler backend](../src/va/nvdec/mpeg4_mspdec.c) shares the [compact descriptors](../src/common/msvld_mpeg4.h) with compat. The split path uses a 1024-byte MSVLD bucket and separate MSPDEC history. The co-located allocation uses 192 bytes per macroblock with an even row count, rounded up to 256 bytes, following R470 libnvcuvid at 0x1dc10. The two unknown descriptor fields are set to twice that aligned size in bytes and the size in 256-byte units, respectively. These formulas reproduce the 640×360 trace and passed the other tested sizes. Their exact meanings remain uncertain. MSPPP weaves the reconstructed fields into block-linear NV12 on the same GPU or pitch-linear NV12 for linear destinations. Neither backend deinterlaces the picture.
+The [Kepler backend](../src/va/nvdec/mpeg4_mspdec.c) shares the [compact descriptors](../src/common/msvld_mpeg4.h) through `src/common`. The split path uses a 1024-byte MSVLD bucket and separate MSPDEC history. The co-located allocation uses 192 bytes per macroblock with an even row count, rounded up to 256 bytes, following R470 libnvcuvid at 0x1dc10. The two unknown descriptor fields are set to twice that aligned size in bytes and the size in 256-byte units, respectively. These formulas reproduce the 640×360 trace and passed the other tested sizes. Their exact meanings remain uncertain. MSPPP weaves the reconstructed fields into block-linear NV12 on the same GPU or pitch-linear NV12 for linear destinations. Neither backend deinterlaces the picture.
 
 Both paths accept MPEG quantization and convert VA matrices from zigzag to raster order. The context retains each matrix after a successful submission. The VOP header includes field order and alternate scan when interlaced. The reconstructed header and firmware descriptor both use the original picture type, as seen in the R620 CUVID trace.
 
@@ -94,7 +96,7 @@ Damaged-stream checks run separately from the pixel comparisons:
 
 ### Verification
 
-Run the [EGL check](../tests/check-va-mpeg4.sh) after generating the compat samples. It needs Python 3 and FFmpeg with the libxvid encoder.
+Run the [EGL check](../tests/check-va-mpeg4.sh) after generating the test samples. It needs Python 3 and FFmpeg with the libxvid encoder.
 
 ```sh
 tests/check-va-mpeg4.sh build /dev/dri/renderD128

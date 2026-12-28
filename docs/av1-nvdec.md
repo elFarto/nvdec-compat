@@ -13,7 +13,7 @@ ffmpeg -v error -c:v libdav1d -i key.ivf -frames:v 1 -pix_fmt nv12 -f rawvideo d
 cmp cuvid.nv12 dav1d.nv12
 ```
 
-Use [rmtrace](../src/compat/trace/rmtrace.c) on the CUVID run to collect the RM memory handles and GPU mappings. A GDB breakpoint at the entry to `cuvidMapVideoFrame64` stops after the AV1 decode submission and before CUVID prepares the pitch-linear output. Dump the readable `/dev/nvidiactl` mappings at that point. Join each explicit `RM_MAP_MEMORY` call to the following `mmap` and to `RM_MAP_MEMORY_DMA` by client and memory handle. Find the video pushbuffer by scanning for the application and control packet pair below. Compare the captured input stream against the IVF packet and the descriptor against the firmware header before replaying. The trace was used to discover the command stream. No CUDA or CUVID calls were used during replay.
+Use [rmtrace](../src/trace/rmtrace.c) on the CUVID run to collect the RM memory handles and GPU mappings. A GDB breakpoint at the entry to `cuvidMapVideoFrame64` stops after the AV1 decode submission and before CUVID prepares the pitch-linear output. Dump the readable `/dev/nvidiactl` mappings at that point. Join each explicit `RM_MAP_MEMORY` call to the following `mmap` and to `RM_MAP_MEMORY_DMA` by client and memory handle. Find the video pushbuffer by scanning for the application and control packet pair below. Compare the captured input stream against the IVF packet and the descriptor against the firmware header before replaying. The trace was used to discover the command stream. No CUDA or CUVID calls were used during replay.
 
 ## Firmware inputs for the first keyframe
 
@@ -80,11 +80,11 @@ The direct keyframe tests use GStreamer's AV1 codec parser to read IVF packets, 
 
 For each moving fixture, the parser produces 26 coded pictures and 24 display events. Six display events use `show_existing_frame` and resolve to an earlier reconstruction without a new picture submission. The planner follows the eight refresh slots, seven named references, primary reference, and the CDF state saved by each picture. For frames that start from defaults it selects the quantizer category from `base_q_idx`. The default selection and subsequent CDF update follow the AV1 decoding process. [AV1 specification, default coefficient CDF selection](https://aomediacodec.github.io/av1-spec/av1-spec.pdf#page=170)
 
-Each moving fixture selects default category 2 six times and category 3 twice. In the checked-in `libvdpau_nvidia.so` build (SHA-256 `88693ff5908cb3010e7927061077ac8580dded9374ba5b4b96ad35dce690d210`), the CPU initialization helper at ELF offset `0x53d80` writes a packed `0x3000`-byte NVDEC CDF image from a quantizer input. Its outputs change at 21, 61 and 121. Running that helper offline with quantizer input 61 reproduces `av1-key.cdf` byte for byte. Input 121 produces `av1-default-q3.cdf` (SHA-256 `2c0c9c2a605568c18c41c62f31e5b60347912cb546e674e2fe0593a551078465`). The compatibility decoder selects the seed from the parsed quantizer category and reads the packed fixture directly. It does not load the NVIDIA userspace library. The added 10-bit keyframe with base quantizer 220 validates the category-3 table against dav1d.
+Each moving fixture selects default category 2 six times and category 3 twice. In the checked-in `libvdpau_nvidia.so` build (SHA-256 `88693ff5908cb3010e7927061077ac8580dded9374ba5b4b96ad35dce690d210`), the CPU initialization helper at ELF offset `0x53d80` writes a packed `0x3000`-byte NVDEC CDF image from a quantizer input. Its outputs change at 21, 61 and 121. Running that helper offline with quantizer input 61 reproduces `av1-key.cdf` byte for byte. Input 121 produces `av1-default-q3.cdf` (SHA-256 `2c0c9c2a605568c18c41c62f31e5b60347912cb546e674e2fe0593a551078465`). The former compatibility decoder selected the seed from the parsed quantizer category and read the packed fixture directly. The VA backend uses the same tables compiled into [src/common/av1_cdf.c](../src/common/av1_cdf.c) and does not load the NVIDIA userspace library. The added 10-bit keyframe with base quantizer 220 validates the category-3 table against dav1d.
 
 ## Direct inter-picture submission
 
-The direct compatibility suite decodes both moving IVF fixtures on the RTX 5070 with driver 615.78.08. Each run submits 26 coded pictures and compares 24 displayed pictures byte for byte against dav1d. Six display events in each fixture reuse an existing reconstruction without another submission. Hidden pictures are retained for prediction and are compared when the stream asks to display them.
+The former direct compatibility suite decoded both moving IVF fixtures on the RTX 5070 with driver 615.78.08. Each run submits 26 coded pictures and compares 24 displayed pictures byte for byte against dav1d. Six display events in each fixture reuse an existing reconstruction without another submission. Hidden pictures are retained for prediction and are compared when the stream asks to display them.
 
 - Luma and chroma methods for slots 0–6 bind the seven named references. Slot 8 binds the new reconstruction. Decode order follows the stream, and output follows `show_frame` and `show_existing_frame`.
 - Each reconstruction keeps separate CDF, temporal motion-vector and segmentation buffers. The CDF read address selects a default seed or the saved output identified by the parser's CDF lineage. The CDF write address is distinct from the read address. Segmentation reads use the primary reference's saved map. If segmentation is enabled and a frame inherits the map without updating it, the reconstruction retains the prior map's identity. The segmentation fixture uses libaom variance AQ to exercise these bindings with active segmentation. The NVDEC descriptor stores the magnitude of a negative ALT_Q delta in the feature table and sets the corresponding bit in `segment_quant_sign`.
@@ -126,7 +126,7 @@ monochrome inputs. The backend in [src/va/nvdec/av1_nvdec.c](../src/va/nvdec/av1
 keeps persistent CDF, temporal motion-vector and segmentation buffers per
 reconstruction in decoder auxiliary memory, while per-frame descriptor,
 filter, stream and scratch buffers remain in the reusable job mapping. It
-follows the compatibility path for reference bindings, the seven active
+uses the same reference-binding scheme: the seven active
 references, primary-reference state inheritance, temporal motion-field
 projection, skip mode, segmentation, loop restoration, global motion and
 multi-tile records. Blackwell uses the two-word non-incrementing address
@@ -167,11 +167,11 @@ pins that surface as the display target; otherwise the planner keeps a
 private grain-free reconstruction for prediction and writes the grained image
 into the target's presentation. Slot 8 and references use the clean image,
 while the display luma/chroma methods bind the grained output. The same
-synthesis code remains used by the compatibility decoder.
+synthesis code was used by the former compatibility decoder.
 
 All four AV1 default coefficient CDF categories are shared in
 [src/common/av1_cdf.c](../src/common/av1_cdf.c). Categories 2 and 3 match the
-checked-in compatibility fixtures; categories 0 and 1 match the CPU helper in
+checked-in test fixtures; categories 0 and 1 match the CPU helper in
 `libvdpau_nvidia.so` 620.85.02. `show_existing_frame` remains expanded by the
 client (FFmpeg) into a display of a retained surface, matching the other VA
 consumers.

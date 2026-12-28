@@ -28,7 +28,7 @@ bars() {
 require_compat() {
     name=$1
     if [ ! -f "$compat/$name" ]; then
-        echo "missing compat sample: $compat/$name (run samples/gencompat.sh first)" >&2
+        echo "missing test sample: $compat/$name (run samples/gencompat.sh first)" >&2
         exit 1
     fi
 }
@@ -60,7 +60,7 @@ require_compat vp9-inter-12bit.ivf
 require_compat av1-inter-10bit.ivf
 require_compat vc1-ip.vc1
 
-# Remux the short compat fixtures into containers a browser can open.
+# Remux the short test fixtures into containers a browser can open.
 "$ffmpeg" -nostdin -y -v error -xerror -f ivf -i "$compat/vp8-ip.ivf" -c:v copy "$videos/vp8-8.webm"
 "$ffmpeg" -nostdin -y -v error -xerror -f ivf -i "$compat/vp9-inter-12bit.ivf" -c:v copy "$videos/vp9-12.webm"
 "$ffmpeg" -nostdin -y -v error -xerror -f ivf -i "$compat/av1-inter-10bit.ivf" -c:v copy -movflags +faststart "$videos/av1-10-main10.mp4"

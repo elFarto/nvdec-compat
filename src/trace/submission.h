@@ -3,7 +3,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "../kepler.h"
+#include "kepler.h"
 const char *video_class_name(uint32_t cls);
 void submission_snapshot(unsigned status);
 void submission_after_map(unsigned status);

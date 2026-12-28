@@ -37,7 +37,7 @@ failed. The issue can occur with a single VRAM allocation without CUDA.
 
 ## Test conditions
 
-An isolated build of the compatibility suite used one VRAM DMA-BUF per
+An isolated build of the former compatibility suite used one VRAM DMA-BUF per
 reconstruction for NVDEC, references and native EGL import. It also routed
 MPEG-2 and moving AV1 through the native comparator. Both planes used the
 same fd, pitch and modifier. The experiment used generous padding to
@@ -47,7 +47,7 @@ and UV offset `0x28000`. P010 and P012 used 576 bytes per row and offset
 macroblock-aligned descriptor width. HEVC had a 288-wide coded picture
 with a right conformance crop.
 
-The [EGL comparator](../src/compat/dmabuf_display.c) sampled native YUV and a
+The former compatibility EGL comparator sampled native YUV and a
 linear reference with the same color hints. Every passing run matched all
 295 displayed frames at rounded 8-bit RGB precision. This checks display
 layout and does not certify every low bit of P010 or P012.

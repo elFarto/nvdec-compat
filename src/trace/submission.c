@@ -16,12 +16,12 @@
 #include <string.h>
 #include <sys/uio.h>
 #include <unistd.h>
-#include "../rm_channel_580.h"
+#include "rm_channel_580.h"
 #include <class/cl0080.h>
 #include <class/cla06c.h>
 #include <class/clc06f.h>
 #include <class/clca6f.h>
-#include "../nvdec_classes.h"
+#include "nvdec_classes.h"
 #include <classes/video/clc9b0.h>
 #include <classes/video/nvdec_drv.h>
 

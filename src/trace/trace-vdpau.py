@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Bundle the compatibility report and headless NVDEC captures in one archive."""
+"""Bundle GPU inventory and headless NVDEC captures in one archive."""
 import argparse
 from dataclasses import dataclass
 import os
@@ -35,7 +35,7 @@ class GPU:
 
 
 def inventory(report, minor):
-    # Only accept complete device records from nvdec_compat.
+    # Only accept complete device records from rmtrace-info.
     matches = re.findall(r"^GPU (\d+) ([0-9a-f]+:[0-9a-f]{2}:[0-9a-f]{2}\.\d) "
                          r"\[[0-9a-f]+:[0-9a-f]+\] id=[0-9a-f]+ rm-instance=(\d+) ", report, re.M)
     return [GPU(int(number), pci, int(instance)) for number, pci, instance in matches
@@ -162,17 +162,14 @@ def collect(args, videos, tracer, stream):
     with tempfile.TemporaryDirectory(prefix="nvdec-trace-") as temp:
         root = Path(temp).resolve()
         report = root / "report.txt"
-        command = [tracer.parent / "nvdec_compat", "--samples", args.samples, "--verbose",
-                   "--timeout", str(args.test_timeout)]
-        if args.info_only:
-            command.append("--info-only")
+        command = [tracer.parent / "rmtrace-info"]
         if args.minor is not None:
             command.extend(["--minor", str(args.minor)])
         report_status = run(command, report, args.report_timeout)
         report_text = report.read_text(errors="replace")
         print(report_text, end="", flush=True)
         summary = [f"client={args.client} backend={args.backend} max_frames={args.frames} "
-                   f"timeout_seconds={args.timeout} test_timeout_seconds={args.test_timeout} "
+                   f"timeout_seconds={args.timeout} "
                    f"report_timeout_seconds={args.report_timeout} report_exit={report_status}"]
         gpus = inventory(report_text, args.minor)
         selected = targets(args, gpus, tracer, root, summary)
@@ -210,15 +207,16 @@ def main():
     parser.add_argument("--client", choices=("ffmpeg", "mpv"), default="ffmpeg")
     parser.add_argument("--frames", type=positive, default=16, help="output frames per video (16)")
     parser.add_argument("--timeout", type=positive, default=60, help="seconds per trace client (60)")
-    parser.add_argument("--test-timeout", type=positive, default=30, help="seconds per compatibility test (30)")
+    parser.add_argument("--test-timeout", type=positive, default=30,
+                        help="ignored; retained for compatibility with older scripts")
     parser.add_argument("--report-timeout", type=positive, default=1200,
-                        help="seconds for the entire compatibility report (1200)")
+                        help="seconds for the GPU inventory command (1200)")
     parser.add_argument("--minor", type=int, help="select /dev/nvidiaN for the report and trace")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--info-only", action="store_true",
-                      help="collect inventory without rerunning compatibility tests")
+                      help="ignored; retained for compatibility with older scripts")
     mode.add_argument("--full-report", action="store_true",
-                      help="include enabled compatibility tests (default)")
+                      help="ignored; retained for compatibility with older scripts")
     parser.add_argument("--samples", type=Path, default=Path("samples/compat"),
                         help="fixture directory (default samples/compat)")
     parser.add_argument("videos", type=Path, nargs="*", help="local files, default all fixture videos")

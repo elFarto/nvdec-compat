@@ -39,7 +39,6 @@
 /nvdec_preview
 /samples/smptebars_mpeg2.ts
 /samples/testsrc2_mpeg2.ts
-/src/nvdec_compat
 /src/*.o
 /src/*.d
 /samples/compat/*.ts

@@ -23,15 +23,15 @@ apply to the fixture sizes and features in the [coverage matrix](nvdec-codec-cov
 
 | Decision | GP106 on 580.196.11 | GB205 on 615.78.08 | Selection |
 |---|---|---|---|
-| GPU name control size | 132 | 68 | Driver ABI in [report.c](../src/compat/report.c) |
-| Channel allocation bytes | `0x170` | `0x178` | Driver ABI in [rm_channel_580.h](../src/compat/rm_channel_580.h) |
-| USERD ownership and work notification | C06F maps channel USERD and publishes GPPut | CA6F allocates USERD, publishes GPPut and writes a C661 token | FIFO class in [channel.c](../src/compat/channel.c) |
+| GPU name control size | 132 | 68 | ABI probe in [rm_abi.c](../tests/rm_abi.c) |
+| Channel allocation bytes | `0x170` | `0x178` | Driver ABI in [channel.c](../src/va/rm/channel.c), tracer layout in [rm_channel_580.h](../src/trace/rm_channel_580.h) |
+| USERD ownership and work notification | C06F maps channel USERD and publishes GPPut | CA6F allocates USERD, publishes GPPut and writes a C661 token | FIFO class in [channel.c](../src/va/rm/channel.c) |
 | Initial host fence | C06F SEMAPHOREA–D | CA6F SEM_ADDR_LO–SEM_EXECUTE | FIFO class, once per channel |
 | Native NV12 layout byte | 0 | 9 | Decoder class, HEVC `reserved6` and VP9 `reserved5` |
 | Intra-top and `0x4dc` scratch bindings | Omitted | Both bound | Decoder class, HEVC and VP9 |
 | Host-parsed VP9 setup byte `0x108` | 0 | 6 | Decoder class |
-| VP9 firmware parser experiments | Disabled | Enabled on moving single-tile streams | Verified decoder path |
-| Additional test coverage | Common suite | VP8, AV1 and VP9 Profile 2 | Separate test flags in [rm_profile.h](../src/compat/rm_profile.h) |
+| VP9 firmware parser experiments | Disabled | Enabled on moving single-tile streams | Historical compatibility path; the VA driver uses the host parser |
+| Additional test coverage | Common suite | VP8, AV1 and VP9 Profile 2 | Historical compatibility-suite test flags; the current driver covers all profiles dynamically |
 | Two-GOB NV12 modifier | `0x03000000004fe011` | `0x0300000000606011` | DRM GET_DEV_INFO at runtime |
 
 [Profile selection](#profile-selection) checks driver ABI support separately
@@ -39,20 +39,21 @@ from the advertised channel and decoder classes. The tables above describe
 live tests. The [Ampere profile](#ampere-rtx-3090-trace) is based on a
 third-party capture and still needs a direct hardware run.
 
-All eight codec source files use [channel_submit_picture](../src/compat/channel.c).
-It appends one six-word NVDEC release to the command slot, publishes the
-GPFIFO entry and waits for the supplied value at fence offset `0x40`.
-The suite allows one outstanding picture. That wait protects descriptor and
-stream reuse, so the MPEG-1/2 path can omit the vendor's separate slot acquire
-and release. A pipelined implementation must track each slot until the GPU
+The former compatibility suite used one serial channel submission per codec.
+It appended one six-word NVDEC release to the command slot, published the
+GPFIFO entry and waited for the supplied value at fence offset `0x40`. It
+allowed one outstanding picture, protecting descriptor and stream reuse, so
+the MPEG-1/2 path could omit the vendor's separate slot acquire and release.
+The current driver in [channel.c](../src/va/rm/channel.c) submits asynchronously
+and tracks ring entries until their release point completes. A pipelined implementation must track each slot until the GPU
 has finished reading it. Presentation and prediction can retain a surface longer.
 
 Two experiments distinguish scratch placement from firmware inputs.
 The [HEVC](hevc-nvdec.md) tests pass with the same larger scratch regions
 on both GPUs. Clearing [VP9](vp9-nvdec.md) byte `0x108` on Blackwell
 passed six fixtures but corrupted the multi-tile stream. Keep that byte
-class-specific. The [profile checks](../tests/rm_profile.c) exercise both
-USERD ownership modes on both wire layouts without a GPU. Only the two
+class-specific. The [RM layout checks](../tests/rm_layers.c) exercise both USERD ownership
+modes and the channel wire layouts without a GPU. Only the two
 combinations in the table have been run on hardware.
 
 ## GTX 1060 6GB hardware results
@@ -83,14 +84,47 @@ engines and NVDEC0 (0x13) with capBits `0100000002000000`.
   images. P016, YUV444 and S416 were unadvertised and returned EGL_BAD_MATCH.
   This probe checks import only. The MPEG-2 tests below check actual pixels.
 
+## NVIDIA decode with Intel EGL (former compatibility mode)
+
+The removed compatibility tester had an opt-in `--interop RENDER_NODE` mode
+for the two 640×360 MPEG-2 streams on GP106 with 580.196.11. It required the
+C06F/C2B0 profile, class C1B5 and COPY0, matched the requested node to an EGL
+device and printed its GL renderer. On Intel HD Graphics 4600, Mesa advertised
+linear NV12 and two Intel modifiers. A direct import of the GTX 1060
+reconstruction with NVIDIA modifier `0x03000000004fe011` failed; that did not
+establish whether Intel could access the underlying VRAM independently of the
+layout.
+
+1. NVDEC wrote block-linear NV12 in VRAM. All decoder references stayed there.
+2. A second C06F FIFO shared the decoder GPU address space. Its [Pascal copy
+   engine](../open-gpu-doc/classes/dma-copy/clc1b5.h) read two-GOB-high blocks
+   and wrote pitched system memory. Both planes had 640-byte pitch. UV began at
+   byte `0x3c000` (row 384), on a block boundary. One 640-byte × 564-row launch
+   covered padded luma and 180 chroma rows.
+3. The tester exported that RM allocation once through NVKMS and PRIME. Intel
+   imported the same fd for both planes with offsets 0 and `0x3c000` and
+   `DRM_FORMAT_MOD_LINEAR` on each. Neither video buffer was CPU mapped.
+4. The host waited for NVDEC completion before copying in display order and
+   for a flushed copy-engine semaphore before drawing. Intel GLES compared the
+   image with an independently imported reference in an offscreen pbuffer.
+   Reading the comparison result completed sampling before reuse. An
+   asynchronous client would need to signal when it had finished with each
+   output buffer. The test did not rely on implicit DMA-BUF fences.
+
+Both streams passed on the HD 4600 with 36 copies and one video import each.
+All 72 rendered frames matched VDPAU with zero RGB delta, including 23 B
+pictures. The comparison measured rendered colors. The VA-API driver now
+handles cross-GPU and linear presentation through the copy engine described
+in [the VA design](va-api-design.md#device-memory-and-channels).
+
 ## MPEG-2 on Kepler
 
 The GTX 760 (GK104, PCI `10de:1187`) passed both progressive 640×360
 fixtures on Fedora 45, Linux `7.3.8-300.fc45.x86_64`, R470.256.02.
-The [trace analysis](nvdec-compat.md#gtx-760-trace-on-r470) describes
-the vendor commands. The [direct implementation](../src/compat/decode/mpeg2_kepler.c)
-uses the existing [TS parser](../src/compat/decode/mpeg2_ts.c) and
-[reference and display-order logic](../src/compat/decode/mpeg2.c).
+The [trace analysis](rm-tracer.md#gtx-760-trace-on-r470) describes
+the vendor commands. The [direct implementation](../src/va/nvdec/mpeg2_mspdec.c)
+uses the existing [TS parser](../tests/mpeg2_ts.c) and
+[reference and display-order logic](../src/va/nvdec/mpeg2_nvdec.c).
 
 | Fixture | I / P / B | NV12 frames identical to VDPAU | Peak absolute sample difference vs software FFmpeg |
 |---|---|---:|---:|
@@ -98,7 +132,7 @@ uses the existing [TS parser](../src/compat/decode/mpeg2_ts.c) and
 | `mpeg2-ipb.ts` | 4 / 9 / 23 | 36 / 36 | 4 |
 
 [H.264 on Kepler](h264-nvdec.md#kepler-on-r470) uses the same
-[channel pair, workspace and surface comparison](../src/compat/decode/kepler_video.c)
+[channel pair, workspace and surface comparison](../src/va/nvdec/mspdec.c)
 with codec-specific setup buffers and reference slots. The
 [MPEG-4 Part 2](mpeg4-nvdec.md#kepler-on-r470) and
 [VC-1](vc1-nvdec.md#kepler-on-r470) paths use the same workspace and
@@ -161,10 +195,10 @@ codecs or features.
 | NVDEC slot / completion releases | 1 / 0x101 | Same |
 | Native NV12 modifier for both planes | `0x03000000004fe011` | `0x0300000000606011` |
 
-VDPAU used host subchannel 4. The serial [compat decoder](../src/compat/decode/mpeg2.c)
-now uses the common completion fence described above. The direct MPEG-2
-picture packet is 30 words on either GPU, including the six-word release.
-No Pascal-specific picture packing was needed.
+VDPAU used host subchannel 4. The serial compatibility decoder used the
+common completion fence described above. The direct MPEG-2 picture packet was
+30 words on either GPU, including the six-word release. No Pascal-specific
+picture packing was needed; the current VA backends use asynchronous fences.
 
 The full runs used 640×360 moving TS fixtures and three VRAM surfaces per
 stream. The same allocations back prediction and native NV12 EGL imports.
@@ -227,8 +261,8 @@ for `NV_ESC_RM_MAP_MEMORY_DMA` (0x57). All 168 handlers check the exact
 request size and [reject mismatches](https://github.com/NVIDIA/open-gpu-kernel-modules/blob/575.64.05/src/nvidia/arch/nvalloc/unix/src/escape.c#L619-L631).
 [580.65.06](https://github.com/NVIDIA/open-gpu-kernel-modules/blob/580.65.06/src/common/sdk/nvidia/inc/nvos.h#L2167-L2183)
 added `flags2` and `kindOverride`. This moved `dmaOffset` from 0x28 to
-0x30 and `status` from 0x30 to 0x38. [rm_map_memory_dma](../src/compat/rm.c)
-sends 56 bytes on R470 and 64 bytes on the supported modern branches. The [tracer](../src/compat/trace/rm_layout.h) reads both DMA
+0x30 and `status` from 0x30 to 0x38. [rm_map_memory_dma](../src/va/rm/transport.c)
+sends 56 bytes on R470 and 64 bytes on the supported modern branches. The [tracer](../src/trace/rm_layout.h) reads both DMA
 layouts by ioctl size. R515 through R575 remain inventory-only.
 
 | Branches | DMA map bytes | Channel bytes | Memory allocation bytes | DRM GET_DEV_INFO bytes |
@@ -243,7 +277,7 @@ layouts by ioctl size. R515 through R575 remain inventory-only.
 
 R575 is the closest candidate for a backport. Besides DMA mapping,
 the probe found a smaller class-list V2 control (404 versus 804 bytes).
-[report.c](../src/compat/report.c) already retries the legacy class-list query.
+[profile.c](../src/va/rm/profile.c) already retries the legacy class-list query.
 Verify that fallback on hardware before enabling the branch. R570 also
 predates the inserted `mig_device` field in DRM GET_DEV_INFO, which shifts
 the fields used to construct DMA-BUF modifiers.
@@ -258,7 +292,7 @@ Addresses below are ELF disassembly addresses before relocation.
 
 * At 0x422e1 the library supplies the decoder preference table at 0x6ebe0
   to 0x2b780. The latter returns the first entry present in the supplied
-  class list. [The table](../src/compat/nvdec_classes.h) includes C3B0, C2B0,
+  class list. [The table](../src/trace/nvdec_classes.h) includes C3B0, C2B0,
   C1B0, B6B0, B0B0 and A0B0 after C4B0. The local 615.78.08 table at
   0x6d6c0 ends at C4B0. Numeric sorting would also misplace B8B0.
   The live GTX 1060 inventory and allocation trace agreed on C2B0.
@@ -285,6 +319,56 @@ Both have an 8-byte GPFIFO entry and GPPut at 0x8c. Preserve ordering of
 command writes, ring writes and GPPut. The GP106 test confirmed the common context DMA, error notifier, VA and bind/schedule sequence. A matching FIFO class says
 nothing about the decoder's firmware descriptor layout.
 
+### Predicted VDPAU profiles from the former compatibility report
+
+The removed compatibility report modelled `libvdpau_nvidia.so` 615.78.08's
+VDPAU mask at `GPU+0x60` using NVDEC0 capability bytes. It required a known
+decoder class and architecture 0x160 or later; older GPUs such as Pascal use a
+different VDPAU path. The library also checks a second mask at `GPU+0x1c`
+whose source is unknown. A masked profile has its bit cleared, while a missing
+entry has no bit in the recovered table. These predictions never gated the
+driver's decode tests.
+
+| ID | VDPAU profile | Mask bit | Level | Max MBs | Max width/height |
+|---:|---|---:|---:|---:|---:|
+| 0 | MPEG1 | `0x00004` | 0 | 65536 | 4096 |
+| 1 | MPEG2_SIMPLE | `0x00008` | 3 | 65536 | 4096 |
+| 2 | MPEG2_MAIN | `0x00008` | 3 | 65536 | 4096 |
+| 6 | H264_BASELINE | `0x00001` | 51 | 65536 | 4096 |
+| 7 | H264_MAIN | `0x00001` | 51 | 65536 | 4096 |
+| 8 | H264_HIGH | `0x00001` | 51 | 65536 | 4096 |
+| 9 | VC1_SIMPLE | `0x00010` | 1 | 8190 | 2048 |
+| 10 | VC1_MAIN | `0x00020` | 2 | 8190 | 2048 |
+| 11 | VC1_ADVANCED | `0x00040` | 4 | 8190 | 2048 |
+| 12 | MPEG4_PART2_SP | `0x00080` | 3 | 8192 | 2048 |
+| 13 | MPEG4_PART2_ASP | `0x00080` | 5 | 8192 | 2048 |
+| 14–17 | DIVX4_QMOBILE, MOBILE, HOME_THEATER, HD_1080P | `0x00100` | 0 | 8192 | 2048 |
+| 18–21 | DIVX5_QMOBILE, MOBILE, HOME_THEATER, HD_1080P | `0x00200` | 0 | 8192 | 2048 |
+| 22 | H264_CONSTRAINED_BASELINE | `0x00001` | 51 | 65536 | 4096 |
+| 23 | H264_EXTENDED | `0x00001` | 51 | 65536 | 4096 |
+| 24 | H264_PROGRESSIVE_HIGH | `0x00001` | 51 | 65536 | 4096 |
+| 25 | H264_CONSTRAINED_HIGH | `0x00001` | 51 | 65536 | 4096 |
+| 26 | H264_HIGH_444_PREDICTIVE | `0x00001` | 51 | 65536 | 4096 |
+| 27 | VP9_PROFILE_0 | `0x00800` | 1 | 262144 | 8192 |
+| 28 | VP9_PROFILE_1 | no entry | — | — | — |
+| 29 | VP9_PROFILE_2 | `0x08000` | 1 | 262144 | 8192 |
+| 30 | VP9_PROFILE_3 | no entry | — | — | — |
+| 100 | HEVC_MAIN | `0x01000` | 153 | 262144 | 8192 |
+| 101 | HEVC_MAIN_10 | `0x01000` | 153 | 262144 | 8192 |
+| 102 | HEVC_MAIN_STILL | no entry | — | — | — |
+| 103 | HEVC_MAIN_12 | `0x04000` | 153 | 262144 | 8192 |
+| 104 | HEVC_MAIN_444 | `0x02000` | 153 | 262144 | 8192 |
+| 105 | HEVC_MAIN_444_10 | `0x02000` | 153 | 262144 | 8192 |
+| 106 | HEVC_MAIN_444_12 | `0x02000` | 153 | 262144 | 8192 |
+| 107 | AV1_MAIN | `0x10000` | 16 | 262144 | 8192 |
+| 108 | AV1_HIGH | no entry | — | — | — |
+| 109 | AV1_PROFESSIONAL | no entry | — | — | — |
+
+The model started with mask `0xffd`, cleared bit 0 when H.264 was disabled,
+set bits `0x7000` when HEVC was enabled, set bit `0x8000` when VP9 high bit
+depth was supported, and set bit `0x10000` for AV1 Main on architectures newer
+than GA100.
+
 Host-semaphore acquires must set `SEMAPHORED_ACQUIRE_SWITCH` on C06F and
 `SEM_EXECUTE_ACQUIRE_SWITCH_TSG` on CA6F/C46F; vendor packets use
 `0x1001` and `0x1000` respectively. Channel allocation must also set the
@@ -296,15 +380,15 @@ scheduling returning `NV_ERR_BUSY_RETRY` until reboot.
 
 ## Profile selection
 
-The tester prints the full driver version but uses its leading number to
-select the [channel allocation ABI](../src/compat/rm_channel_580.h) from the
-table above or the separate R470 path. The report identifies the layout by the earliest supported
-branch that uses it. Other branches remain inventory-only for direct
-submission. The tracer can still capture another client's calls.
+The driver uses the loaded version's leading number to select the
+[channel allocation ABI](../src/va/rm/channel.c) and [tracer ABI](../src/trace/rm_channel_580.h)
+from the table above or the separate R470 path. Other branches remain
+inventory-only for direct submission; the tracer can still capture another
+client's calls.
 
-[Profile selection](../src/compat/rm_profile.c) handles GK104 on R470 separately.
-On modern profiles it checks for NVDEC0 and takes the
-first complete row below. GPU model and chip IDs are informational.
+[Profile selection](../src/va/rm/profile.c) handles GK104 on R470 separately.
+On modern profiles it checks for NVDEC0 and takes the first complete row
+below. GPU model and chip IDs are informational.
 
 | FIFO | USERMODE | Decoder | Submission | Codec suite |
 | --- | --- | --- | --- | --- |
@@ -312,15 +396,16 @@ first complete row below. GPU model and chip IDs are informational.
 | C56F | C361 required | C7B0 | Token | Full |
 | C06F | None required | C2B0 | GPPut | Common |
 
-The common suite covers MPEG-2, MPEG-4 Part 2, H.264, HEVC, VC-1 and
-8-bit VP9. The full suite adds VP8, AV1 and high-bit-depth VP9. The C06F
-path also enables the optional copy test when C1B5 and COPY0 are present.
-A decoder reported by discovery alone never enables submission.
+The historical common suite covered MPEG-2, MPEG-4 Part 2, H.264, HEVC,
+VC-1 and 8-bit VP9. The full suite added VP8, AV1 and high-bit-depth VP9.
+The C06F path also enabled the optional copy test when C1B5 and COPY0 were
+present. In the current driver, profile format lists and decoding backends
+filter the advertised VA profiles from hardware capabilities.
 
 To add a branch, compare the ABI layouts below and update
 `rm_channel_abi_for_branch`. To add a hardware path, verify its FIFO,
 USERMODE, decoder methods and picture descriptors against a trace before
-adding a row to `paths`. Test each independently in `tests/rm_profile.c`.
+adding a row to `profile_paths`. Test each independently in `tests/rm_layers.c`.
 A matching profile allows testing. Only the hardware runs listed in the
 [README](../README.md#gpu-support) count as verified.
 
@@ -362,7 +447,7 @@ picture setups. Each submitting RM client used C56F, C361 and C7B0.
 Like CA6F, C56F uses a separate 512-byte USERD allocation, notification
 index 3 and a work submission token. Allocate C361 with a null parameter
 pointer. The initial host release uses the same method at `0x5c`.
-CUVID binds NVDEC to subchannel 4. The tester consistently binds and
+CUVID binds NVDEC to subchannel 4. The former tester consistently bound and
 submits on subchannel 2.
 
 | Observation | RTX 3090 C7B0 | RTX 5070 CFB0 path |
@@ -380,8 +465,9 @@ For H.264 the 3090 uses application 3, as in our direct implementation,
 while the local Blackwell CUVID capture uses application 8. Retain the
 existing direct H.264, MPEG-2, MPEG-4 and VC-1 submissions for testing.
 Capture success alone says nothing about the direct decoder's output or
-EGL import. Retest with `./build/nvdec_compat --verbose` and check for
-C56F/C7B0, token submission, per-fixture results and the DMA-BUF summary.
+EGL import. Retest with `NV_LOG=debug` and the `tests/check-va-*.sh` scripts,
+checking for C56F/C7B0, token submission, per-fixture results and DMA-BUF
+export.
 
 ### RTX 3090 direct retest and AV1 readback
 
@@ -393,7 +479,7 @@ fixtures completed submission but failed the CPU comparison.
 The old AV1 checker read NV12 luma as 8-byte strips over eight rows and
 chroma as 16-byte strips over eight rows. To reproduce the failure, pack
 the 640×360 dav1d `av1-key.nv12` planes into zero-filled two-GOB-high
-blocks using the four-row order in [codec.c](../src/compat/decode/codec.c).
+blocks using the four-row order of the former compatibility detiler.
 Within each 64×8 GOB the byte offset for local coordinates x and y is
 `(x / 32) * 256 + (y / 4) * 128 + ((x / 16) % 2) * 64 + (y % 4) * 16 + x % 16`
 using integer division. Read it back using the old offset
@@ -402,8 +488,8 @@ luma and 20,658 chroma differences, exactly the reported 65,131 bytes
 with maximum delta 241. This simulation supports a layout mismatch.
 The trace contains no decoded VRAM dump.
 
-The [new checker](../src/compat/decode/av1.c) imports the original VRAM through
-EGL using the runtime modifier. In the [3f298cc retest](https://github.com/elFarto/nvdec-compat/issues/2#issuecomment-7682362337)
+The next checker imported the original VRAM through EGL using the runtime
+modifier; the current VA-API backend exports through DMA-BUF instead. In the [3f298cc retest](https://github.com/elFarto/nvdec-compat/issues/2#issuecomment-7682362337)
 all 191 AV1 displays and 48 additional grain-free comparisons matched
 dav1d on the RTX 3090. The sole reported failure came from requiring a
 chain of temporal segmentation updates. The generated stream had one
@@ -413,13 +499,13 @@ count separately and accepts a single update with matching pixels.
 ## Design and verification
 
 1. **Driver transport.** Keep version and per-request layouts on the RM
-   device. [rm.c](../src/compat/rm.c) now retains the branch for every allocation.
-   [report.c](../src/compat/report.c) handles both GPU name layouts. The [R580 channel layout](../src/compat/rm_channel_580.h) has static size and
-   field assertions alongside the checks for modern headers. Test R580 on a newer GPU as a control
+   device. [transport.c](../src/va/rm/transport.c) selects the branch for every allocation.
+   [device.c](../src/va/rm/device.c) reads card names from the proc interface. The [R580 channel layout](../src/trace/rm_channel_580.h) has static size and
+   field assertions alongside the checks for modern headers in `channel.c`. Test R580 on a newer GPU as a control
    to isolate driver changes.
-2. **Device inventory and submission.** [rm_profile.c](../src/compat/rm_profile.c)
+2. **Device inventory and submission.** [profile.c](../src/va/rm/profile.c)
    selects classes from the reported inventory and keeps execution permission
-   separate. [channel.c](../src/compat/channel.c) takes the selected FIFO,
+   separate. [channel.c](../src/va/rm/channel.c) takes the selected FIFO,
    USERMODE, engine and decoder. GB205 on 615.78.08 and 620.85.02 runs the codec suite. GP106 on
    580.196.11 runs MPEG-2, MPEG-4 Part 2, H.264, HEVC, VP9 Profile 0, VC-1 and synthetic DMA-BUF checks.
    Keep class-specific methods
@@ -434,7 +520,7 @@ count separately and accepts a single update with matching pixels.
    capability, descriptor and layout selection outside RM. Do not reuse the
    Blackwell codec suite merely because a channel is working.
 
-After `meson setup build`, run the CPU checks with `meson test -C build check-rm-profile`. Compare the header snapshots
+After `meson setup build`, run the CPU checks with `meson test -C build rm-layers`. Compare the header snapshots
 without changing the active NVIDIA checkout as follows.
 
 ```sh
@@ -465,7 +551,7 @@ meson compile -C build
 ./build/trace-vdpau -o gtx1060-r580.tar.gz samples/compat/mpeg2-ipb.ts samples/compat/h264-ip.h264
 ```
 
-The [tracer](../src/compat/trace/submission.c) now recognizes the older decoder
+The [tracer](../src/trace/submission.c) now recognizes the older decoder
 classes and selects USERD offsets from the declared channel parameter
 size or, for unsized requests, the loaded driver branch. Compare
 the reported candidate with the actual RM allocation under the channel.

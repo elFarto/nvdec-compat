@@ -1,22 +1,23 @@
 # Direct VC-1 decode and EGL import
 
-The compatibility suite decodes the first 12 displayed pictures of the FFmpeg FATE `SA00050.vc1` sample. It is a 320×240 progressive 8-bit 4:2:0 Advanced Profile elementary stream. The fixture has one I picture, six coded P pictures and five skipped pictures. The suite compares each native EGL render against FFmpeg's software-decoded NV12 reference by default or a VDPAU download with `--vdpau-reference`. [FFmpeg FATE VC-1 samples](https://fate-suite.ffmpeg.org/vc1/)
+The former compatibility suite decoded the first 12 displayed pictures of the
+FFmpeg FATE `SA00050.vc1` sample: a 320×240 progressive 8-bit 4:2:0 Advanced
+Profile elementary stream with one I picture, six coded P pictures and five
+skipped pictures. The current VA-API coverage is under
+[VA-API on RTX 5070](#va-api-on-rtx-5070) and [VA-API on GTX 760](#va-api-on-gtx-760).
+The compatibility executable has been removed; the fixture remains in
+`samples/compat` for the VA checks. [FFmpeg FATE VC-1 samples](https://fate-suite.ffmpeg.org/vc1/)
 
 ```sh
-meson setup build
-meson compile -C build
 meson compile -C build compat-samples
-./build/nvdec_compat
+tests/check-va-vc1.sh build /dev/dri/renderD128
 ```
 
-The sample target checks the downloaded source by SHA-256, extracts 12 pictures with stream copy and generates the independent pixel reference. Set `VC1_FATE_SAMPLE` to a local copy of `SA00050.vc1` for offline generation. Generated media live in `samples/compat` and are ignored by Git.
-
-To generate both references on a machine with a working VDPAU display, run the following commands. The direct test reads the selected file and uses the kernel driver for decode.
-
-```sh
-sh samples/genvc1.sh --vdpau
-./build/nvdec_compat --vdpau-reference
-```
+The sample target checks the downloaded source by SHA-256, extracts 12
+pictures with stream copy and generates the independent pixel reference. Set
+`VC1_FATE_SAMPLE` to a local copy of `SA00050.vc1` for offline generation.
+Generated media live in `samples/compat` and are ignored by Git.
+`sh samples/genvc1.sh --vdpau` still generates the historical VDPAU reference.
 
 ## Pascal and Blackwell traces
 
@@ -32,24 +33,24 @@ All 12 pairs of VDPAU setup dumps matched byte for byte. The trace covers 512 by
 | NVDEC slot / completion releases | 1 / `0x101` | Same |
 | Native NV12 modifier on both planes | `0x03000000004fe011` | `0x0300000000606011` |
 
-The [channel layer](../src/compat/channel.c) handles the FIFO differences. The captured GPU addresses vary, but their relationships match. History begins `0x200` bytes after picture scratch and co-located data begins `0x3c00` bytes after history. Slots 0 and 2 and the display methods all point to the current destination. Slot 1 points to the same surface on the I picture and to the preceding reconstruction on each subsequent picture, including skipped pictures. The direct test uses one completion fence per picture and checks firmware status before sampling.
+The [channel layer](../src/va/rm/channel.c) handles the FIFO differences. The captured GPU addresses vary, but their relationships match. History begins `0x200` bytes after picture scratch and co-located data begins `0x3c00` bytes after history. Slots 0 and 2 and the display methods all point to the current destination. Slot 1 points to the same surface on the I picture and to the preceding reconstruction on each subsequent picture, including skipped pictures. The direct test uses one completion fence per picture and checks firmware status before sampling.
 
 ## Submission and surfaces
 
-1. Read Advanced Profile sequence and entry-point start codes. GStreamer parses the unescaped headers for the descriptor and classifies each picture. NVDEC receives the original start-coded picture and parses the compressed syntax itself. The fixture uses a single offset-table entry at zero, and the submission includes the 16-byte zero padding observed in both traces. [Firmware descriptor](../open-gpu-doc/classes/video/nvdec_drv.h#L1013) [Direct VC-1 implementation](../src/compat/decode/vc1.c)
+1. Read Advanced Profile sequence and entry-point start codes. GStreamer parses the unescaped headers for the descriptor and classifies each picture. NVDEC receives the original start-coded picture and parses the compressed syntax itself. The fixture uses a single offset-table entry at zero, and the submission includes the 16-byte zero padding observed in both traces. [Firmware descriptor](../open-gpu-doc/classes/video/nvdec_drv.h#L1013) [Direct VC-1 implementation](../src/va/nvdec/vc1_nvdec.c)
 2. Select VC-1 application 2. Bind the picture setup, compressed stream, slice offsets, picture scratch, history, co-located data and status. For each P or skipped picture, bind the preceding reconstruction as the forward reference. The current picture and reference occupy separate slots. The decode fence and firmware status gate presentation. [NVDEC methods](../open-gpu-doc/classes/video/clc9b0.h)
-3. Use KBL with two GOBs per block and `output_memory_layout=0` for progressive NV12. The luma and chroma methods receive the same slot base, and the descriptor provides the UV offset. Export both VRAM slots through NVIDIA DRM PRIME and import them as NV12 with the device-specific modifier above, a 320-byte pitch on both planes, and UV at `0x14000`. The synchronous EGL comparison finishes before a slot is reused. [DMA-BUF export](../src/compat/dmabuf.c) [EGL comparison](../src/compat/dmabuf_display.c)
+3. Use KBL with two GOBs per block and `output_memory_layout=0` for progressive NV12. The luma and chroma methods receive the same slot base, and the descriptor provides the UV offset. Export both VRAM slots through NVIDIA DRM PRIME and import them as NV12 with the device-specific modifier above, a 320-byte pitch on both planes, and UV at `0x14000`. The synchronous EGL comparison finishes before a slot is reused. [DMA-BUF export](../src/va/drm/dmabuf.c) [EGL comparison](../tests/va_mpeg2_egl.c)
 
-Both GPUs matched their own VDPAU reference on all 12 displayed frames with zero RGB pixel differences. The VDPAU NV12 downloads also matched the software reference byte for byte. The two original VRAM allocations serve as decode targets, references and EGL images. The compatibility tool covers progressive Advanced Profile I/P and skipped pictures. WMV3 framing, B/BI pictures, interlacing, range remapping, multiple slices and other dimensions need separate work.
+Both GPUs matched their own VDPAU reference on all 12 displayed frames with zero RGB pixel differences. The VDPAU NV12 downloads also matched the software reference byte for byte. The two original VRAM allocations served as decode targets, references and EGL images. The former compatibility tool covered progressive Advanced Profile I/P and skipped pictures; the VA-API sections below cover WMV3 framing, B/BI pictures, interlacing and range remapping.
 
 ## Kepler on R470
 
-The [GTX 760 trace](nvdec-compat.md#gtx-760-trace-on-r470) runs the same progressive Advanced Profile fixture through MSVLD and MSPDEC. The [Kepler path](../src/compat/decode/vc1_kepler.c) submits a 24-byte compact BSP header with coded dimensions and no tile-format flags, followed by the compact MSPDEC descriptor. MSVLD uses setup methods `0x500` through `0x514` with a `0x4c000`-byte ring and a `0x100`-byte bucket. MSPDEC uses the shared `0x700`/`0x710`/`0x714`/`0x718`/`0x71c`/`0x720`/`0x724` sequence. Both reference slots at `0x730` and `0x734` point to the preceding picture; the first I picture binds both to its own destination.
+The [GTX 760 trace](rm-tracer.md#gtx-760-trace-on-r470) runs the same progressive Advanced Profile fixture through MSVLD and MSPDEC. The [Kepler path](../src/va/nvdec/vc1_mspdec.c) submits a 24-byte compact BSP header with coded dimensions and no tile-format flags, followed by the compact MSPDEC descriptor. MSVLD uses setup methods `0x500` through `0x514` with a `0x4c000`-byte ring and a `0x100`-byte bucket. MSPDEC uses the shared `0x700`/`0x710`/`0x714`/`0x718`/`0x71c`/`0x720`/`0x724` sequence. Both reference slots at `0x730` and `0x734` point to the preceding picture; the first I picture binds both to its own destination.
 
 ## VA-API on GTX 760
 
 The [Kepler VC-1 backend](../src/va/nvdec/vc1_mspdec.c) shares the
-[firmware structs](../src/common/msvld_vc1.h) with the compatibility
+[firmware structs](../src/common/msvld_vc1.h) with the former compatibility
 decoder and the [three-engine submission](../src/va/nvdec/mspdec.c)
 with MPEG-2. Both VC-1 descriptors need coded pixel dimensions. Rounding
 1080 to 1088 in MSPDEC caused prediction differences on the second
@@ -109,8 +110,8 @@ keeps the escaped picture payload, and supplies one start code per slice.
 The frame starts with `00 00 01 0d` and subsequent slices use `00 00 01 0b`.
 Offsets include these markers. The VA bitplane buffer contains decoded
 flags already present in compressed form in the payload. NVDEC parses them.
-The [backend](../src/va/nvdec/vc1_nvdec.c) uses the compatibility decoder's
-control word and combined NV12 slot bases, with pitches and field offsets
+The [backend](../src/va/nvdec/vc1_nvdec.c) uses the same control word as the
+former compatibility decoder and combined NV12 slot bases, with pitches and field offsets
 from the planned allocation. The same VRAM surfaces back prediction,
 reconstruction and native EGL export. Both the NVDEC and Kepler MSPDEC
 backends submit asynchronously: each job owns its input workspace and pins

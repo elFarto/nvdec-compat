@@ -60,7 +60,7 @@ flags and modifiers tested. High-bit-depth client import remains unverified.
 
 1. Keep a reference to each DMA-BUF for the lifetime of the imported
    surface. Treat incoming fds as borrowed. Open a separate DRM render
-   node fd for the selected GPU, as in [dmabuf_open_device](../src/compat/dmabuf.c#L115).
+   node fd for the selected GPU, as in `nv_drm_open_render_node` in [src/va/drm/device.c](../src/va/drm/device.c).
 2. Use `drmPrimeFDToHandle` on that DRM file for every referenced object.
    Coalesce equal GEM handles on that file. Close each distinct GEM handle
    once. Check the actual DMA-BUF length, plane bounds and layout before
@@ -70,7 +70,7 @@ flags and modifiers tested. High-bit-depth client import remains unverified.
    different GEM type. The following steps apply to NVKMS memory.
 4. Open a fresh `/dev/nvidiactl` fd with `O_RDWR | O_CLOEXEC` and attach
    the selected GPU with `NV_ESC_ATTACH_GPUS_TO_FD` as in
-   [the export helper](../src/compat/dmabuf.c#L74). Pass this temporary fd in
+   [the export helper](../src/va/drm/dmabuf.c). Pass this temporary fd in
    [NvKmsKapiPrivExportMemoryParams](../open-gpu-kernel-modules/src/nvidia-modeset/kapi/interface/nvkms-kapi-private.h#L57).
    Export the GEM memory into it using the
    [DRM ioctl](../open-gpu-kernel-modules/kernel-open/nvidia-drm/nvidia-drm-gem-nvkms-memory.c#L566).
@@ -117,7 +117,7 @@ return channel_map(channel, in.object.data.rmObject.hObject, object_bytes,
 
 ## Scope and admission checks
 
-An isolated compat build used separate GBM and decoder DRM file opens,
+An isolated test build used separate GBM and decoder DRM file opens,
 imported both plane fds and checked that their GEM handles matched. It
 released the allocating BO and kept a duplicate of the original DMA-BUF
 for EGL. NVDEC wrote to imported storage. No re-export or pixel copy was

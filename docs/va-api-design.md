@@ -4,12 +4,13 @@
 > for the proposed refactor of the working MPEG-2 paths. It supersedes the
 > weak writer pointer and backend dispatch sketches below.
 
-This is a proposal for a decode-only VA-API driver built on the RM and NVDEC
-work in this repository. The compatibility tester is the experimental basis.
-The first working VA-API path decodes progressive MPEG-2 on modern NVDEC
-and exports the reconstruction directly as NV12. See the
-[FFmpeg hardware check](#ffmpeg-hardware-check). Other codecs and the
-asynchronous scheduler below describe planned work.
+This is a design proposal for a decode-only VA-API driver built on the RM
+and NVDEC work in this repository. The former compatibility tester was the
+experimental basis and has been removed; the current driver and its tests are
+the working implementation. The first working VA-API path decoded progressive
+MPEG-2 on modern NVDEC and exported the reconstruction directly as NV12. See
+the [FFmpeg hardware check](#ffmpeg-hardware-check). Other codecs and the
+asynchronous scheduler below describe the design evolution.
 
 **The display owns memory mappings. Each decoder owns a submission channel.
 Surfaces own image storage. Decoders own separate auxiliary storage.**
@@ -40,8 +41,9 @@ is usable only while the owner is alive and the stated lock or pin is held.
 ## Proposed source layout
 
 This is the target library layout. Paths in the rest of this document link
-to the current prototypes. Keep the tester and library on the same RM,
-DRM and NVDEC implementation so a hardware fix reaches both.
+to the current implementation. The former compatibility tester has been
+removed; the RM tracer in `src/trace` shares the documented RM and NVDEC
+protocols.
 
 ```text
 src/
@@ -73,24 +75,25 @@ src/
 ```
 
 Keep each module's interface in an adjacent header. Only `va/` includes
-libva types. The tester retains its fixture parsers, EGL checks and trace
-tools. The shared code consumes neither GStreamer parser structs nor
-CUVID parameters.
+libva types. Test fixture parsers and EGL checks live under `tests/` and the
+trace tools under `src/trace`. The shared driver code consumes neither
+GStreamer parser structs nor CUVID parameters.
 
 ### Shared picture representation
 
 ```text
 FFmpeg / browser → VA buffers → va/decode/ ──┐
                                              ├→ nv_picture → nvdec/ → rm/
-compat fixture → tester stream parser ────────┘
+test fixture     → test stream parser ───────┘
 ```
 
-The VA adapter resolves IDs, pins objects and translates parameters.
-The tester supplies equivalent references from its own frame pool.
-Both populate the same codec-specific picture data. The adapter fills codec fields in the embedded NVDEC descriptor. The
-hardware builder supplies layout, address bindings and methods. For example,
-the HEVC adapter may recover a missing RPS count from a slice while the
-tester gets it from GStreamer. Both pass the resulting count to one builder.
+The VA adapter resolves IDs, pins objects and translates parameters. The test
+fixture path supplies equivalent references from its own frame pool. Both
+populate the same codec-specific picture data. The adapter fills codec fields
+in the embedded NVDEC descriptor. The hardware builder supplies layout,
+address bindings and methods. For example, the HEVC adapter recovers a missing
+RPS count from a slice while the test parser gets it from GStreamer. Both pass
+the resulting count to one builder.
 
 ## Public objects and IDs
 
@@ -221,14 +224,14 @@ struct nv_channel {
 | `nv_channel` | Context creates one NVDEC channel. Device creates a copy channel on demand | Owning context or device drains and destroys it. Release engine, FIFO, notification objects, mappings and backing buffers in dependency order |
 | `nv_timeline`, `nv_fence` | Channel creates a timeline. A submitted job records a value. Each retained fence holds a timeline reference | Drop completed fences when retired. Last reference releases semaphore storage even if the channel has already closed |
 
-Move the fixed handles in [channel.c](../src/compat/channel.c) and codec tests to
+Move the fixed handles in [channel.c](../src/va/rm/channel.c) and codec tests to
 a per-client allocator protected by `rm_lock`. Allocate unique handles across
 channels, allocations and imports. Keep channel ABI selection in the
 [RM profile layer](rm-portability.md). Retain the CPU mapping base and length
-from [rm_mapping](../src/compat/rm.h) for unmapping. Complete any deferred TLB
+from [rm_mapping](../src/va/rm/memory.h) for unmapping. Complete any deferred TLB
 invalidation before publishing a mapping for submission.
 
-The [current channel setup](../src/compat/rm_channel_580.h) passes the shared
+The [current channel setup](../src/va/rm/channel.c) passes the shared
 virtual memory handle in `hObjectBuffer`. It leaves `hVASpace` and
 `hContextShare` zero. The decoder and copy engine already share addresses.
 Two simultaneous decoder channels still need testing. Keep GPU address
@@ -268,7 +271,7 @@ Choose the output mode per surface and keep the exported layout stable.
 same fd into multiple contexts. We cannot detect a failed Intel import from
 the exporter or change a previously returned descriptor. Test an explicit
 linear-output option for ambiguous cases before committing to an automatic
-policy. The [existing copy channel](../src/compat/channel.c) establishes that GPU
+policy. The [existing copy channel](../src/va/nvdec/copy.c) establishes that GPU
 detiling is possible on a tested setup. General Optimus selection remains open.
 
 For linear output, allocate a separate presentation region on first export.
@@ -546,10 +549,10 @@ reconstruction for references.
 
 ### Hardware limits
 
-Modern [MPEG-2](../src/compat/decode/mpeg2.c) binds the reconstruction base
+Modern [MPEG-2](../src/va/nvdec/mpeg2_nvdec.c) binds the reconstruction base
 and describes pitches and field offsets in the descriptor. Derive these from
 the selected storage, checking 256-byte offset units and address range.
-[Kepler MPEG-2](../src/compat/decode/mpeg2_kepler.c) uses split MSVLD/MSPDEC
+[Kepler MPEG-2](../src/va/nvdec/mpeg2_mspdec.c) uses split MSVLD/MSPDEC
 and private tiled field storage. Keep it for prediction.
 
 On the GTX 760, the MSPPP `0x1400` output writes progressive woven NV12 in
@@ -689,7 +692,7 @@ alone does not prove the decoder still has valid reference state.
 
 | State | Proposed home | Constraint |
 |---|---|---|
-| AV1 saved CDF, temporal motion vectors and segmentation map | Three aligned ranges in a decoder entry for the reconstruction | [Current AV1 layout](../src/compat/decode/av1.c) uses 12 KiB plus NVIDIA's two [size macros](../open-gpu-doc/classes/video/nvdec_drv.h#L1678). At 3840×2160 this is 780 KiB |
+| AV1 saved CDF, temporal motion vectors and segmentation map | Three aligned ranges in a decoder entry for the reconstruction | [Current AV1 layout](../src/va/nvdec/av1_nvdec.c) uses 12 KiB plus NVIDIA's two [size macros](../open-gpu-doc/classes/video/nvdec_drv.h#L1678). At 3840×2160 this is 780 KiB |
 | [H.264 motion vectors](h264-nvdec.md#reference-lifetime-and-temporal-direct-prediction) | One contiguous decoder-owned array indexed by picture slot | Preserve DPB positions separately from picture slots. Backend state tracks writer sequences without retaining surface pointers |
 | HEVC colocated motion vectors | Per-reference decoder storage if individually addressable | Investigate base-plus-index addressing. Reserve a contiguous context array if required |
 | VP9 previous motion vectors, segmentation and probability state | Context while the current ping-pong scheme suffices | Move only state that follows a retained picture into per-reference storage |
@@ -730,10 +733,10 @@ VA buffers → va/decode/<codec> → nv_picture → nvdec/<codec>_<identifier> �
   resources, pins, completion and errors.
 
 The current tree keeps VA-API files under `src/va/va/` and kernel-facing code
-under `src/va/rm/` and `src/va/drm/`; the hardware decoder layer will live in
-`src/va/nvdec/` alongside `rm/` and `drm/`, not inside `va/va/`. The same
-structure becomes `src/va/`, `src/nvdec/`, `src/rm/` and `src/drm/` once the
-compatibility tester is removed.
+under `src/va/rm/` and `src/va/drm/`; the hardware decoder layer lives in
+`src/va/nvdec/` alongside `rm/` and `drm/`, not inside `va/va/`. The former
+compatibility tester has been removed; the resulting layout is `src/va/` with
+`rm/`, `drm/`, `nvdec/`, `video/` and `va/` subdirectories.
 
 ```text
 src/va/va/context.{h,c}            VA context pool and lifecycle
@@ -986,7 +989,7 @@ its split headers, using additional wrapper fields only when necessary.
 The client chooses references and display order. Separate semantic roles
 from lifetime tracking. For modern MPEG-2, bind both luma and chroma methods
 at each index to the corresponding base, using the descriptor for plane
-offsets. Follow the [tested bindings](../src/compat/decode/mpeg2.c).
+offsets. Follow the [tested bindings](../src/va/nvdec/mpeg2_nvdec.c).
 
 | Picture | Index 0 | Index 1 | Index 2 |
 |---|---|---|---|
@@ -1002,7 +1005,7 @@ offset indices. Only codecs needing persistent hardware slots manage them.
 
 1. Wire context and buffer lifetime into the existing config and surface pools.
 2. Assemble progressive MPEG-2 pictures from VA buffers. Verify I, P and B
-   bindings and slice tables against the compatibility decoder.
+   bindings and slice tables against the historical compatibility decoder.
 3. Use one synchronous job on Blackwell. Verify an I-frame, then moving
    fixtures in client display order through native EGL. Exercise export
    before decode, after decode and once across repeated writes.
@@ -1235,7 +1238,7 @@ fence is pending.
 3. **Prepare.** Run `finish`. For MPEG-2, validate complete slices, preserve
    start codes exactly once and record the terminal offset before adding the
    firmware trailer. Include the trailer in stream length as in
-   [mpeg2_fill_slices](../src/compat/decode/mpeg2_ts.c).
+   [mpeg2_fill_slices](../tests/mpeg2_ts.c).
 4. **Reserve.** Lock the unique participating surfaces in stable order
    across contexts. Recheck reference generations, readiness, layout and
    decoder association. Initially reject cross-context references. Prepare
@@ -1432,8 +1435,8 @@ runs and compare both hardware paths to an independent software reference.
 | Run | Exercises | Compare |
 |---|---|---|
 | Software decoder | Reference output in display order | Record dimensions, frame count and full-precision planes |
-| Direct compatibility tester | Fixture parser, shared descriptor builder, RM and native EGL | Check every displayed frame against the reference |
-| FFmpeg through the new VA driver | VA translation, object lifetimes and the same shared backend | Check every downloaded frame, then independently test exported DMA-BUFs with EGL |
+| Historical direct compatibility tester (removed) | Fixture parser, shared descriptor builder, RM and native EGL | Checked every displayed frame against the reference |
+| FFmpeg through the VA driver | VA translation, object lifetimes and the same shared backend | Check every downloaded frame, then independently test exported DMA-BUFs with EGL |
 
 Record the actual driver and GPU, verify hardware decode was selected and
 report skips separately from passes. Match display order, visible crop,

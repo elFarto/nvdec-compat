@@ -1,25 +1,26 @@
 # Direct H.264 decode and EGL import
 
-The compatibility suite decodes a 640×360 progressive 8-bit 4:2:0 Constrained Baseline Annex B stream with one slice per picture, picture order count type 2 and one short-term reference. The stream has one IDR followed by eleven P pictures, so it displays in decode order. GStreamer parses the SPS, PPS and slice headers. The application submits the compressed slices to NVDEC through RM. FFmpeg supplies an NV12 reference using its software decoder by default or VDPAU with the option below.
+The former compatibility suite decoded a 640×360 progressive 8-bit 4:2:0
+Constrained Baseline Annex B stream with one slice per picture, picture order
+count type 2 and one short-term reference. The stream has one IDR followed by
+eleven P pictures, so it displays in decode order. GStreamer parsed the SPS,
+PPS and slice headers in the tester; the current VA frontend parses the VA
+buffers instead. FFmpeg supplied the NV12 reference by default or VDPAU with
+the old `--vdpau-reference` option. The compatibility executable has been
+removed; its fixture remains in `samples/compat` for the VA checks.
 
 ```sh
-meson setup build
-meson compile -C build
 meson compile -C build compat-samples
-./build/nvdec_compat
+tests/check-va-h264.sh build /dev/dri/renderD128
 ```
 
-To generate the VDPAU reference on a system with a working VDPAU display, run the following from the project root.
-
-```sh
-./samples/gencompat.sh --vdpau
-./build/nvdec_compat --vdpau-reference
-```
+`./samples/gencompat.sh --vdpau` still generates the historical VDPAU reference
+files on a system with a working VDPAU display.
 
 ## Kepler on R470
 
 The GTX 760 (GK104, driver 470.256.02) uses the same Annex B parser and
-reference tracking as newer GPUs. Its [split decoder](../src/compat/decode/h264_kepler.c)
+reference tracking as newer GPUs. Its [split decoder](../src/va/nvdec/h264_mspdec.c)
 submits separately to MSVLD and MSPDEC on the two [A06F channels](rm-portability.md#mpeg-2-on-kepler).
 The commands follow the [GTX 760 capture](https://github.com/elFarto/nvdec-compat/issues/3#issuecomment-7704032515).
 Nouveau's [bitstream](https://github.com/chaotic-cx/mesa-mirror/blob/main/src/gallium/drivers/nouveau/nouveau_vp3_video_bsp.c)
@@ -67,14 +68,14 @@ The GTX 1060 (GP106, 580.196.11) and RTX 5070 (GB205, 615.78.08) VDPAU captures 
 
 Picture 10 crossed the pushbuffer wrap. Its two segments contained 89 and 14 words on Pascal and 80 and 24 on Blackwell. Excluding the intervening host release and joining the segments gives the same NVDEC method sequence on both GPUs for every picture. VDPAU sets the macroblock history address, control, stream, picture index, setup, slice offsets, co-located data and history. It writes all 17 luma and 17 chroma bases before execution. Each slot uses the same base for both planes. The first two slots alternate the destination and previous reference. Pascal reused the first two destination addresses for pictures 11 and 12. Blackwell used 12 distinct destinations in this run.
 
-The [direct implementation](../src/compat/decode/h264.c) waits for completion and finishes sampling before reusing a surface. It binds only the two needed slots, requests firmware status and waits on one release per picture. This works with the shared [channel implementation](../src/compat/channel.c) on both profiles.
+The former direct compatibility implementation waited for completion and finished sampling before reusing a surface. It bound only the two needed slots, requested firmware status and waited on one release per picture. The current VA backends submit asynchronously and are documented in the sections below.
 
 ## Submission and references
 
 1. Allocate the profile’s C2B0 or CFB0 NVDEC object on the existing channel and select H.264 application 3. Allocate a mapped scratch buffer for the NVIDIA picture descriptor, slice offsets, bitstream, history, macroblock history, co-located motion data and status. [Channel setup](gpu-initialization.md) [H.264 application and methods](../open-gpu-doc/classes/video/clc9b0.h)
-2. Populate `nvdec_h264_pic_s` from the active SPS, PPS and slice header. Bind the bitstream and the offset of its single Annex B slice. The CFB0 trace included 16 bytes past the slice. The direct path zero-fills this padding. The observed history sizes and watchdog value come from the trace for this geometry. [Firmware descriptor](../open-gpu-doc/classes/video/nvdec_drv.h#L873) [Implementation](../src/compat/decode/h264.c)
+2. Populate `nvdec_h264_pic_s` from the active SPS, PPS and slice header. Bind the bitstream and the offset of its single Annex B slice. The CFB0 trace included 16 bytes past the slice. The direct path zero-fills this padding. The observed history sizes and watchdog value come from the trace for this geometry. [Firmware descriptor](../open-gpu-doc/classes/video/nvdec_drv.h#L873) [Implementation](../src/va/nvdec/h264_nvdec.c)
 3. Alternate between two picture slots and give the current picture its own co-located index. For each P picture, install the preceding picture as a short-term frame in the DPB and retain its surface and co-located data. The luma and chroma methods take the same allocation base for each slot. The descriptor supplies the chroma offset. Wait for the NVDEC fence and check the completed macroblock count and error status before sampling.
-4. Use KBL, `gob_height=0`, `output_memory_layout=0` and 640-byte pitches. Export each original VRAM allocation as a PRIME DMA-BUF and import it once into EGL as NV12 with the modifier reported for that GPU above, Y at offset zero and UV at `0x3c000`. The synchronous EGL comparison completes before a slot is reused. Decode, reference reads and EGL sampling share the two allocations. [DMA-BUF export](../src/compat/dmabuf.c) [EGL comparison](../src/compat/dmabuf_display.c)
+4. Use KBL, `gob_height=0`, `output_memory_layout=0` and 640-byte pitches. Export each original VRAM allocation as a PRIME DMA-BUF and import it once into EGL as NV12 with the modifier reported for that GPU above, Y at offset zero and UV at `0x3c000`. The synchronous EGL comparison completes before a slot is reused. Decode, reference reads and EGL sampling share the two allocations. [DMA-BUF export](../src/va/drm/dmabuf.c) [EGL comparison](../tests/va_mpeg2_egl.c)
 
 All 12 displayed frames on each GPU had zero differing RGB pixels against VDPAU, with two EGL imports per run. The NV12 files downloaded through VDPAU on both machines also matched the software reference byte for byte. This verifies the visible result through standard EGL sampling. Main and High profiles, B pictures, multiple slices and larger reference pools are outside the current implementation.
 
@@ -86,8 +87,8 @@ Constrained Baseline, Main and High, including interlaced Main and High
 streams on NVDEC GPUs. On Blackwell, the separate
 [NEW_H264 application-8 backend](../src/va/nvdec/h264_new_nvdec.c) also handles
 High 10 progressive 4:2:0 with P010 surfaces and High 4:2:2 progressive 4:2:2
-with P208/P210 surfaces on Blackwell. MBAFF streams still use application 3. The compatibility
-executable retains its smaller single-reference implementation.
+with P208/P210 surfaces on Blackwell. MBAFF streams still use application 3. The removed compatibility
+executable had a smaller single-reference implementation.
 
 All three VA-API H.264 backends submit asynchronously. The H.264 state tail
 carries DPB positions, picture-slot assignments and field-pair state until
@@ -290,7 +291,7 @@ with the VA driver unchanged. The experiment left the existing High 10
 
 ### Display verification
 
-Run after generating the compatibility samples. FFmpeg needs the native
+Run after generating the test samples. FFmpeg needs the native
 `h264` decoder with VA-API support, libx264 and DRM PRIME. Check with
 `ffmpeg -h decoder=h264` before running the suite. The Fedora 45
 `ffmpeg-free` build on the test machine listed only `libopenh264` for
@@ -471,7 +472,7 @@ The four-slice Main fixture exposed a problem hidden by the single-slice
 compatibility test. R470 CUVID writes `0x800` to MSVLD method `0x408`
 for four slices. At `0x1fdf0` in libnvcuvid 470.256.02 it shifts the
 slice count left by nine. The intermediate buffer needs 512 bytes per
-slice, and the method takes its size in bytes. The compatibility
+slice, and the method takes its size in bytes. The former compatibility
 allocation of `0x20000` divided by 256 happened to give the correct value
 for one slice only. Both paths now use the [same definition](../src/common/msvld_h264.h).
 The MSVLD slice table starts 128 bytes after the stream parameters.

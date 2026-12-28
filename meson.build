@@ -18,55 +18,21 @@ nv_headers = include_directories(
   kernel / 'src/nvidia-modeset/interface',
   kernel / 'kernel-open/nvidia-drm',
 )
-headers = include_directories('src/compat', 'src/compat/decode', 'src/common')
+headers = include_directories('src/trace', 'src/common')
 
 build_info = custom_target('build-info',
-  input: 'src/compat/build_info.py',
+  input: 'src/trace/build_info.py',
   output: 'build_info.h',
   command: [find_program('python3'), '@INPUT@', '@OUTPUT@', root, gpu_doc, kernel],
   build_always_stale: true,
 )
-compat = executable('nvdec_compat',
-  build_info, 'src/compat/test_runner.c',
-  'src/compat/main.c',
-  'src/compat/report.c',
-  'src/compat/rm.c',
-  'src/compat/rm_profile.c',
-  'src/compat/channel.c',
-  'src/compat/dmabuf.c',
-  'src/compat/dmabuf_display.c',
-  'src/compat/decode/codec.c',
-  'src/compat/decode/mpeg2.c',
-  'src/compat/decode/kepler_video.c',
-  'src/compat/decode/mpeg2_kepler.c',
-  'src/compat/decode/h264_kepler.c',
-  'src/compat/decode/mpeg4_kepler.c',
-  'src/compat/decode/vc1_kepler.c',
-  'src/compat/decode/mpeg2_ts.c',
-  'src/compat/decode/mpeg4.c',
-  'src/compat/decode/h264.c',
-  'src/compat/decode/hevc.c',
-  'src/compat/decode/vc1.c',
-  'src/compat/decode/vp8.c',
-  'src/compat/decode/av1.c',
-  'src/compat/decode/av1_grain.c',
-  'src/compat/decode/av1_stream.c',
-  'src/compat/decode/vp9.c',
-  'src/common/av1_grain.c',
-  'src/common/vp9_probs.c',
-  include_directories: [headers, nv_headers],
+rmtrace_info = executable('rmtrace-info', 'src/trace/inventory.c', build_info,
+  include_directories: nv_headers,
   c_args: ['-D_GNU_SOURCE'],
-  dependencies: [
-    dependency('egl'),
-    dependency('glesv2'),
-    dependency('libdrm'),
-    dependency('sdl2'),
-    dependency('gstreamer-codecparsers-1.0'),
-  ],
 )
 
 # Both clients share the RM mapping and NVDEC submission tracker.
-trace_core = static_library('trace-core', 'src/compat/trace/rmtrace.c', 'src/compat/trace/submission.c',
+trace_core = static_library('trace-core', 'src/trace/rmtrace.c', 'src/trace/submission.c',
   include_directories: nv_headers,
   # Interpose both open and open64 (and their mmap/openat counterparts).
   c_args: ['-U_FILE_OFFSET_BITS'],
@@ -74,17 +40,17 @@ trace_core = static_library('trace-core', 'src/compat/trace/rmtrace.c', 'src/com
   pic: true,
 )
 dl = cc.find_library('dl')
-cuvid_tracer = shared_module('rmtrace-cuvid', 'src/compat/trace/cuvid.c',
+cuvid_tracer = shared_module('rmtrace-cuvid', 'src/trace/cuvid.c',
   name_prefix: '', link_whole: trace_core, dependencies: dl,
 )
-trace_deps = [compat, cuvid_tracer]
-configure_file(input: 'src/compat/trace/cuda_devices.py', output: 'cuda_devices.py', copy: true)
+trace_deps = [rmtrace_info, cuvid_tracer]
+configure_file(input: 'src/trace/cuda_devices.py', output: 'cuda_devices.py', copy: true)
 
 # Optional X11 reference tools for comparing the two driver paths.
 vdpau = dependency('vdpau', required: get_option('vdpau'))
 x11 = dependency('x11', required: get_option('vdpau'))
 if vdpau.found() and x11.found()
-  trace_deps += shared_module('rmtrace', 'src/compat/trace/vdpau.c',
+  trace_deps += shared_module('rmtrace', 'src/trace/vdpau.c',
     name_prefix: '', link_whole: trace_core,
     dependencies: [
       dl,
@@ -93,7 +59,7 @@ if vdpau.found() and x11.found()
     ],
   )
   executable('mpeg1_vdpau_ref',
-    'src/compat/trace/mpeg1_vdpau.c', 'src/compat/decode/mpeg2_ts.c',
+    'tests/mpeg1_vdpau.c', 'tests/mpeg2_ts.c',
     include_directories: [headers, nv_headers],
     dependencies: [vdpau, x11, dependency('gstreamer-codecparsers-1.0')],
     build_by_default: false,
@@ -103,7 +69,7 @@ endif
 # Keep the old launcher name for existing checkouts and scripts.
 foreach launcher : ['trace-nvdec', 'trace-vdpau']
   custom_target(launcher,
-    input: 'src/compat/trace/trace-vdpau.py',
+    input: 'src/trace/trace-vdpau.py',
     output: launcher,
     command: [find_program('install'), '-m', '755', '@INPUT@', '@OUTPUT@'],
     depends: trace_deps,
@@ -115,12 +81,6 @@ sh = find_program('sh')
 run_target('playback-samples', command: [find_program('bash'), files('samples/genplayback.sh'), meson.project_build_root()])
 run_target('compat-samples', command: [sh, files('samples/gencompat.sh'), '--av1-variants'])
 
-profile_check = executable('check-rm-profile',
-  'tests/rm_profile.c', 'src/compat/rm_profile.c',
-  include_directories: [headers, nv_headers],
-  c_args: ['-UNDEBUG'],
-  build_by_default: false,
-)
 abi = executable('rm-abi', 'tests/rm_abi.c',
   include_directories: [headers, nv_headers],
   build_by_default: false,
@@ -228,9 +188,11 @@ foreach name : ['rm-smoke', 'rm-timeout', 'rm-copy-local']
     build_by_default: false,
   )
 endforeach
-alias_target('tools', egl_modifiers, rm_tools)
+msppp_probe = executable('msppp_probe', 'tests/msppp_probe.c',
+  dependencies: va_dep, build_by_default: false,
+)
+alias_target('tools', egl_modifiers, rm_tools, msppp_probe)
 
-test('check-rm-profile', profile_check)
 test('rm-abi', abi)
 test('rm-layers', executable('rm-layers', 'tests/rm_layers.c',
   include_directories: headers,
@@ -248,16 +210,8 @@ foreach name : [
 endforeach
 test('trace-kepler', executable('trace-kepler', 'tests/trace_kepler.c', link_with: trace_core, build_by_default: false))
 test('trace-nvdec', find_program('python3'), args: files('tests/test_trace_vdpau.py'))
-runner_check = executable('check-test-runner',
-  'tests/test_runner.c', 'src/compat/test_runner.c',
-  include_directories: headers,
-  c_args: ['-UNDEBUG', '-D_GNU_SOURCE'],
-  build_by_default: false,
-)
-test('test-runner', runner_check, timeout: 10)
-
 va_mpeg2 = executable('va-mpeg2',
-  'tests/va_mpeg2.c', 'src/compat/decode/mpeg2_ts.c',
+  'tests/va_mpeg2.c', 'tests/mpeg2_ts.c',
   dependencies: [va_dep, dependency('gstreamer-codecparsers-1.0')],
   build_by_default: false,
 )

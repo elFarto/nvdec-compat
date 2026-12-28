@@ -5,7 +5,7 @@
 
 /* Initial CFB0 VP8 context probabilities. Coefficient records use the VP8
  * default table. Mode and motion-vector records use the inter-frame default
- * values that the compatibility suite seeds into the firmware context. */
+ * values that the former compatibility suite seeded into the firmware context. */
 static const uint8_t vp8_default_token_probs[4][8][3][11] = {
     {
         {

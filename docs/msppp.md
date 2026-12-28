@@ -159,7 +159,7 @@ and CbCr output in every layout family.
   regardless of everything else.
 - **bit 12 (`0x1000`)**: global enable. Clear → nothing written. (`0x0000`
   appeared to be an alias for the separate-field 64×16 block layout in the
-  sweep, but `../src/compat/msppp_probe.c` resolves `--low700 0` back to the default codec
+  sweep, but `../tests/msppp_probe.c` resolves `--low700 0` back to the default codec
   `0x1413`, so that alias is unconfirmed for a raw `0x0000` write.)
 - **bits 10, 9, 8 (`S`)**: 3-bit layout selector; the resulting layout depends
   on bit 4 (table below).
@@ -337,8 +337,7 @@ whether the `0x240` semaphore releases and whether the destination surfaces chan
 
 ## Reproducing
 
-A self-contained probe lives at `../src/compat/msppp_probe.c` (links `../src/compat/rm.c` +
-`../src/compat/report.c`). It allocates the channel/objects above, fills a tile16×16
+A self-contained probe lives at `../tests/msppp_probe.c` and uses the driver RM library. It allocates the channel/objects above, fills a tile16×16
 input, runs one MSPPP picture, waits on the `0x240` semaphore, and dumps the
 de-tiled outputs. The `output/` directory holds the sweep corpus used to derive
 the layout model above (`test_pixelramp_*`, `test_sep_field_*`,
@@ -346,13 +345,8 @@ the layout model above (`test_pixelramp_*`, `test_sep_field_*`,
 Build and run:
 
 ```sh
-gcc -std=gnu11 -D_GNU_SOURCE -I../src -I../open-gpu-doc \
-    -I../open-gpu-kernel-modules/src/common/sdk/nvidia/inc \
-    -I../open-gpu-kernel-modules/src/common/inc \
-    -I../open-gpu-kernel-modules/kernel-open/common/inc \
-    -I../open-gpu-kernel-modules/src/nvidia/arch/nvalloc/unix/include \
-    msppp_probe.c ../src/rm.c ../src/report.c -o msppp_probe
-./msppp_probe --subch 2 --dump /tmp/ppp        # 640x360, H.264 codec id, VRAM input
+meson compile -C build msppp_probe
+./build/msppp_probe --subch 2 --dump /tmp/ppp  # 640x360, H.264 codec id, VRAM input
 ```
 
 Useful flags: `--codec {h264,vc1,mpeg2}`, `--caps N`, `--execute N`,

@@ -1,22 +1,22 @@
 # Direct VP9 decode
 
-The compatibility suite decodes generated 640×360 VP9 Profile 0 fixtures into NV12 and moving 10-bit and 12-bit Profile 2 fixtures into P010 and P012 through the NVIDIA kernel driver. It builds the descriptor, probability table and tile record from the IVF input. It requires no saved pushbuffer, VDPAU library or probability capture at runtime. The default reference is libvpx. The GTX 1060 runs Profile 0 and the RTX 5070 also runs Profile 2.
+The former compatibility suite decoded generated 640×360 VP9 Profile 0
+fixtures into NV12 and moving 10-bit and 12-bit Profile 2 fixtures into P010
+and P012 through the NVIDIA kernel driver. It built the descriptor,
+probability table and tile record from the IVF input without saved pushbuffers,
+VDPAU or captured probabilities. The compatibility executable has been
+removed; the fixtures remain in `samples/compat` for the current VA checks.
 
 ```sh
-meson setup build
-meson compile -C build
 meson compile -C build compat-samples
-./build/nvdec_compat
+tests/check-va-vp9.sh build /dev/dri/renderD128
 ```
 
 ## Pascal and Blackwell traces
 
-Use a working VDPAU display to generate the optional Profile 0 reference files. The direct decoder imports the reconstructed VRAM allocations as native NV12 for comparison in display order. No runtime VDPAU calls are needed to read these files.
-
-```sh
-./samples/gencompat.sh --vdpau
-./build/nvdec_compat --vdpau-reference
-```
+Use a working VDPAU display to generate the optional Profile 0 reference files.
+`./samples/gencompat.sh --vdpau` produces them for the historical comparisons
+below. The current VA-API path uses libvpx references and native EGL sampling.
 
 The same five 640×360 inputs produced 97 pairs of VDPAU picture submissions. The host acquire and the two Blackwell scratch bindings account for the command sequence differences after reassembling split ring entries. The host parser uses a single address word in 256-byte units for each binding on both GPUs. The firmware parser keeps its two-word address packets.
 
@@ -41,12 +41,12 @@ The GTX 1060 uses application 9 and native EGL for all five cases, including def
 
 The moving 640×360 fixtures share the same VRAM allocations for NVDEC output, reference reads and native EGL sampling. On RTX 5070, driver 615.78.08, class CFB0, the following commands each compared 24 displays per depth against the EGL-rendered libvpx reference. Each row had zero differing RGB pixels. The three firmware runs tested 216 displays. The host-parser control added 72.
 
-| Command | Input to NVDEC | NV12 | P010 | P012 |
+| Former compatibility option | Input to NVDEC | NV12 | P010 | P012 |
 | --- | --- | ---: | ---: | ---: |
-| `./build/nvdec_compat --vp9-native-display` | Complete coded frame | 24/24 | 24/24 | 24/24 |
-| `./build/nvdec_compat --vp9-native-zero-header` | Uncompressed header overwritten with zeros, original lengths retained | 24/24 | 24/24 | 24/24 |
-| `./build/nvdec_compat --vp9-native-omit-header` | Start at compressed header, uncompressed length set to zero | 24/24 | 24/24 | 24/24 |
-| `./build/nvdec_compat --vp9-native-host` | Application 9, host probabilities and tile payload | 24/24 | 24/24 | 24/24 |
+| `--vp9-native-display` | Complete coded frame | 24/24 | 24/24 | 24/24 |
+| `--vp9-native-zero-header` | Uncompressed header overwritten with zeros, original lengths retained | 24/24 | 24/24 | 24/24 |
+| `--vp9-native-omit-header` | Start at compressed header, uncompressed length set to zero | 24/24 | 24/24 | 24/24 |
+| `--vp9-native-host` | Application 9, host probabilities and tile payload | 24/24 | 24/24 | 24/24 |
 
 The firmware accepts the compressed header and tiles alone on these streams. GStreamer still parses the original uncompressed header before the experiment to build picture parameters, reference bindings and display order. A VA-API implementation must supply equivalent state. The experiment establishes which bytes NVDEC needs once that state is available. RGB comparison measures native presentation. The default suite independently verifies full-depth samples with application 9.
 
@@ -58,12 +58,12 @@ Keep one parser state allocation across submissions. Relative to the base passed
 
 ### Native surface layout
 
-The decisive field on Blackwell is `nvdec_vp9_pic_s.reserved5` at byte `0xeb`. Use 9 for NV12 and 2 for P010/P012. The public header labels it as padding. The bit meanings and portability to other devices remain unknown. Both applications use KBL, `gob_height=0`, and modifier `0x0300000000606011`. The direct tests retained byte pitches 640/1280 and UV offsets `0x3c000`/`0x78000`. No output copy or custom shader addressing is required. [Direct implementation](../src/compat/decode/vp9.c) · [NVIDIA descriptor](../open-gpu-doc/classes/video/nvdec_drv.h#L579) · [Vulkan trace](vp9-vulkan.md)
+The decisive field on Blackwell is `nvdec_vp9_pic_s.reserved5` at byte `0xeb`. Use 9 for NV12 and 2 for P010/P012. The public header labels it as padding. The bit meanings and portability to other devices remain unknown. Both applications use KBL, `gob_height=0`, and modifier `0x0300000000606011`. The direct tests retained byte pitches 640/1280 and UV offsets `0x3c000`/`0x78000`. No output copy or custom shader addressing is required. [Direct implementation](../src/va/nvdec/vp9_nvdec.c) · [NVIDIA descriptor](../open-gpu-doc/classes/video/nvdec_drv.h#L579) · [Vulkan trace](vp9-vulkan.md)
 
 ## Build the picture inputs for application 9
 
 1. Read the VP90 IVF packet and parse the uncompressed header with GStreamer. This path accepts 8-bit Profile 0 and 10/12-bit Profile 2 4:2:0 keyframes and inter pictures at 640×360. The 2×2 grid is verified at 8 bits.
-2. Start from the selected saved frame context, or reset to the default probabilities on a keyframe. Decode the boolean-coded compressed header and apply forward probability updates to a working copy. Pack the result into `nvdec_vp9EntropyProbs_t`. The NVIDIA layout splits off the ninth intra-mode probability and pads coefficient records to four bytes. [VP9 bitstream specification](https://storage.googleapis.com/downloads.webmproject.org/docs/vp9/vp9-bitstream-specification-v0.7-20170222-draft.pdf) · [Probability packing](../src/compat/decode/vp9_probs.c)
+2. Start from the selected saved frame context, or reset to the default probabilities on a keyframe. Decode the boolean-coded compressed header and apply forward probability updates to a working copy. Pack the result into `nvdec_vp9EntropyProbs_t`. The NVIDIA layout splits off the ninth intra-mode probability and pads coefficient records to four bytes. [VP9 bitstream specification](https://storage.googleapis.com/downloads.webmproject.org/docs/vp9/vp9-bitstream-specification-v0.7-20170222-draft.pdf) · [Probability packing](../src/common/vp9_probs.c)
 3. Begin the bitstream DMA buffer at the first tile byte after both headers. The descriptor's `stream_len` contains the full packet size as observed in the trace. Leave the rest of the input allocation zeroed. Write the firmware tile geometry as little-endian 16-bit widths and heights in 64×64 superblocks. The single-tile fixtures use one pair with width 10 and height 6.
 4. Fill `nvdec_vp9_pic_s` with frame dimensions, strides in samples, quantizer and filter parameters, bit depth and the decoded transform mode. Use the same filter subregion offsets on both classes and the class-specific byte at `0x108` from the table above. The purpose of that extra byte is unknown. [NVIDIA VP9 descriptor](../open-gpu-doc/classes/video/nvdec_drv.h#L579)
 
@@ -79,7 +79,7 @@ The decisive field on Blackwell is `nvdec_vp9_pic_s.reserved5` at byte `0xeb`. U
 | `SET_PICTURE_LUMA_OFFSETn`, `SET_PICTURE_CHROMA_OFFSETn` | Slots 0–2 read LAST, GOLDEN and ALTREF, and slot 3 writes the current frame. The UV plane starts at `0x3c000` for NV12 and `0x78000` for P010 and P012 in a shared KBL allocation. The plane pitches are 640 and 1,280 bytes respectively |
 | `EXECUTE`, semaphore methods | Launch and wait. Check firmware status before detiling and comparing both planes |
 
-The tested VP9 KBL Y and UV planes both place 16-byte tiles in four-row groups inside each GOB. The MPEG-2 and 8-bit AV1 comparators use different intra-GOB layout rules. The resulting VP9 NV12 frame matched libvpx byte for byte. A second generated keyframe with a different chroma pattern and quantizer also matched libvpx exactly. The temporary VDPAU comparison matched libvpx for the suite fixture. [NVIDIA class methods](../open-gpu-doc/classes/video/clc9b0.h) · [VP9 submission and comparison](../src/compat/decode/vp9.c)
+The tested VP9 KBL Y and UV planes both place 16-byte tiles in four-row groups inside each GOB. The MPEG-2 and 8-bit AV1 comparators use different intra-GOB layout rules. The resulting VP9 NV12 frame matched libvpx byte for byte. A second generated keyframe with a different chroma pattern and quantizer also matched libvpx exactly. The temporary VDPAU comparison matched libvpx for the suite fixture. [NVIDIA class methods](../open-gpu-doc/classes/video/clc9b0.h) · [VP9 submission and comparison](../src/va/nvdec/vp9_nvdec.c)
 
 ## Inter pictures and frame contexts
 
@@ -114,17 +114,17 @@ Each generated Profile 2 fixture contains two keyframes and 22 inter pictures th
 
 ## Zero-copy DMA-BUF rendering
 
-```sh
-meson compile -C build
-meson compile -C build compat-samples
-./build/nvdec_compat --vp9-display
-```
-
-This option runs the 8-, 10- and 12-bit moving VP9 cases with headless EGL rendering. Each reconstruction is allocated once in exportable, uncompressed block-linear VRAM. The same RM handle supplies the NVDEC destination, the reference slots and the DRM PRIME export. The renderer waits for the NVDEC fence and keeps one EGL import per displayed reconstruction. The test retains the reconstruction pool until rendering finishes.
+The former compatibility executable exercised the 8-, 10- and 12-bit moving
+VP9 cases with headless EGL rendering through its `--vp9-display` option. Each
+reconstruction was allocated once in exportable, uncompressed block-linear
+VRAM. The same RM handle supplied the NVDEC destination, the reference slots
+and the DRM PRIME export. The renderer waited for the NVDEC fence and kept one
+EGL import per displayed reconstruction. The current VA-API check uses native
+DMA-BUF export and EGL import for the same fixtures.
 
 The matching DRM device reports `0x0300000000606011` for the generic uncompressed, two-GOB-high block-linear layout. NVIDIA EGL advertises and imports NV12, P010 and P012 with that modifier. Direct external-texture rendering with those native FourCC/modifier pairs produced pixel differences from the linear libvpx references at all three depths on this GPU. An accepted EGL image establishes import compatibility. Pixel comparison establishes whether the format and modifier describe the decoded bytes correctly. [EGL DMA-BUF modifier import](https://registry.khronos.org/EGL/extensions/EXT/EGL_EXT_image_dma_buf_import_modifiers.txt)
 
-The verified renderer wraps the existing RM allocation as a pitched byte view and imports it as `DRM_FORMAT_R8` with `DRM_FORMAT_MOD_LINEAR` (0) at a view pitch of 1,024 bytes. The linear modifier describes that byte view. NVDEC continues to write and read its KBL reconstruction. The GLES shader addresses the four-row GOB layout directly, using a decoded plane pitch of 640 bytes and a UV offset of `0x3c000` for NV12, or 1,280 bytes and `0x78000` for P010/P012. It reconstructs full-depth YUV samples, compares them with a separately imported linear libvpx reference, and renders RGB to the same offscreen target. The CPU reads the rendered comparison mask. The decoded allocations stay GPU-only, with no intermediate detiled image or transfer of decoded pixels. [GLES display and comparison](../src/compat/dmabuf_display.c)
+The verified renderer wraps the existing RM allocation as a pitched byte view and imports it as `DRM_FORMAT_R8` with `DRM_FORMAT_MOD_LINEAR` (0) at a view pitch of 1,024 bytes. The linear modifier describes that byte view. NVDEC continues to write and read its KBL reconstruction. The GLES shader addresses the four-row GOB layout directly, using a decoded plane pitch of 640 bytes and a UV offset of `0x3c000` for NV12, or 1,280 bytes and `0x78000` for P010/P012. It reconstructs full-depth YUV samples, compares them with a separately imported linear libvpx reference, and renders RGB to the same offscreen target. The CPU reads the rendered comparison mask. The decoded allocations stay GPU-only, with no intermediate detiled image or transfer of decoded pixels. [GLES display and comparison](../tests/va_mpeg2_egl.c)
 
 | Decoder layout | EGL byte view | Displayed frames | Pixels with differing YUV samples |
 | --- | --- | ---: | ---: |
@@ -138,17 +138,17 @@ Verified on the RTX 5070 with driver 615.78.08. This is a shader-based display p
 
 The [NVIDIA Vulkan Video trace](vp9-vulkan.md) verified direct DMA-BUF sampling of 72 VP9 pictures through native EGL using NVDEC application `0x11`. The historical mismatch results below used `reserved5=0`. The [current direct implementation](#direct-firmware-parser-and-native-egl) selects the native layout on both paths.
 
-```sh
-meson compile -C build
-meson compile -C build compat-samples
-./build/nvdec_compat --vp9-native-display
-```
-
-This probe exports the original NVDEC reconstruction and tries a composed NV12, P010 or P012 EGL import. The same VRAM allocation serves as NVDEC output and as a prediction reference. EGL samples it through a standard external texture. The probe compares the render against an EGL import of the linear libvpx reference and returns failure on pixel differences. It allocates no converted video surface.
+The former compatibility probe (`--vp9-native-display`) exported the original
+NVDEC reconstruction and tried a composed NV12, P010 or P012 EGL import. The
+same VRAM allocation served as NVDEC output and as a prediction reference. EGL
+sampled it through a standard external texture and compared the render against
+an EGL import of the linear libvpx reference. It allocated no converted video
+surface. The measurements below are retained for the layout model; the VA-API
+hardware check now exports its own surfaces through DMA-BUF.
 
 ### What the export describes
 
-A DMA-BUF FD identifies the allocation. The client also needs the FourCC, pitches, offsets and modifier. The probe exports one RM memory object to an NVIDIA control FD, wraps that allocation as block-linear memory with NVKMS and exports the GEM handle as a PRIME FD. That FD goes into both plane descriptors. The NVKMS wrapper takes the pitch in 64-byte blocks and the block height as the log2 of the number of GOBs. The EGL modifier is built separately from the device capabilities in `DRM_IOCTL_NVIDIA_GET_DEV_INFO` and the chosen block height. Those capabilities describe the device’s generic layout and do not measure the decoded allocation. [Export implementation](../src/compat/dmabuf.c) [DRM modifier fields](https://github.com/torvalds/linux/blob/master/include/uapi/drm/drm_fourcc.h)
+A DMA-BUF FD identifies the allocation. The client also needs the FourCC, pitches, offsets and modifier. The probe exports one RM memory object to an NVIDIA control FD, wraps that allocation as block-linear memory with NVKMS and exports the GEM handle as a PRIME FD. That FD goes into both plane descriptors. The NVKMS wrapper takes the pitch in 64-byte blocks and the block height as the log2 of the number of GOBs. The EGL modifier is built separately from the device capabilities in `DRM_IOCTL_NVIDIA_GET_DEV_INFO` and the chosen block height. Those capabilities describe the device’s generic layout and do not measure the decoded allocation. [Export implementation](../src/va/drm/dmabuf.c) [DRM modifier fields](https://github.com/torvalds/linux/blob/master/include/uapi/drm/drm_fourcc.h)
 
 | FourCC | Storage bits per component | Pitch of both planes | Luma offset | UV offset |
 | --- | ---: | ---: | ---: | ---: |
@@ -324,8 +324,8 @@ surfaces normally.
 
 The [NVDEC backend](../src/va/nvdec/vp9_nvdec.c) selects application 9 and
 host probability parsing, as on the direct path. The compressed-header
-probability update and backward adaptation are shared with the compatibility
-decoder in [src/common](../src/common/vp9_probs.c). Persistent frame contexts,
+probability update and backward adaptation are shared through
+[src/common/vp9_probs.c](../src/common/vp9_probs.c). Persistent frame contexts,
 loop-filter deltas and segmentation feature sets live in the decoder state.
 A per-context worker waits for each preceding decode fence, adapts its symbol
 counts and prepares the next job's probability table and compressed-header
@@ -367,7 +367,7 @@ five positions matched Firefox software playback within GPU/CPU conversion
 differences (worst channel delta 14, PSNR at least 34 dB).
 
 The [native EGL comparison](../tests/check-va-vp9.sh) decodes the five Profile 0
-compatibility fixtures plus generated 284×160, 398×258, 1920×1080, repeated
+the original fixtures plus generated 284×160, 398×258, 1920×1080, repeated
 keyframe and error-resilient streams, and Profile 2 10-bit and 12-bit streams
 at 640×360 and 284×160. The RTX 5070 (GB205, driver 620.85.02) matched all 261
 displayed frames against libvpx with zero differing samples through native

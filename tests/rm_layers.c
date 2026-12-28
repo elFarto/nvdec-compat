@@ -41,7 +41,6 @@
 
 #include "drm/fourcc.h"
 #include "drm/layout.h"
-#include "kepler.h"
 #include "nvdec/nvdec.h"
 #include "nvdec/mspdec.h"
 #include "nvdec/copy.h"
@@ -56,6 +55,7 @@
 #include "video/surface.h"
 #include "video/submit.h"
 #include "rm/transport.h"
+#include "rm/video_classes.h"
 
 #define CHECK(cond) do { \
     if (!(cond)) { \
@@ -752,6 +752,29 @@ static int test_encoders(void)
     channel_writer_init(&writer, tiny, 2);
     CHECK(channel_encode_set_object(NULL, &writer, 0, 0x1) == 0);
     CHECK(channel_write_packet(&writer, 0, 0x100, &value, 1) == -ENOSPC);
+
+    /* NVDEC address methods use one word on C7B0 and two on CFB0. */
+    uint64_t setup_va = 0x1200ab000ULL;
+    channel_writer_init(&writer, words, sizeof words / sizeof *words);
+    CHECK_RC(nvdec_address(&writer, NVC9B0_SET_DRV_PIC_SETUP_OFFSET, setup_va, false));
+    CHECK(writer.count == 2);
+    CHECK(words[0] == pb_inc(2, NVC9B0_SET_DRV_PIC_SETUP_OFFSET, 1));
+    CHECK(words[1] == (uint32_t)(setup_va >> 8));
+    channel_writer_init(&writer, words, sizeof words / sizeof *words);
+    CHECK_RC(nvdec_address(&writer, NVC9B0_SET_DRV_PIC_SETUP_OFFSET, setup_va, true));
+    CHECK(writer.count == 3);
+    CHECK(words[0] == ((NVC46F_DMA_NONINCR_OPCODE_VALUE << 29) |
+                       (2u << 16) | (2u << 13) |
+                       (NVC9B0_SET_DRV_PIC_SETUP_OFFSET >> 2)));
+    CHECK(words[1] == (uint32_t)(setup_va >> 8) && !words[2]);
+    channel_writer_init(&writer, words, sizeof words / sizeof *words);
+    CHECK_RC(nvdec_address(&writer, NVC9B0_SET_DRV_PIC_SETUP_OFFSET, setup_va + (1ULL << 40), true));
+    CHECK(words[1] == (uint32_t)(setup_va >> 8) && words[2] == 1);
+    channel_writer_init(&writer, words, sizeof words / sizeof *words);
+    CHECK(nvdec_address(&writer, NVC9B0_SET_DRV_PIC_SETUP_OFFSET, setup_va | 1, true) == -EINVAL);
+    CHECK(nvdec_address(&writer, NVC9B0_SET_DRV_PIC_SETUP_OFFSET, 1ULL << 40, false) == -EOVERFLOW);
+    channel_writer_init(&writer, tiny, 2);
+    CHECK(nvdec_address(&writer, NVC9B0_SET_DRV_PIC_SETUP_OFFSET, setup_va, true) == -ENOSPC);
     return 0;
 }
 

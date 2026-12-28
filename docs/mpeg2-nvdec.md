@@ -4,7 +4,7 @@ A frame is dispatched by writing NVDEC methods into a GPU-visible pushbuffer, pu
 
 The sequence below was captured on an RTX 5070 with NVIDIA driver 615.78.08. The standalone decoder uses the NVIDIA kernel driver for decoding and CPU readback for NV12. It was verified with the display environment and `LD_PRELOAD` unset.
 
-The [compat decoder](../src/compat/decode/mpeg2.c) samples native VRAM DMA-BUFs with EGL. On GTX 1060 with 580.196.11, publishing GPPut suffices. See the [channel comparison](rm-portability.md#what-the-decoder-actually-varies) for the USERD and initialization differences. Both GPUs use the same serial picture packet.
+The former compatibility decoder sampled native VRAM DMA-BUFs with EGL. On GTX 1060 with 580.196.11, publishing GPPut sufficed. See the [channel comparison](rm-portability.md#what-the-decoder-actually-varies) for the USERD and initialization differences. Both GPUs used the same serial picture packet. The current VA backends are [mpeg2_nvdec.c](../src/va/nvdec/mpeg2_nvdec.c) and [mpeg2_mspdec.c](../src/va/nvdec/mpeg2_mspdec.c).
 
 ## Implement the decoder
 
@@ -26,13 +26,13 @@ Use an incrementing packet header `0x20000000 | (count << 16) | (subchannel << 1
 
 Allocate noncontiguous cached `NV01_MEMORY_SYSTEM` under the device for the picture setup (`0x4400` bytes) and slice stream (`0x100000` bytes). CPU-map both for writes. DMA-map them into the class `0x0070` object with device ownership and `NVOS46_FLAGS` for 4 KiB pages and deferred TLB invalidation. Enable cache snooping for the stream map. Place the picture descriptor at offset zero and the slice table at `0x200` in the setup allocation.
 
-For direct display, allocate three device-child `NV01_MEMORY_LOCAL_USER` surfaces with `NV_MEMORY_ALLOCATION_PARAMS`. Set `owner` to the client, `type=NVOS32_TYPE_IMAGE`, and `flags=PERSISTENT_VIDMEM | MAP_NOT_REQUIRED | IGNORE_BANK_PLACEMENT` from `NVOS32_ALLOC_FLAGS_*`. Encode contiguous, big-page and block-linear attributes with the `NVOS32_ATTR` fields. Allocate `0x60000` bytes per surface. DMA-map the full size through class `0x0070`, with device ownership, 4 KiB page size and deferred TLB invalidation. These surfaces provide both output and reference storage. The diagnostic file dump uses a CPU-mappable local-user variant described in the [prototype](../build/nvdec_stagea.c).
+For direct display, allocate three device-child `NV01_MEMORY_LOCAL_USER` surfaces with `NV_MEMORY_ALLOCATION_PARAMS`. Set `owner` to the client, `type=NVOS32_TYPE_IMAGE`, and `flags=PERSISTENT_VIDMEM | MAP_NOT_REQUIRED | IGNORE_BANK_PLACEMENT` from `NVOS32_ALLOC_FLAGS_*`. Encode contiguous, big-page and block-linear attributes with the `NVOS32_ATTR` fields. Allocate `0x60000` bytes per surface. DMA-map the full size through class `0x0070`, with device ownership, 4 KiB page size and deferred TLB invalidation. These surfaces provide both output and reference storage. The diagnostic file dump used a CPU-mappable local-user variant described in the historical prototype (not tracked in this tree).
 
 After the deferred maps and before the first GPU access to them, send device control `NV0080_CTRL_CMD_DMA_INVALIDATE_TLB` (`0x0080180c`) with `NV0080_CTRL_DMA_INVALIDATE_TLB_PARAMS.hVASpace=0` and `ALL=TRUE` (dwords `0, 1`). The omitted invalidation produced a PTE read fault at the picture descriptor VA in an earlier replay. [Memory and mapping parameters](../open-gpu-kernel-modules/src/common/sdk/nvidia/inc/nvos.h) · [Device DMA controls](../open-gpu-kernel-modules/src/common/sdk/nvidia/inc/ctrl/ctrl0080/ctrl0080dma.h)
 
 ### Assemble one picture
 
-1. Demux video PES from 188-byte TS packets and parse the MPEG-2 elementary stream in coded order. Keep sequence dimensions, chroma and quantization state across pictures. Start with the defaults in the parser and load transmitted matrices into raster order using the MPEG-2 zigzag. Use the picture start code for coding type and extension 8 for the four `f_code` values, intra DC precision, frame structure, top-field-first, frame prediction/DCT, concealment vectors, quantizer scale, intra VLC and alternate scan. The validated path is progressive 640×360 4:2:0 with I/P/B frame pictures. [Transport and picture parser](../src/compat/decode/mpeg2_ts.c)
+1. Demux video PES from 188-byte TS packets and parse the MPEG-2 elementary stream in coded order. Keep sequence dimensions, chroma and quantization state across pictures. Start with the defaults in the parser and load transmitted matrices into raster order using the MPEG-2 zigzag. Use the picture start code for coding type and extension 8 for the four `f_code` values, intra DC precision, frame structure, top-field-first, frame prediction/DCT, concealment vectors, quantizer scale, intra VLC and alternate scan. The validated path is progressive 640×360 4:2:0 with I/P/B frame pictures. [Transport and picture parser](../tests/mpeg2_ts.c)
 2. Populate a zeroed `nvdec_mpeg2_pic_s` from those fields. Use `sizeof=0x158`, macroblock dimensions 40×23 and the progressive surface fields in the [surface table](#directly-share-the-mpeg-2-decode-and-reference-surface). For the complete offset tuple, set the luma top/bottom/frame offsets to `{0,0x1e0,0}` and chroma top/bottom/frame to `{0x3c0,0x4b0,0x3c0}`, in units of 256 bytes. [Firmware descriptor definition](../open-gpu-doc/classes/video/nvdec_drv.h)
 3. Copy the picture's slices with their start codes to the stream allocation. Write one 32-bit byte offset per slice and a final offset equal to the length before the suffix. Append the 16-byte suffix `00 00 01 b7 00 00 00 00 00 00 01 b7 00 00 00 00` to the stream, set `stream_len` to the resulting length and set `slice_count` to the number of slices. Bounds-check both input allocations, including the sentinel and suffix.
 
@@ -52,7 +52,7 @@ The table records the Blackwell VDPAU sequence. `index` starts at 1 and incremen
 | `SEMAPHORE_A/B/C`, then `SEMAPHORE_D` | Slot **byte** VA high/low, `index`, then `1` (release, four-word structure). Publish the new slot value. |
 | `SEMAPHORE_A/B/C`, then `SEMAPHORE_D` | Done **byte** VA high/low, `index`, then `0x101` (release with awaken enabled). Signal the completion point the CPU polls. |
 
-For the serial compatibility suite, omit the host acquire and slot release. After `EXECUTE`, [channel_submit_picture](../src/compat/channel.c) appends just the done release with payload `1` in `SEMAPHORE_D` and waits for `index` before reusing the input. This keeps one picture in flight and uses the same packet on C06F and CA6F. Keep separate slot synchronization if several pictures can be outstanding.
+The former serial compatibility suite omitted the host acquire and slot release. After `EXECUTE`, its channel helper appended just the done release with payload `1` in `SEMAPHORE_D` and waited for `index` before reusing the input. That kept one picture in flight and used the same packet on C06F and CA6F. Keep separate slot synchronization if several pictures can be outstanding; the current VA path submits asynchronously.
 
 To publish a command segment, write the words into the command slot for the current PUT index. Write its GPFIFO entry as two dwords. The first is the low command VA with bits 1:0 clear. The second is `((va >> 32) & 0xff) | (word_count << 10)`. The command address here is a byte VA with a 40-bit field. Keep one entry free and wait for GET before overwriting unread entries. Advance PUT modulo 64. Use a store fence before writing `Nvca6fControl.GPPut` at USERD `+0x8c` and another before writing the work-submit token to USERMODE `+0x90`. On the tested x86-64 path the barrier is `sfence`. GPU GET is at USERD `+0x88`. [Blackwell host definitions](../open-gpu-kernel-modules/src/common/sdk/nvidia/inc/class/clca6f.h) · [C46F acquire flag](../open-gpu-doc/classes/host/clc46f.h)
 
@@ -67,12 +67,12 @@ From the repository root, with NVIDIA's `open-gpu-doc` checkout alongside the so
 ffmpeg -nostdin -i samples/smptebars_mpeg2.mp4 -map 0:v:0 -c:v copy \
     -f mpegts samples/smptebars_mpeg2.ts
 
-# Build the historical standalone probe separately from the compat app.
+# Build the historical standalone probe separately; its source is not tracked in this tree.
 mkdir -p build
 cc -std=gnu11 -O2 -Iopen-gpu-doc \
     -Iopen-gpu-kernel-modules/src/common/sdk/nvidia/inc \
     -Iopen-gpu-kernel-modules/kernel-open/common/inc \
-    nvdec_stagea.c src/decode/mpeg2_ts.c -o build/nvdec_stagea
+    nvdec_stagea.c tests/mpeg2_ts.c -o build/nvdec_stagea
 env -u DISPLAY -u WAYLAND_DISPLAY -u LD_PRELOAD \
     ./build/nvdec_stagea --mpeg2 direct.nv12
 
@@ -156,8 +156,8 @@ matched VDPAU for all 48 interlaced frames through native NV12 EGL.
 The cadence probe also verified field order after DRM PRIME export on
 all three GPUs. Install matching libavutil headers or set `FFMPEG_INCLUDE`
 to enable this check. All four clips passed both FFmpeg and GStreamer
-playback on the RTX 5070. The standalone compatibility TS reader still
-requires progressive pictures.
+playback on the RTX 5070. The test TS reader in [tests/mpeg2_ts.c](../tests/mpeg2_ts.c) still requires
+progressive pictures.
 
 ## Separate VA field pictures
 
@@ -354,15 +354,18 @@ A separate Vulkan Video capability query on this card reports that H.264 Main pr
 
 ## Present decoded frames through DMA-BUF
 
-The [compatibility application](nvdec-compat.md) imports the three decode surfaces into EGL and compares frames in display order. Build it with the NVIDIA headers and run the MPEG-2 checks as part of the full suite.
+The former compatibility application imported the three decode surfaces into EGL and compared frames in display order. The compatibility executable has been removed. Generate the fixtures and run the current VA-API check instead:
 
 ```sh
 ./fetch-nvidia.sh
 meson setup build
 meson compile -C build
 meson compile -C build compat-samples
-./build/nvdec_compat
+sh samples/gencompat.sh --vdpau
+bash tests/check-va-mpeg2.sh build /dev/dri/renderD128
 ```
+
+`check-va-mpeg2.sh` requires `samples/compat/*.vdpau.nv12` from `gencompat.sh --vdpau`.
 
 The original standalone X11 preview used a GL fence per surface to gate NVDEC overwrite and paced playback at 30 fps. The current offscreen comparison reads the rendered differences back before surface reuse.
 

@@ -6,7 +6,7 @@ body:
     attributes:
       value: |
         Reports from working GPUs are welcome. Include your GPU and driver version in the title.
-        Follow the [build and test instructions](https://github.com/elFarto/nvdec-compat#run-the-compatibility-tests) first.
+        Follow the [build and test instructions](https://github.com/elFarto/nvdec-compat#run-the-va-api-hardware-checks) first.
   - type: input
     id: gpu
     attributes:
@@ -25,7 +25,7 @@ body:
     id: result
     attributes:
       label: Overall compatibility result
-      description: Use the Overall line from nvdec_compat, even if the trace batch succeeded.
+      description: Use the result from the VA-API check script, or state that you could not build or finish the checks.
       options:
         - PASS
         - PARTIAL
@@ -39,12 +39,12 @@ body:
     attributes:
       label: Commands and observations
       description: Include any options, errors, or unexpected behaviour. On multi-GPU systems, mention the intended GPU and any CUDA visibility settings.
-      placeholder: ./build/nvdec_compat --minor 0
+      placeholder: tests/check-va-h264.sh build /dev/dri/renderD128
   - type: textarea
     id: report
     attributes:
       label: Compatibility report or error output
-      description: Paste the terminal output here if you are not attaching an archive. Include the build revisions and summary when available.
+      description: Paste the terminal output here if you are not attaching an archive. Include the GPU identity, driver version and check summary when available.
       render: text
   - type: textarea
     id: trace

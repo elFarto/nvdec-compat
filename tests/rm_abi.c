@@ -1,5 +1,12 @@
 /* Print Linux RM wire sizes using one NVIDIA source checkout at a time. */
-#include "../src/compat/report.h"
+#include <stddef.h>
+#include <nvos.h>
+#include <nv-ioctl.h>
+#include <nvlimits.h>
+#include <class/cl2080.h>
+#include <ctrl/ctrl0080/ctrl0080gpu.h>
+#include <ctrl/ctrl2080/ctrl2080gpu.h>
+#include <ctrl/ctrl2080/ctrl2080mc.h>
 #include <stdio.h>
 #if __has_include(<alloc/alloc_channel.h>)
 #include <alloc/alloc_channel.h>
@@ -23,7 +30,7 @@ typedef NV_CHANNELGPFIFO_ALLOCATION_PARAMETERS NV_CHANNEL_ALLOC_PARAMS;
 #include <ctrl/ctrl2080/ctrl2080gsp.h>
 #include <nv-unix-nvos-params-wrappers.h>
 #include <nvkms-kapi-private.h>
-#include "../src/compat/nv_drm.h"
+#include "../src/va/drm/nv_drm.h"
 
 #define SIZE(t) printf("%-46s %#zx\n", #t, sizeof(t))
 #define FIELD(t, f) printf("%-46s %#zx\n", #t "." #f, offsetof(t, f))

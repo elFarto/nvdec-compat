@@ -14,7 +14,7 @@
 #include "rm/video_classes.h"
 #include "driver.h"
 #include "video/mpeg2.h"
-#include "../src/compat/decode/mpeg2_ts.h"
+#include "mpeg2_ts.h"
 
 #define CHECK(cond)                                                        \
     do {                                                                   \

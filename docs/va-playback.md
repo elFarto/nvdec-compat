@@ -20,7 +20,7 @@ identifies the application, GPU pair, environment and file. For example,
 
 ## Generate the full inventory
 
-Keep `compat-samples` for the small compatibility suite. For the complete
+Keep `compat-samples` for the compact standard fixture set. For the complete
 application matrix, use one build directory for generation and testing.
 Meson reads the inventory at configuration time, so reconfigure after
 generating or adding clips.

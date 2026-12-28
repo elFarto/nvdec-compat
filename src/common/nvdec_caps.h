@@ -6,7 +6,7 @@
 
 /* NV0080_CTRL_CMD_NVDEC_GET_CAPS returns an 8-byte capsTbl. These helpers
  * mirror the checks in libnvcuvid 470/620 so VA profile selection and the
- * compatibility reporter agree on product capabilities. */
+ * historical compatibility reporter agree on product capabilities. */
 enum { NV_NVDEC_CAPS_BYTES = 8 };
 
 static inline bool nvdec_caps_h264_disabled(const uint8_t* caps) {

@@ -18,11 +18,11 @@ class TraceBatch(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
-        source = Path(__file__).resolve().parents[1] / "src/compat/trace/trace-vdpau.py"
+        source = Path(__file__).resolve().parents[1] / "src/trace/trace-vdpau.py"
         self.script = self.root / "trace-nvdec"
         shutil.copyfile(source, self.script)
         (self.root / "rmtrace-cuvid.so").touch()
-        self.program("nvdec_compat", f'echo "{GPU1}"\necho "report $@"')
+        self.program("rmtrace-info", f'echo "{GPU1}"\necho "report $@"')
         self.cuda = self.root / "cuda_devices.py"
         self.cuda.write_text('print("0 0000:09:00.0")')
         for name in ("ffmpeg", "mpv"):
@@ -101,20 +101,17 @@ printf '\\n  picture setup va=0x1 bytes=0 unavailable\\n  picture setup va=0x2 b
             self.assertIn("exit=124", summary)
             self.assertIn("exit=23", summary)
             self.assertIn("004 PASS 'working video.ivf' exit=0 pushbuffers=1 picture_setups=1", summary)
-            self.assertEqual(archive.extractfile("report.txt").read(), f"{GPU1}\nreport --samples . --verbose --timeout 30\n".encode())
+            self.assertEqual(archive.extractfile("report.txt").read(), f"{GPU1}\nreport \n".encode())
             self.assertIn(b"+cuda", archive.extractfile("004/client.log").read())
             self.assertNotIn("reference.nv12", summary)
 
     def test_render_node_denied_keeps_nvdec_capture(self):
-        self.program("nvdec_compat", f"""echo "{GPU1}"
-echo "  DRM open /dev/dri/renderD128 (read/write) Permission denied"
-echo "  DRM preflight SKIP (Permission denied)"
-echo "Overall UNTESTED  GPUs=1 failures=0" """)
+        self.program("rmtrace-info", f'echo "{GPU1}"\necho "inventory ready"')
         (self.root / "av1.ivf").touch()
         result = self.launch("--samples", ".")
         self.assertEqual(result.returncode, 0, result.stderr)
         with tarfile.open(self.archive) as archive:
-            self.assertIn(b"Permission denied", archive.extractfile("report.txt").read())
+            self.assertIn(b"inventory ready", archive.extractfile("report.txt").read())
             self.assertIn(b"captures=1 passed=1 incomplete=0", archive.extractfile("capture.txt").read())
             self.assertIn(b"picture setup", archive.extractfile("001/nvdec.log").read())
 
@@ -156,19 +153,19 @@ echo "Overall UNTESTED  GPUs=1 failures=0" """)
 
     def test_failed_report_keeps_results_and_captures(self):
         (self.root / "a.ts").touch()
-        self.program("nvdec_compat", f'echo "{GPU1}"\necho "$@"\necho "decode FAIL" >&2\nexit 1')
+        self.program("rmtrace-info", f'echo "{GPU1}"\necho "$@"\necho "inventory FAIL" >&2\nexit 1')
         result = self.launch("--minor", "1", "--test-timeout", "7", "a.ts")
         self.assertEqual(result.returncode, 1, result.stderr)
         with tarfile.open(self.archive) as archive:
             self.assertEqual(archive.extractfile("report.txt").read(),
-                             f"{GPU1}\n--samples samples/compat --verbose --timeout 7 --minor 1\ndecode FAIL\n".encode())
+                             f"{GPU1}\n--minor 1\ninventory FAIL\n".encode())
             summary = archive.extractfile("capture.txt").read()
             self.assertIn(b"report_exit=1", summary)
             self.assertIn(b"captures=1 passed=1 incomplete=0", summary)
             self.assertIn(b"submission=1", archive.extractfile("001/nvdec.log").read())
 
     def test_reordered_devices_and_minor_filter(self):
-        self.program("nvdec_compat", f'echo "{GPU2}"\necho "{GPU1}"')
+        self.program("rmtrace-info", f'echo "{GPU2}"\necho "{GPU1}"')
         self.cuda.write_text('print("0 0000:09:00.0")\nprint("1 0000:04:00.0")')
         (self.root / "a.ts").touch()
         for client in ("ffmpeg", "mpv"):
@@ -196,7 +193,7 @@ echo "Overall UNTESTED  GPUs=1 failures=0" """)
         self.assertIn("observed-rm=3", result.stdout)
 
     def test_hidden_or_ambiguous_device(self):
-        self.program("nvdec_compat", f'echo "{GPU2}"\necho "{GPU1}"')
+        self.program("rmtrace-info", f'echo "{GPU2}"\necho "{GPU1}"')
         (self.root / "a.ts").touch()
         result = self.launch("a.ts")
         self.assertEqual(result.returncode, 1)
@@ -219,7 +216,7 @@ echo "Overall UNTESTED  GPUs=1 failures=0" """)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 with tarfile.open(self.archive) as archive:
                     report = archive.extractfile("report.txt").read()
-                    self.assertEqual(b"--info-only" in report, flag == "--info-only")
+                    self.assertEqual(report, f"{GPU1}\nreport \n".encode())
                 self.archive.unlink()
 
     def test_explicit_mpv_and_exclusive_output(self):

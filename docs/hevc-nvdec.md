@@ -1,20 +1,20 @@
 # Direct HEVC decode and EGL import
 
-The compatibility suite decodes a generated 640×360 progressive 8-bit 4:2:0 Main Annex B stream. It contains an IDR followed by eleven single-slice P pictures with one active past reference and no display reordering. GStreamer parses the parameter sets and slice headers. The Linux NVIDIA kernel driver submits the compressed pictures to NVDEC without CUVID or VDPAU. The suite independently decodes the same fixture with FFmpeg and compares the native EGL output for every frame.
+The former compatibility suite decoded a generated 640×360 progressive 8-bit
+4:2:0 Main Annex B stream with an IDR followed by eleven single-slice P
+pictures, one active past reference and no display reordering. The Linux
+NVIDIA kernel driver submitted the pictures to NVDEC without CUVID or VDPAU.
+The current VA-API coverage, including high depth, 4:2:2 and 4:4:4, is under
+[VA-API driver](#va-api-driver). The compatibility executable has been
+removed; its fixture remains in `samples/compat` for the VA checks.
 
 ```sh
-meson setup build
-meson compile -C build
 meson compile -C build compat-samples
-./build/nvdec_compat
+tests/check-va-hevc.sh build /dev/dri/renderD128
 ```
 
-For the hardware comparison, generate the reference on the target machine with a working VDPAU display. FFmpeg downloads VDPAU output into `samples/compat/hevc-ip.vdpau.nv12`. Only the reference generation needs VDPAU.
-
-```sh
-./samples/gencompat.sh --vdpau
-./build/nvdec_compat --vdpau-reference
-```
+`./samples/gencompat.sh --vdpau` still generates the historical VDPAU reference
+in `samples/compat/hevc-ip.vdpau.nv12`.
 
 ## Pascal and Blackwell traces
 
@@ -41,9 +41,9 @@ For the command comparison, join split picture submissions across ring wrap and 
 ## Submission and references
 
 1. Open the selected C2B0 or CFB0 decode object and select HEVC application 7. Allocate mapped scratch for the NVIDIA picture descriptor, bitstream, scaling and tile tables, filter and SAO data, intra-top data, co-located motion data and status. The Blackwell HEVC trace also binds method `0x4dc` to writable scratch. The public class headers do not identify its purpose. [GPU initialization](gpu-initialization.md) [NVDEC method definitions](../open-gpu-doc/classes/video/clc9b0.h)
-2. Populate `nvdec_hevc_pic_s` from the active SPS, PPS and slice. The bitstream holds a start code followed by the slice NAL. The single-tile geometry table contains the width and height in CTUs. The scratch stride and filter, SAO and bitstream-control offsets use the shared 640×360 layout above. [Firmware descriptor](../open-gpu-doc/classes/video/nvdec_drv.h#L353) [HEVC implementation](../src/compat/decode/hevc.c)
+2. Populate `nvdec_hevc_pic_s` from the active SPS, PPS and slice. The bitstream holds a start code followed by the slice NAL. The single-tile geometry table contains the width and height in CTUs. The scratch stride and filter, SAO and bitstream-control offsets use the shared 640×360 layout above. [Firmware descriptor](../open-gpu-doc/classes/video/nvdec_drv.h#L353) [HEVC implementation](../src/va/nvdec/hevc_nvdec.c)
 3. Resolve the negative short-term references by picture order count and retain the slots listed in the reference picture set. Populate the initial list and POC differences in the firmware descriptor. Bind luma and chroma VAs independently and use the same slot for the corresponding motion data. Wait for the NVDEC fence and check the decoded macroblock count and firmware error fields.
-4. Use KBL, two GOBs per block, and the class-specific value in `reserved6` at byte `0x71` of the picture descriptor. Export the existing decode/reference VRAM as a PRIME DMA-BUF and import it as NV12 with the modifier reported for that device. Both planes have a 640-byte pitch, with Y at zero and UV at `0x3c000`. EGL completes its readback before the slot can be reused. [DRM export](../src/compat/dmabuf.c) [EGL comparison](../src/compat/dmabuf_display.c)
+4. Use KBL, two GOBs per block, and the class-specific value in `reserved6` at byte `0x71` of the picture descriptor. Export the existing decode/reference VRAM as a PRIME DMA-BUF and import it as NV12 with the modifier reported for that device. Both planes have a 640-byte pitch, with Y at zero and UV at `0x3c000`. EGL completes its readback before the slot can be reused. [DRM export](../src/va/drm/dmabuf.c) [EGL comparison](../tests/va_mpeg2_egl.c)
 
 ## Verification
 
@@ -88,8 +88,8 @@ The scratch offsets match the CUVID 620.85.02 layout:
   equals `P`; for P010/P012 the pitch is twice the sample count.
 - CUVID writes two setup words beyond the public `nvdec_hevc_pic_s`: at `0x11c`
   it stores `framestride / 128 + 1`, and at `0x120` it stores `0xffff`. The
-  compatibility decoder leaves these zero and passes the 640×360 fixture, but
-  the VA-API backend failed 1024×360 and 1920×1080 inter pictures with firmware
+  former compatibility decoder left these zero and passed the 640×360 fixture,
+  but the VA-API backend failed 1024×360 and 1920×1080 inter pictures with firmware
   error status 11 until it wrote the same words.
 - `reserved6` is `2` for P010/P012 and P210/P212 on Blackwell, and `9` for
   8-bit NV12/NV16; the reserved 16-bit word at `0xba` (`reserved7`) is `0`, `3`

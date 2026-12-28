@@ -1,6 +1,6 @@
 /* Packed NVDEC AV1 default coefficient CDF images. The four AV1
  * quantizer categories select tables at base_q_idx 21, 61 and 121.
- * Categories 2 and 3 are reproduced from the compatibility fixtures;
+ * Categories 2 and 3 are reproduced from the test fixtures;
  * categories 0 and 1 match the libvdpau_nvidia.so 620.85.02 helper. */
 #include "av1_cdf.h"
 
