@@ -102,6 +102,26 @@ The scratch offsets match the CUVID 620.85.02 layout:
   matrices in VA buffer order. The slice edge offset (`v3.HevcSliceEdgeOffset`)
   equals `HevcSaoAboveOffset`, matching CUVID.
 
+The frontend parses the first slice header to recover the short-term RPS
+index or inline size and any long-term RPS syntax; VA supplies no bit count
+for the latter. This sets `sw_hdr_skip_length` and
+`num_bits_short_term_ref_pics_in_slice` to the same values seen in CUVID
+traces. HEVC field pictures are accepted when `CurrPic` and reference entries
+carry consistent `VA_PICTURE_HEVC_FIELD_PIC`/`BOTTOM_FIELD` flags. Unavailable
+client placeholders without an RPS flag are skipped, while decoded DPB
+pictures that are not used by the current picture are retained so a later RPS
+can reuse their slots. The initial firmware candidate lists follow
+`RefPicSetStCurrBefore` (descending POC), `RefPicSetStCurrAfter` (ascending
+POC) and `RefPicSetLtCurr` order; slice list modifications are parsed by the
+firmware. Retained unreferenced DPB pictures stay bound and long-term slots
+set `longtermflag`, while `num_ref_frames` counts the active RPS references.
+Tiles use the row-major list of `(column width, row height)` CTU pairs from
+`column_width_minus1[]`/`row_height_minus1[]`, up to 20 columns by 22 rows.
+The firmware scaling block stores each matrix transposed relative to the VA
+IQ buffer. Because VA has no `deblocking_filter_control_present_flag`, the
+frontend enables it when the override/disable flags or beta/tc offsets are
+nonzero, matching CUVID captures.
+
 `VAProfileHEVCMain`, `VAProfileHEVCMain10` and `VAProfileHEVCMain12` are
 advertised when the hardware reports 4:2:0 support, the required NV12/P010/P012
 surface formats exist, and the measured capability depth permits them.
@@ -185,9 +205,32 @@ report `VAProfileHEVCMain422_10`, and its 4:4:4 fixtures when
 S416 format or planar YUV444 on all tested stacks. Firefox's VA-API surface
 importer currently accepts only NV12, YV12, P010 and P016, so Firefox playback
 does not import these 4:4:4 surfaces zero-copy; the 4:4:4 formats target
-direct VA-API and EGL clients. Interlaced/field pictures, long-term references
-and tiles remain unimplemented or unadvertised; WPP is accepted but not
-exercised by a dedicated fixture.
+direct VA-API and EGL clients.
+
+The same script verifies field-coded and less common coding tools against
+FFmpeg software output using checksum-pinned FATE fixtures and generated
+streams. All comparisons below matched exactly on RTX 5070 / 620.85.02:
+`hevc/paired_fields.hevc` (four 1920×540 10-bit 4:2:2 fields alternating top
+and bottom, P210), generated 16-frame top-first and bottom-first Main field
+streams, `TILES_A_Cisco_2.bit` and `TILES_B_Cisco_1.bit` (100 1920×1080
+pictures each with 5×5 non-uniform and uniform tile layouts and per-picture
+tile changes), `WPP_A_ericsson_MAIN_2.bit` (48 pictures), `DSLICE_A_HHI_5.bit`
+(50 pictures with dependent slice segments), `ipcm_A_NEC_3.bit` and
+`IPCM_A_RExt_NEC.bit` (PCM), `TSKIP_A_MS_3.bit` (17 transform-skip pictures),
+`CONFWIN_A_Sony_1.bit` (60 pictures with one-unit crop on all four sides,
+compared against uncropped software output at the coded 416×240 size),
+`QMATRIX_A_RExt_Sony_1.bit` (20 1280×720 8-bit 4:4:4 pictures with explicit
+scaling lists and transform-skip syntax), `LTRPSPS_A_Qualcomm_1.bit` (500
+pictures using SPS long-term references and list modifications),
+`SAO_A_MediaTek_4.bit` (60), `STRUCT_A_Samsung_5.bit` (60),
+`RQT_A_HHI_4.bit` (2), and `AMP_D_Hisilicon.bit` (100). Generated 64×64,
+144×144, 8192×128 and 128×8192 streams also matched, covering both maximum
+coded axes and frames below the reported 144-pixel minimum. The FATE
+`PICSIZE_A_Bossen_1.bit` stream requires 1056×8440; the driver and FFmpeg
+reject it before allocation because height exceeds the 8192 hardware and
+client constraint. The combined 8192×8192 corner, maximum tile grids,
+inter-picture resolution changes, VUI/SEI/HDR metadata propagation, SCC,
+MV-HEVC and alpha decode remain open.
 
 Verified on RTX 5070, driver 620.85.02: 24-frame 640×360 Main 4:4:4 8-bit
 (444P and NV24) and 10-bit (Q416 and P410) streams with B pictures and
@@ -217,7 +260,11 @@ frames, including the same 36 high-depth frames. The optional multi-slice
 encoder was unavailable. Both NVIDIA importers (GTX 1060 and GTX 760)
 matched 88 NV12 frames, but failed to import plane zero of P010 and P012
 with `EGL_BAD_MATCH`. On both devices `egl-modifiers` listed P010 but
-omitted R16, the separate luma plane format used by the checker.
+omitted R16, the separate luma plane format used by the checker. On the
+same GTX 1060 with 470.256.02, the extended Main-conformance, field,
+long-term-reference and 8192-axis fixtures also matched through both native
+NVIDIA and linear Intel routes; 4:2:2 and 4:4:4 fixtures were skipped because
+the 470 profile table does not advertise those profiles.
 
 A separate probe on 470.256.02 passed both DMA-BUF plane offsets and
 pitches to a single EGL image. Both the GTX 1060 (tiled) and GTX 760

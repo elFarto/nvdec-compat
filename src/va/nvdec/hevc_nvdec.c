@@ -29,6 +29,7 @@ enum {
 
 _Static_assert(sizeof(nvdec_hevc_pic_s) <= SCALING_OFFSET, "HEVC setup overlaps scaling storage");
 _Static_assert(NV_HEVC_SCALING_BYTES <= TILE_OFFSET - SCALING_OFFSET, "HEVC scaling storage overlaps tile table");
+_Static_assert(NV_HEVC_MAX_TILES * 2 * sizeof(uint16_t) <= STATUS_OFFSET - TILE_OFFSET, "HEVC tile table overlaps status");
 _Static_assert(sizeof(nvdec_status_s) <= STREAM_OFFSET - STATUS_OFFSET, "HEVC status overlaps bitstream");
 
 typedef struct hevc_state {
@@ -126,6 +127,9 @@ static int hevc_bind_slots(const hevc_state* state, const nv_picture_hevc* pic, 
       bases[slot] = bindings->refs[i].va;
       slots[i] = slot;
       p->RefDiffPicOrderCnts[slot] = (int16_t)diff;
+      if ((pic->long_term_refs & (1u << i)) && slot < 16) {
+         p->longtermflag |= (uint16_t)(1u << (15 - slot));
+      }
    }
    unsigned current = 0;
    while (current < HEVC_SLOTS && next->valid[current]) {
@@ -134,7 +138,7 @@ static int hevc_bind_slots(const hevc_state* state, const nv_picture_hevc* pic, 
    if (current == HEVC_SLOTS) {
       return -EINVAL;
    }
-   p->num_ref_frames = pic->ref_count;
+   p->num_ref_frames = pic->active_ref_count;
    p->curr_pic_idx = (uint8_t)current;
    bases[current] = bindings->target.va;
    fill_ref_list(p->initreflistidxl0, pic->ref_list0, pic->active_l0, slots, pic->ref_count);
@@ -176,7 +180,24 @@ static int hevc_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const n
    unsigned width = pic->setup.pic_width_in_luma_samples, height = pic->setup.pic_height_in_luma_samples;
    bool is_444 = pic->chroma_format_idc == 3;
    uint32_t fourcc = hevc_decode_fourcc(pic);
-   if (!width || !height || !fourcc || layout->fourcc != fourcc || !pic->tile_width_ctbs || !pic->tile_height_ctbs) {
+   if (!width || !height || !fourcc || layout->fourcc != fourcc || !pic->tile_width_ctbs || !pic->tile_height_ctbs ||
+       !pic->tile_columns || !pic->tile_rows || pic->tile_columns > NV_HEVC_MAX_TILE_COLUMNS || pic->tile_rows > NV_HEVC_MAX_TILE_ROWS) {
+      return -EINVAL;
+   }
+   uint64_t tile_cols = 0, tile_rows = 0;
+   for (unsigned i = 0; i < pic->tile_columns; ++i) {
+      if (!pic->tile_col_width[i]) {
+         return -EINVAL;
+      }
+      tile_cols += pic->tile_col_width[i];
+   }
+   for (unsigned i = 0; i < pic->tile_rows; ++i) {
+      if (!pic->tile_row_height[i]) {
+         return -EINVAL;
+      }
+      tile_rows += pic->tile_row_height[i];
+   }
+   if (tile_cols != pic->tile_width_ctbs || tile_rows != pic->tile_height_ctbs) {
       return -EINVAL;
    }
    unsigned bytes_per_sample = pic->bit_depth > 8 ? 2 : 1;
@@ -290,8 +311,12 @@ static int hevc_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const n
       memcpy(mem + SCALING_OFFSET, pic->scaling, NV_HEVC_SCALING_BYTES);
    }
    uint16_t* tiles = (uint16_t*)(mem + TILE_OFFSET);
-   tiles[0] = pic->tile_width_ctbs;
-   tiles[1] = pic->tile_height_ctbs;
+   for (unsigned r = 0; r < pic->tile_rows; ++r) {
+      for (unsigned c = 0; c < pic->tile_columns; ++c) {
+         *tiles++ = pic->tile_col_width[c];
+         *tiles++ = pic->tile_row_height[r];
+      }
+   }
    nvdec_status_s* status = (void*)(mem + STATUS_OFFSET);
    memcpy(mem + STREAM_OFFSET, stream->data, stream->size);
    memset(mem + STREAM_OFFSET + stream->size, 0, 64);

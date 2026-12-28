@@ -4,13 +4,18 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 build=$(realpath "${1:-build}")
 node=${2:-/dev/dri/renderD128}
+samples=${3:-$build/hevc-samples}
 meson compile -C "$build" va va-mpeg2-egl
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
 compare() {
-    local input=$1 size=$2 frames=$3 format=$4 output
+    local input=$1 size=$2 frames=$3 format=${4:-nv12} reference_mode=${5:-} output
     local reference_pix_fmt nv_test_format
+    local -a reference_options=()
+    if [[ $reference_mode == uncropped ]]; then
+        reference_options=(-apply_cropping 0)
+    fi
     case $format in
         nv12) reference_pix_fmt=nv12; nv_test_format=nv12 ;;
         p010) reference_pix_fmt=p010le; nv_test_format=p010 ;;
@@ -26,7 +31,7 @@ compare() {
         p412-12) reference_pix_fmt=p412le; nv_test_format=p412-12 ;;
         *) echo "unknown format $format" >&2; exit 2 ;;
     esac
-    ffmpeg -nostdin -v error -xerror -i "$input" -map 0:v:0 \
+    ffmpeg -nostdin -v error -xerror "${reference_options[@]}" -i "$input" -map 0:v:0 \
         -pix_fmt "$reference_pix_fmt" -fps_mode passthrough -f rawvideo -y "$tmp/ref.$nv_test_format"
     echo "$input"
     output=$(LIBVA_DRIVER_NAME=nvidia LIBVA_DRIVERS_PATH="$build" \

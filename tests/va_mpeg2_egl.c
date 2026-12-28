@@ -523,8 +523,8 @@ VAStatus vaExportSurfaceHandle(VADisplay dpy, VASurfaceID id, uint32_t type,
     if (!frame && getenv("NV_TEST_VIDEO")) {
         CHECK(sscanf(getenv("NV_TEST_VIDEO"), "%ux%ux%u", &visible_width,
                      &visible_height, &frames) == 3);
-        CHECK(visible_width && visible_width <= 4096 && !(visible_width & 1));
-        CHECK(visible_height && visible_height <= 4096 && !(visible_height & 1) && frames);
+        CHECK(visible_width && visible_width <= 8192 && !(visible_width & 1));
+        CHECK(visible_height && visible_height <= 8192 && !(visible_height & 1) && frames);
     }
     CHECK(desc->width >= visible_width && desc->height >= visible_height);
     CHECK(desc->num_objects == expected_objects() && frame < frames);

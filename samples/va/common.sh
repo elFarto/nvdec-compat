@@ -11,7 +11,7 @@ supports_profile() {
 }
 
 check_stream() {
-    local input="$samples/$1" base=${5:-$fate_url}
+    local input="$samples/$1" base=${5:-$fate_url} format=${6:-} mode=${7:-}
     if [[ ! -f $input ]]; then
         curl -fsSL --max-time 60 "$base/$1" -o "$tmp/sample"
         printf '%s  %s\n' "$4" "$tmp/sample" | sha256sum --check --status
@@ -19,5 +19,9 @@ check_stream() {
         mv "$tmp/sample" "$input"
     fi
     printf '%s  %s\n' "$4" "$input" | sha256sum --check --status
-    compare "$input" "$2" "$3"
+    if [[ -n $format || -n $mode ]]; then
+        compare "$input" "$2" "$3" "$format" "$mode"
+    else
+        compare "$input" "$2" "$3"
+    fi
 }
