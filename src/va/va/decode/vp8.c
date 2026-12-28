@@ -57,13 +57,15 @@ static VAStatus parameters(nv_va_context* ctx, const VAPictureParameterBufferVP8
    }
 
    /* NVDEC parses the compressed frame header from the first partition. */
+   unsigned frame_width = (width + 15u) & ~15u;
+   unsigned frame_height = (height + 15u) & ~15u;
    pic->setup = (nvdec_vp8_pic_s){
-       .FrameWidth = (unsigned short)((width + 15u) & ~15u),
-       .FrameHeight = (unsigned short)((height + 15u) & ~15u),
+       .FrameWidth = (unsigned short)frame_width,
+       .FrameHeight = (unsigned short)frame_height,
        .keyFrame = key,
        .version = bits.version,
        .errorConcealOn = 1,
-       .HistBufferSize = 0x50,
+       .HistBufferSize = frame_width / 8,
        .current_output_memory_layout = 0,
        .segmentation_feature_data_update = bits.segmentation_enabled && bits.update_segment_feature_data,
    };

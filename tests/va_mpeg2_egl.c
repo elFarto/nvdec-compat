@@ -197,6 +197,10 @@ static FILE *reference;
 static unsigned frame;
 static unsigned max_delta, peak;
 static uint64_t total_delta, samples;
+static bool report_mismatches;
+static bool frame_mismatch;
+static unsigned frame_peak, frame_mismatches;
+static unsigned mismatched_frames;
 
 #define CHECK(cond)                                                        \
     do {                                                                   \
@@ -212,6 +216,9 @@ static void initialise(void)
     const char *node = getenv("NV_TEST_DRM");
     const char *path = getenv("NV_TEST_REFERENCE");
     CHECK(node && path);
+    /* Recovery checks keep decoding after pixel mismatches and print one
+     * FRAME line per surface instead of stopping at the first difference. */
+    report_mismatches = getenv("NV_TEST_REPORT_MISMATCHES") != NULL;
     const char *limit = getenv("NV_TEST_MAX_DELTA");
     if (limit) {
         char *end;
@@ -419,9 +426,20 @@ static void check_plane(const VADRMPRIMESurfaceDescriptor *desc, unsigned plane)
             peak = delta;
         }
         if (delta > max_delta) {
-            fprintf(stderr, "frame %u plane %u byte %zu: expected %u, got %u\n",
-                    frame, plane, i, expected[i], actual[i]);
-            exit(EXIT_FAILURE);
+            if (!frame_mismatch) {
+                frame_mismatch = true;
+                frame_peak = 0;
+                frame_mismatches = 0;
+            }
+            if (delta > frame_peak) {
+                frame_peak = delta;
+            }
+            ++frame_mismatches;
+            if (!report_mismatches) {
+                fprintf(stderr, "frame %u plane %u byte %zu: expected %u, got %u\n",
+                        frame, plane, i, expected[i], actual[i]);
+                exit(EXIT_FAILURE);
+            }
         }
     }
     samples += bytes;
@@ -563,6 +581,9 @@ VAStatus vaExportSurfaceHandle(VADisplay dpy, VASurfaceID id, uint32_t type,
     if (!frame) {
         initialise();
     }
+    frame_mismatch = false;
+    frame_peak = 0;
+    frame_mismatches = 0;
     if (planar_444 && bytes_per_sample == 2) {
         check_readback(dpy, id, desc);
     } else {
@@ -582,6 +603,12 @@ VAStatus vaExportSurfaceHandle(VADisplay dpy, VASurfaceID id, uint32_t type,
         }
         CHECK(eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT));
     }
+    if (report_mismatches) {
+        if (frame_mismatch) {
+            ++mismatched_frames;
+        }
+        fprintf(stderr, "FRAME %u %s peak=%u mismatches=%u\n", frame, frame_mismatch ? "MISMATCH" : "MATCH", frame_peak, frame_mismatches);
+    }
     if (++frame == frames) {
         CHECK(!mixed_sizes() || seen_sizes == 3);
         CHECK(fgetc(reference) == EOF && feof(reference));
@@ -600,7 +627,11 @@ VAStatus vaExportSurfaceHandle(VADisplay dpy, VASurfaceID id, uint32_t type,
             fprintf(stderr, "%s peak delta %u, mean absolute error %.6f\n",
                     format_name, peak, (double)total_delta / samples);
         }
-        fprintf(stderr, "Matched %u %s frames\n", frame, format_name);
+        if (report_mismatches) {
+            fprintf(stderr, "Checked %u %s frames, %u mismatched\n", frame, format_name, mismatched_frames);
+        } else {
+            fprintf(stderr, "Matched %u %s frames\n", frame, format_name);
+        }
     }
     return status;
 }

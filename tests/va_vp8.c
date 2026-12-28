@@ -45,7 +45,7 @@ static VASliceParameterBufferVP8 valid_slice(unsigned bytes, unsigned partitions
    return slice;
 }
 
-static void check_keyframe(nv_driver* drv, VASurfaceID target_id) {
+static void check_keyframe(nv_driver* drv, VASurfaceID target_id, unsigned width, unsigned height) {
    nv_va_context ctx = {.config.desc.profile = VAProfileVP8Version0_3, .drv = drv, .codec = &nv_va_vp8_ops, .width = 640, .height = 368};
    ctx.picture = calloc(1, ctx.codec->picture_size);
    CHECK(ctx.picture);
@@ -53,8 +53,8 @@ static void check_keyframe(nv_driver* drv, VASurfaceID target_id) {
    CHECK(ctx.picture->target && ctx.codec->begin(&ctx) == VA_STATUS_SUCCESS);
 
    VAPictureParameterBufferVP8 params = {
-       .frame_width = 640,
-       .frame_height = 360,
+       .frame_width = width,
+       .frame_height = height,
        .last_ref_frame = VA_INVALID_SURFACE,
        .golden_ref_frame = VA_INVALID_SURFACE,
        .alt_ref_frame = VA_INVALID_SURFACE,
@@ -62,9 +62,10 @@ static void check_keyframe(nv_driver* drv, VASurfaceID target_id) {
    };
    CHECK(send_buffer(&ctx, VAPictureParameterBufferType, &params, sizeof params, 1) == VA_STATUS_SUCCESS);
    const nv_picture_vp8* hw = (const nv_picture_vp8*)ctx.picture;
-   CHECK(ctx.picture->coded.width == 640 && ctx.picture->coded.height == 360);
-   CHECK(hw->setup.FrameWidth == 640 && hw->setup.FrameHeight == 368);
-   CHECK(hw->setup.keyFrame && !hw->setup.version && hw->setup.HistBufferSize == 0x50);
+   unsigned coded_width = (width + 15u) & ~15u, coded_height = (height + 15u) & ~15u;
+   CHECK(ctx.picture->coded.width == width && ctx.picture->coded.height == height);
+   CHECK(hw->setup.FrameWidth == coded_width && hw->setup.FrameHeight == coded_height);
+   CHECK(hw->setup.keyFrame && !hw->setup.version && hw->setup.HistBufferSize == coded_width / 8);
    CHECK(ctx.codec->finish(&ctx) == VA_STATUS_ERROR_INVALID_PARAMETER);
 
    VAProbabilityDataBufferVP8 prob = {0};
@@ -205,7 +206,8 @@ int main(void) {
    CHECK(ctx.codec->finish(&ctx) == VA_STATUS_SUCCESS);
    release_picture(ctx.picture);
 
-   check_keyframe(&drv, ids[3]);
+   check_keyframe(&drv, ids[3], 640, 360);
+   check_keyframe(&drv, ids[3], 398, 258);
    check_inter(&drv, ids[3], ids[0], ids[1], ids[2]);
 
    /* Chromium sends the full frame size as slice_data_size together with a

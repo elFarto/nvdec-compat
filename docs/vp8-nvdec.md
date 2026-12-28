@@ -43,18 +43,67 @@ supplied reference IDs and binds all three reference offsets to the new
 reconstruction.
 
 The [NVDEC backend](../src/va/nvdec/vp8_nvdec.c) seeds the 0x4b0-byte
-probability table once in a decoder-owned 64 KiB VRAM context and keeps it
-across pictures. `VP8_SET_PROB_DATA_OFFSET` points at offset zero and
-`SET_HISTORY_OFFSET` at offset 0x4b00 with `HistBufferSize = 0x50`. The
-descriptor uses macroblock-aligned dimensions, KBL with `gob_height = 0`,
-pitch divided by 16 in `FrameStride`, and half-plane offsets in 256-byte
-units. Luma and chroma methods use the plane bases directly, so the
-descriptor's chroma top and frame offsets stay zero. Firmware status must
-report the full macroblock count. The frontend rejects reserved version values 4–7.
-VP8 submission is asynchronous: each job owns its input workspace and pins
-the 64 KiB probability/history context, which NVDEC updates in submission
+probability table once in a decoder-owned VRAM context and keeps it across
+pictures. The context covers VP8's 4096-pixel maximum width:
+`0x4b00 + (4096 / 8) * 256 = 0x24b00` bytes. `VP8_SET_PROB_DATA_OFFSET`
+points at offset zero and `SET_HISTORY_OFFSET` at offset 0x4b00.
+`HistBufferSize` is `FrameWidth / 8` 256-byte units, matching libnvcuvid
+(the old fixed value 0x50 only matched 640-pixel streams). The descriptor
+uses macroblock-aligned dimensions, KBL with `gob_height = 0`, pitch divided
+by 16 in `FrameStride`, and half-plane offsets in 256-byte units. Luma and
+chroma methods use the plane bases directly, so the descriptor's chroma top
+and frame offsets stay zero. The frontend rejects reserved version values
+4–7. VP8 submission is asynchronous: each job owns its input workspace and
+pins the probability/history context, which NVDEC updates in submission
 order. No host worker is required. The RTX 5070 VA-API suite was rechecked
 with asynchronous submission enabled.
+
+Firmware status normally reports the full macroblock count. Retirement
+accepts `slice_header_error_code == 0`, at least one correctly decoded
+macroblock, `mbs_correctly_decoded + mbs_in_error == expected`, and either
+`error_status == 0` with no error macroblocks or `error_status` 40 or 42.
+Other status values, zero decoded macroblocks (including the forced GP106
+attempt) and slice-header errors fail with `-EIO`.
+
+## Packet loss and keyframe recovery
+
+The [recovery check](../tests/check-va-vp8-recovery.py) encodes a 24-frame
+398×258 version 0 stream with GOP 8, four token partitions and
+`-error-resilient default+partitions`. It parses the compressed header of
+every frame to verify version 0, four token partitions and keyframes at
+frames 0, 8 and 16. It compares native NV12 EGL output with libvpx and
+expects exact frames outside the damaged GOP:
+
+| Variant | Output frames | Mismatching output frames | Exact recovery |
+| --- | --- | --- | --- |
+| intact control | 24 | none | all 24 frames |
+| drop frame 4 packet | 23 | 4–6 (original frames 5–7) | output 7 = original keyframe 8 |
+| drop frame 7 packet | 23 | none | all 23 frames |
+| zero last token partition of frame 4 | 24 | 4–7 | frame 8 through 23 |
+| truncate last token partition of frame 4 | 24 | 4–7 | frame 8 through 23 |
+| zero first token partition of frame 4 | 24 | 4–7 | frame 8 through 23 |
+
+For the dropped-frame cases the reference is the clean raw stream with the
+same packet removed. For the zeroed last partition, firmware reported
+`error_status = 42`, `mbs_correctly_decoded = 425`, `mbs_in_error = 0` and
+no slice-header error. Only the first nine macroblock rows were updated;
+the remaining destination rows kept prior surface contents. libnvcuvid
+accepted the same picture: its reused surface retained the corresponding
+earlier frame there, while the fresh VA surface was zero. Both still resume
+exactly at keyframe 8. Truncating the last partition to half length reported
+`error_status = 40`, `mbs_correctly_decoded = 294` and `mbs_in_error = 131`,
+and its concealed output matched CUVID byte for byte before recovering at
+keyframe 8. Zeroing the first partition also recovered at keyframe 8.
+Earlier trials that corrupted the partition-size table were rejected by
+FFmpeg's parser before VA submission; VA then matched the reference with
+the dropped packet removed. Run the recovery cases with:
+
+```sh
+python3 tests/check-va-vp8-recovery.py build/backend /dev/dri/renderD128 build/vp8-recovery
+```
+
+The standard [VP8 check script](../tests/check-va-vp8.sh) runs them after
+the intact fixtures.
 
 VP8 availability is filtered by the 8-byte NVDEC capability table returned
 by `NV0080_CTRL_CMD_NVDEC_GET_CAPS`. Inspection of libnvcuvid shows that both
@@ -88,5 +137,6 @@ All sixteen resilient streams used libvpx's default error-resilience flag.
 The four- and eight-partition cases also enabled independent partitions.
 GStreamer header parsing verified the version, partition count and disabled
 entropy refresh on every frame of those streams. These comparisons used
-intact packets. Loss concealment, targeted sign bias and the remaining
-reference copy permutations still need dedicated fixtures.
+intact packets; the recovery check above covers dropped frames and damaged
+token partitions. Targeted sign bias and the remaining reference copy
+permutations still need dedicated fixtures.

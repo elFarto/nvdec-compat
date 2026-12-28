@@ -15,9 +15,10 @@ _Static_assert(sizeof(nvdec_vp8_pic_s) == 0xc0, "VP8 descriptor ABI");
 
 enum {
    UNIT = 256,
-   CONTEXT_BYTES = 0x10000,
    HISTORY = 0x4b00,
-   HISTORY_UNITS = 0x50,
+   MAX_WIDTH = 4096,
+   MAX_HISTORY_UNITS = MAX_WIDTH / 8,
+   CONTEXT_BYTES = HISTORY + MAX_HISTORY_UNITS * UNIT,
    GPTIMER_CYCLES = 0x04d3f640,
 };
 
@@ -29,7 +30,7 @@ struct vp8_probabilities {
 };
 
 _Static_assert(sizeof(struct vp8_probabilities) == 0x4b0, "VP8 probability table size");
-_Static_assert(HISTORY + HISTORY_UNITS * UNIT <= CONTEXT_BYTES, "VP8 history exceeds context");
+_Static_assert(HISTORY + MAX_HISTORY_UNITS * UNIT == CONTEXT_BYTES, "VP8 context size");
 
 static uint64_t align_unit(uint64_t bytes) {
    return (bytes + UNIT - 1) & ~(uint64_t)(UNIT - 1);
@@ -79,7 +80,23 @@ typedef struct vp8_nvdec_job {
 static int vp8_nvdec_retire(nv_decoder* dec, nv_job* job) {
    (void)dec;
    const vp8_nvdec_job* state = job->backend;
-   return state ? nvdec_check_status(&state->check) : -EINVAL;
+   if (!state || !state->check.status) {
+      return -EINVAL;
+   }
+   const nvdec_status_s* s = state->check.status;
+   unsigned expected = state->check.expected;
+   if (s->slice_header_error_code || !s->mbs_correctly_decoded || s->mbs_correctly_decoded > expected ||
+       s->mbs_in_error != expected - s->mbs_correctly_decoded) {
+      return -EIO;
+   }
+   if (!s->error_status) {
+      return s->mbs_in_error ? -EIO : 0;
+   }
+   /* Token partition loss stops the firmware at the damaged macroblock row.
+    * Status 40 counts the concealed macroblocks in mbs_in_error; status 42
+    * reports every macroblock as decoded with no error count. libnvcuvid
+    * returns these pictures to the client and resumes at the next keyframe. */
+   return s->error_status == 40 || s->error_status == 42 ? 0 : -EIO;
 }
 
 static int vp8_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv_bindings* bindings, nv_job* job) {
@@ -122,7 +139,11 @@ static int vp8_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
    p->gptimer_timeout_value = GPTIMER_CYCLES;
    p->tileFormat = 1; /* KBL */
    p->gob_height = (uint8_t)(bindings->target.layout->gob_height - 1);
-   p->HistBufferSize = HISTORY_UNITS;
+   unsigned hist_units = p->FrameWidth / 8;
+   if (!hist_units || hist_units > MAX_HISTORY_UNITS) {
+      return -EINVAL;
+   }
+   p->HistBufferSize = hist_units;
    p->VLDBufferSize = (uint32_t)stream->size;
    p->FrameStride[0] = y->pitch / 16;
    p->FrameStride[1] = uv->pitch / 16;

@@ -45,3 +45,5 @@ verify_stream samples/compat/vp8-ip.ivf 640x360 12
 
 source samples/va/common.sh
 source samples/va/vp8.sh
+
+python3 tests/check-va-vp8-recovery.py "$build" "$node" "$tmp/vp8-recovery"
