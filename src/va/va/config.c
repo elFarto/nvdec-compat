@@ -54,7 +54,30 @@ static const nv_va_profile_desc profile_descs[] = {
 
 _Static_assert(sizeof profile_descs / sizeof *profile_descs <= NV_VA_MAX_PROFILES, "VA profile list does not fit the reported maximum");
 
-static bool rt_format_supported(const rm_profile* profile, uint32_t rt_format) {
+static unsigned rt_format_depth(uint32_t rt_format) {
+   switch (rt_format) {
+      case VA_RT_FORMAT_YUV420:
+      case VA_RT_FORMAT_YUV422:
+      case VA_RT_FORMAT_YUV444:
+         return 8;
+      case VA_RT_FORMAT_YUV420_10:
+      case VA_RT_FORMAT_YUV422_10:
+      case VA_RT_FORMAT_YUV444_10:
+         return 10;
+      case VA_RT_FORMAT_YUV420_12:
+      case VA_RT_FORMAT_YUV422_12:
+      case VA_RT_FORMAT_YUV444_12:
+         return 12;
+      default:
+         return 0;
+   }
+}
+
+static bool rt_format_supported(const rm_profile* profile, uint32_t rt_format, uint8_t max_bit_depth) {
+   unsigned depth = rt_format_depth(rt_format);
+   if (!depth || max_bit_depth < depth) {
+      return false;
+   }
    for (uint32_t i = 0; i < profile->surface_fourcc_count; ++i) {
       const nv_format* format = nv_format_find(profile->surface_fourccs[i]);
       if (!format || format->plane_count < 2) {
@@ -117,10 +140,10 @@ static bool rt_format_supported(const rm_profile* profile, uint32_t rt_format) {
    return false;
 }
 
-static uint32_t supported_rt_formats(const rm_profile* profile, uint32_t rt_formats) {
+static uint32_t supported_rt_formats(const rm_profile* profile, uint8_t max_bit_depth, uint32_t rt_formats) {
    uint32_t supported = 0;
    for (uint32_t bit = 1; bit; bit <<= 1) {
-      if ((rt_formats & bit) && rt_format_supported(profile, bit)) {
+      if ((rt_formats & bit) && rt_format_supported(profile, bit, max_bit_depth)) {
          supported |= bit;
       }
    }
@@ -160,8 +183,8 @@ int nv_va_profiles_resolve(nv_va_profiles* out, const rm_profile* profile, const
    for (size_t i = 0; i < sizeof profile_descs / sizeof *profile_descs; ++i) {
       const nv_va_profile_desc* desc = &profile_descs[i];
       const nv_decode_codec_caps* codec = &out->hardware.codecs[desc->codec];
-      if (!out->frontend[desc->codec] || !codec->supported || codec->max_bit_depth < desc->bit_depth || (codec->chroma & desc->chroma) != desc->chroma ||
-          !supported_rt_formats(profile, desc->rt_formats)) {
+      if (!out->frontend[desc->codec] || !codec->supported || (codec->chroma & desc->chroma) != desc->chroma ||
+          !supported_rt_formats(profile, codec->max_bit_depth, desc->rt_formats)) {
          continue;
       }
       if (nv_va_profiles_contains(out, desc->profile)) {
@@ -210,7 +233,7 @@ int nv_va_config_attrib_value(const nv_va_profile_desc* desc, const rm_profile* 
 
    switch (type) {
       case VAConfigAttribRTFormat:
-         *value = supported_rt_formats(profile, desc->rt_formats);
+         *value = supported_rt_formats(profile, codec->max_bit_depth, desc->rt_formats);
          break;
       case VAConfigAttribMaxPictureWidth:
          *value = codec->max_width;

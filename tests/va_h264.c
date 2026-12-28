@@ -28,6 +28,60 @@ static VAStatus send_buffer(nv_va_context *ctx, VABufferType type,
     return ctx->codec->process_buffer(ctx, &buffer);
 }
 
+static void init_test_context(nv_va_context* ctx, nv_driver* drv, VAProfile profile,
+                              uint8_t bit_depth, uint32_t chroma, uint32_t rt_formats,
+                              unsigned width, unsigned height, VASurfaceID target)
+{
+    *ctx = (nv_va_context){
+        .config.desc = {
+            .profile = profile,
+            .entrypoint = VAEntrypointVLD,
+            .codec = NV_DECODE_CODEC_H264,
+            .bit_depth = bit_depth,
+            .chroma = chroma,
+            .rt_formats = rt_formats,
+        },
+        .drv = drv,
+        .codec = &nv_va_h264_ops,
+        .width = width,
+        .height = height,
+    };
+    ctx->state = calloc(1, ctx->codec->state_size);
+    ctx->picture = calloc(1, ctx->codec->picture_size);
+    CHECK(ctx->state && ctx->picture);
+    ctx->picture->target = nv_va_surface_pool_get(&drv->surfaces, target);
+    CHECK(ctx->picture->target);
+}
+
+static void destroy_test_context(nv_va_context* ctx)
+{
+    if (ctx->picture) {
+        ctx->codec->release(ctx, false);
+        for (unsigned i = 0; i < NV_MAX_REFERENCES; ++i) {
+            surface_unref(ctx->picture->refs[i]);
+        }
+        surface_unref(ctx->picture->target);
+        free(ctx->picture->stream.data);
+        free(ctx->picture->stream.offsets);
+        free(ctx->picture);
+        ctx->picture = NULL;
+    }
+    free(ctx->state);
+    ctx->state = NULL;
+}
+
+static VAStatus send_params_case(nv_driver* drv, VAProfile profile, uint8_t config_depth,
+                                 uint32_t config_chroma, uint32_t config_rt,
+                                 VASurfaceID target, VAPictureParameterBufferH264* params)
+{
+    nv_va_context ctx;
+    init_test_context(&ctx, drv, profile, config_depth, config_chroma, config_rt,
+                      448, 288, target);
+    VAStatus status = send_buffer(&ctx, VAPictureParameterBufferType, params, sizeof *params, 1);
+    destroy_test_context(&ctx);
+    return status;
+}
+
 static void check_workspace(void)
 {
     h264_workspace w = h264_get_workspace(40, 23, 2);
@@ -67,6 +121,7 @@ static void check_state_finalize(void)
 static void check_fields(nv_driver *drv, VASurfaceID target)
 {
     nv_va_context ctx = { .config.desc.profile = VAProfileH264Main, .config.desc.bit_depth = 8,
+                          .config.desc.chroma = NV_DECODE_CHROMA_420, .config.desc.rt_formats = VA_RT_FORMAT_YUV420,
                           .drv = drv, .codec = &nv_va_h264_ops, .width = 400, .height = 288 };
     ctx.state = calloc(1, ctx.codec->state_size);
     ctx.picture = calloc(1, ctx.codec->picture_size);
@@ -164,6 +219,7 @@ static void check_attributes(nv_driver* drv)
 static void check_high10(nv_driver* drv, VASurfaceID target)
 {
     nv_va_context ctx = { .config.desc.profile = VAProfileH264High10, .config.desc.bit_depth = 10,
+                          .config.desc.chroma = NV_DECODE_CHROMA_420, .config.desc.rt_formats = VA_RT_FORMAT_YUV420_10,
                           .drv = drv, .codec = &nv_va_h264_ops, .width = 400, .height = 256 };
     ctx.state = calloc(1, ctx.codec->state_size);
     ctx.picture = calloc(1, ctx.codec->picture_size);
@@ -246,6 +302,7 @@ static void check_high422(nv_driver* drv, VASurfaceID nv16, VASurfaceID p210)
         nv_va_context ctx = { .config.desc.profile = VAProfileH264High422,
                               .config.desc.bit_depth = 10,
                               .config.desc.chroma = NV_DECODE_CHROMA_422,
+                              .config.desc.rt_formats = VA_RT_FORMAT_YUV422 | VA_RT_FORMAT_YUV422_10,
                               .drv = drv, .codec = &nv_va_h264_ops, .width = 400, .height = 256 };
         ctx.state = calloc(1, ctx.codec->state_size);
         ctx.picture = calloc(1, ctx.codec->picture_size);
@@ -291,6 +348,323 @@ static void check_high422(nv_driver* drv, VASurfaceID nv16, VASurfaceID p210)
     }
 }
 
+static void check_dpb_stress(void)
+{
+    nv_surface surfaces[18] = {0};
+    nv_picture_h264 pic = {0};
+    h264_state state = {0}, next = {0};
+    nv_bindings bindings = {.target.va = 0x100000};
+    uint64_t bases[H264_SLOTS];
+    nvdec_h264_pic_s p = {0};
+    pic.max_refs = 16;
+    pic.setup.ref_pic_flag = 1;
+    for (unsigned i = 0; i < 16; ++i) {
+        state.valid[i] = true;
+        state.sequence[i] = i + 100;
+        state.dpb_position[i] = i;
+        surfaces[i].writer_sequence = i + 100;
+    }
+    /* Evict slot 5 and keep slot 0 as a long-term reference. */
+    unsigned ref_count = 0;
+    for (unsigned slot = 0; slot < 16; ++slot) {
+        if (slot == 5) {
+            continue;
+        }
+        unsigned i = ref_count++;
+        pic.base.refs[i] = &surfaces[slot];
+        bindings.refs[i] = (nv_image_view){.va = 0x200000 + i * 0x1000, .size = 0x1000};
+        pic.setup.dpb[i] = (nvdec_dpb_entry_s){
+            .state = 3,
+            .is_long_term = slot == 0,
+            .top_field_marking = slot == 0 ? 2 : 1,
+            .bottom_field_marking = slot == 0 ? 2 : 1,
+            .FieldOrderCnt = { (int)slot * 4, (int)slot * 4 },
+            .FrameIdx = slot == 0 ? 7 : (int)slot,
+        };
+    }
+    CHECK(!h264_bind_slots(&state, &pic, &bindings, &p, bases, &next));
+    CHECK(p.CurrPicIdx == 5 && p.CurrColIdx == 5);
+    CHECK(next.dpb_position[5] == NV_MAX_REFERENCES);
+    CHECK(p.dpb[0].is_long_term && p.dpb[0].FrameIdx == 7 && p.dpb[0].index == 0 && p.dpb[0].col_idx == 0);
+    CHECK(p.dpb[5].state == 0);
+    for (unsigned i = 0; i < ref_count; ++i) {
+        unsigned slot = pic.setup.dpb[i].is_long_term ? 0 : (unsigned)pic.setup.dpb[i].FrameIdx;
+        /* FrameIdx equals the slot for the short-term entries above. */
+        CHECK(slot < 16 && slot != 5);
+        CHECK(bases[slot] == bindings.refs[i].va);
+        CHECK(p.dpb[slot].index == slot && p.dpb[slot].col_idx == slot);
+    }
+
+    /* The new picture becomes reference slot 5 on retirement. */
+    surfaces[16].writer_sequence = 500;
+    p.ref_pic_flag = 1;
+    h264_finalize_state(&next, &state, &p, 500);
+    CHECK(next.valid[5] && next.sequence[5] == 500 && !next.field[5]);
+    state = next;
+    memset(&next, 0, sizeof next);
+    memset(&pic.setup.dpb, 0, sizeof pic.setup.dpb);
+    memset(pic.base.refs, 0, sizeof pic.base.refs);
+    memset(bindings.refs, 0, sizeof bindings.refs);
+    bindings.target.va = 0x300000;
+    ref_count = 0;
+    for (unsigned slot = 0; slot < 16; ++slot) {
+        unsigned i = ref_count++;
+        pic.base.refs[i] = slot == 5 ? &surfaces[16] : &surfaces[slot];
+        bindings.refs[i] = (nv_image_view){.va = 0x400000 + i * 0x1000, .size = 0x1000};
+        pic.setup.dpb[i] = (nvdec_dpb_entry_s){
+            .state = 3,
+            .is_long_term = slot == 0,
+            .top_field_marking = slot == 0 ? 2 : 1,
+            .bottom_field_marking = slot == 0 ? 2 : 1,
+            .FieldOrderCnt = { (int)slot * 4, (int)slot * 4 },
+            .FrameIdx = slot == 0 ? 7 : (slot == 5 ? 8 : (int)slot),
+        };
+    }
+    CHECK(!h264_bind_slots(&state, &pic, &bindings, &p, bases, &next));
+    CHECK(p.CurrPicIdx == 16 && p.CurrColIdx == 16);
+    CHECK(p.dpb[0].is_long_term && p.dpb[0].FrameIdx == 7);
+    CHECK(p.dpb[5].state == 3 && p.dpb[5].index == 5 && p.dpb[5].col_idx == 5);
+    CHECK(p.dpb[5].FrameIdx == 8);
+    CHECK(bases[16] == bindings.target.va);
+}
+
+static void check_long_term_lists(void)
+{
+    nv_layout_params params = {
+        .pitch_alignment = 64, .row_alignment = 32, .plane_alignment = 256, .allocation_alignment = 65536,
+    };
+    nv_layout layout = {0};
+    CHECK(nv_layout_build(&params, 64, 64, DRM_FORMAT_NV12, &layout) == 0);
+    nv_picture_h264 pic = { .bit_depth = 8, .max_refs = 4 };
+    nvdec_h264_pic_s p = {
+        .PicWidthInMbs = 4, .FrameHeightInMbs = 4,
+        .frame_mbs_only_flag = 1, .direct_8x8_inference_flag = 1,
+        .log2_max_frame_num_minus4 = 0, .CurrPicIdx = 3, .CurrColIdx = 3,
+        .frame_num = 4, .CurrFieldOrderCnt = { 8, 8 },
+    };
+    p.dpb[0] = (nvdec_dpb_entry_s){
+        .state = 3, .is_long_term = 1, .top_field_marking = 2, .bottom_field_marking = 2,
+        .FieldOrderCnt = { 0, 0 }, .FrameIdx = 1,
+    };
+    p.dpb[1] = (nvdec_dpb_entry_s){
+        .state = 3, .top_field_marking = 1, .bottom_field_marking = 1,
+        .FieldOrderCnt = { 4, 4 }, .FrameIdx = 1,
+    };
+    p.dpb[2] = (nvdec_dpb_entry_s){
+        .state = 3, .top_field_marking = 1, .bottom_field_marking = 1,
+        .FieldOrderCnt = { 12, 12 }, .FrameIdx = 3,
+    };
+    uint8_t setup[NV_H264_NEW_SETUP_BYTES];
+    nv_h264_new_build_setup(setup, &pic, &p, &layout, 0);
+    CHECK(!memcmp(setup + 0x40, &p.dpb[0], sizeof p.dpb[0]));
+    const uint8_t p_list[4] = { 2, 1, 0, 0x1f };
+    const uint8_t list0[4] = { 1, 2, 0, 0x1f };
+    const uint8_t list1[4] = { 2, 1, 0, 0x1f };
+    CHECK(!memcmp(setup + 0x140, p_list, sizeof p_list));
+    CHECK(!memcmp(setup + 0x160, list0, sizeof list0));
+    CHECK(!memcmp(setup + 0x180, list1, sizeof list1));
+}
+
+static void check_config_boundaries(nv_driver* drv, VASurfaceID nv12, VASurfaceID p010,
+                                    VASurfaceID nv16, VASurfaceID p210)
+{
+    const VAPictureH264 invalid = { .flags = VA_PICTURE_H264_INVALID };
+    const VAPictureParameterBufferH264 base = {
+        .picture_width_in_mbs_minus1 = 1, .picture_height_in_mbs_minus1 = 1,
+        .seq_fields.bits = { .chroma_format_idc = 1, .frame_mbs_only_flag = 1 },
+        .pic_fields.bits = { .reference_pic_flag = 1 },
+        .num_ref_frames = 1,
+    };
+    VAPictureParameterBufferH264 params = base;
+    for (unsigned i = 0; i < NV_MAX_REFERENCES; ++i) {
+        params.ReferenceFrames[i] = invalid;
+    }
+    params.CurrPic.picture_id = p010;
+    params.bit_depth_luma_minus8 = params.bit_depth_chroma_minus8 = 2;
+    CHECK(!send_params_case(drv, VAProfileH264High10, 10, NV_DECODE_CHROMA_420, VA_RT_FORMAT_YUV420_10,
+                            p010, &params));
+    params.CurrPic.picture_id = nv12;
+    params.bit_depth_luma_minus8 = params.bit_depth_chroma_minus8 = 0;
+    CHECK(send_params_case(drv, VAProfileH264High10, 10, NV_DECODE_CHROMA_420, VA_RT_FORMAT_YUV420_10,
+                           nv12, &params) == VA_STATUS_ERROR_INVALID_PARAMETER);
+    params.CurrPic.picture_id = p210;
+    params.seq_fields.bits.chroma_format_idc = 2;
+    params.bit_depth_luma_minus8 = params.bit_depth_chroma_minus8 = 2;
+    CHECK(send_params_case(drv, VAProfileH264High10, 10, NV_DECODE_CHROMA_420, VA_RT_FORMAT_YUV420_10,
+                           p210, &params) == VA_STATUS_ERROR_INVALID_PARAMETER);
+    CHECK(!send_params_case(drv, VAProfileH264High422, 10, NV_DECODE_CHROMA_422,
+                            VA_RT_FORMAT_YUV422 | VA_RT_FORMAT_YUV422_10, p210, &params));
+    params.CurrPic.picture_id = nv16;
+    params.bit_depth_luma_minus8 = params.bit_depth_chroma_minus8 = 0;
+    CHECK(!send_params_case(drv, VAProfileH264High422, 10, NV_DECODE_CHROMA_422,
+                            VA_RT_FORMAT_YUV422 | VA_RT_FORMAT_YUV422_10, nv16, &params));
+    params.CurrPic.picture_id = p210;
+    params.bit_depth_luma_minus8 = params.bit_depth_chroma_minus8 = 2;
+    CHECK(send_params_case(drv, VAProfileH264High422, 10, NV_DECODE_CHROMA_422, VA_RT_FORMAT_YUV422,
+                           p210, &params) == VA_STATUS_ERROR_INVALID_PARAMETER);
+    params.CurrPic.picture_id = p010;
+    params.seq_fields.bits.chroma_format_idc = 1;
+    CHECK(send_params_case(drv, VAProfileH264High422, 10, NV_DECODE_CHROMA_422,
+                           VA_RT_FORMAT_YUV422 | VA_RT_FORMAT_YUV422_10, p010, &params)
+          == VA_STATUS_ERROR_INVALID_PARAMETER);
+    params.CurrPic.picture_id = p010;
+    CHECK(send_params_case(drv, VAProfileH264High, 8, NV_DECODE_CHROMA_420, VA_RT_FORMAT_YUV420,
+                           p010, &params) == VA_STATUS_ERROR_INVALID_PARAMETER);
+}
+
+static void check_syntax_rejections(nv_driver* drv, VASurfaceID nv12, VASurfaceID nv16)
+{
+    const VAPictureH264 invalid = { .flags = VA_PICTURE_H264_INVALID };
+    VAPictureParameterBufferH264 params = {
+        .picture_width_in_mbs_minus1 = 1, .picture_height_in_mbs_minus1 = 1,
+        .seq_fields.bits = { .chroma_format_idc = 1, .frame_mbs_only_flag = 1 },
+        .pic_fields.bits = { .reference_pic_flag = 1 },
+        .CurrPic = { .picture_id = nv12 },
+        .num_ref_frames = 2,
+    };
+    for (unsigned i = 0; i < NV_MAX_REFERENCES; ++i) {
+        params.ReferenceFrames[i] = invalid;
+    }
+    VAStatus (*send)(nv_driver*, VAProfile, uint8_t, uint32_t, uint32_t, VASurfaceID, VAPictureParameterBufferH264*) = send_params_case;
+    CHECK(send(drv, VAProfileH264High, 8, NV_DECODE_CHROMA_420, VA_RT_FORMAT_YUV420, nv12, &params) == VA_STATUS_SUCCESS);
+    params.seq_fields.bits.chroma_format_idc = 0;
+    CHECK(send(drv, VAProfileH264High, 8, NV_DECODE_CHROMA_420, VA_RT_FORMAT_YUV420, nv12, &params) == VA_STATUS_ERROR_UNIMPLEMENTED);
+    params.seq_fields.bits.chroma_format_idc = 3;
+    CHECK(send(drv, VAProfileH264High, 8, NV_DECODE_CHROMA_420, VA_RT_FORMAT_YUV420, nv12, &params) == VA_STATUS_ERROR_UNIMPLEMENTED);
+    params.seq_fields.bits.chroma_format_idc = 1;
+    params.seq_fields.bits.residual_colour_transform_flag = 1;
+    CHECK(send(drv, VAProfileH264High, 8, NV_DECODE_CHROMA_420, VA_RT_FORMAT_YUV420, nv12, &params) == VA_STATUS_ERROR_UNIMPLEMENTED);
+    params.seq_fields.bits.residual_colour_transform_flag = 0;
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+    params.num_slice_groups_minus1 = 1;
+#pragma GCC diagnostic pop
+    CHECK(send(drv, VAProfileH264High, 8, NV_DECODE_CHROMA_420, VA_RT_FORMAT_YUV420, nv12, &params) == VA_STATUS_ERROR_UNIMPLEMENTED);
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+    params.num_slice_groups_minus1 = 0;
+#pragma GCC diagnostic pop
+    params.pic_fields.bits.redundant_pic_cnt_present_flag = 1;
+    CHECK(send(drv, VAProfileH264High, 8, NV_DECODE_CHROMA_420, VA_RT_FORMAT_YUV420, nv12, &params) == VA_STATUS_ERROR_UNIMPLEMENTED);
+    params.pic_fields.bits.redundant_pic_cnt_present_flag = 0;
+    params.bit_depth_luma_minus8 = 2;
+    params.bit_depth_chroma_minus8 = 2;
+    CHECK(send(drv, VAProfileH264High, 8, NV_DECODE_CHROMA_420, VA_RT_FORMAT_YUV420, nv12, &params) == VA_STATUS_ERROR_INVALID_PARAMETER);
+    params.bit_depth_luma_minus8 = params.bit_depth_chroma_minus8 = 4;
+    CHECK(send(drv, VAProfileH264High, 8, NV_DECODE_CHROMA_420, VA_RT_FORMAT_YUV420, nv12, &params) == VA_STATUS_ERROR_UNIMPLEMENTED);
+    params.bit_depth_luma_minus8 = 0;
+    params.bit_depth_chroma_minus8 = 2;
+    CHECK(send(drv, VAProfileH264High, 8, NV_DECODE_CHROMA_420, VA_RT_FORMAT_YUV420, nv12, &params) == VA_STATUS_ERROR_UNIMPLEMENTED);
+    params.bit_depth_chroma_minus8 = 0;
+    params.pic_fields.bits.field_pic_flag = 1;
+    CHECK(send(drv, VAProfileH264High, 8, NV_DECODE_CHROMA_420, VA_RT_FORMAT_YUV420, nv12, &params) == VA_STATUS_ERROR_INVALID_PARAMETER);
+    params.pic_fields.bits.field_pic_flag = 0;
+    params.seq_fields.bits.mb_adaptive_frame_field_flag = 1;
+    CHECK(send(drv, VAProfileH264High, 8, NV_DECODE_CHROMA_420, VA_RT_FORMAT_YUV420, nv12, &params) == VA_STATUS_ERROR_INVALID_PARAMETER);
+    params.seq_fields.bits.mb_adaptive_frame_field_flag = 0;
+    params.seq_fields.bits.frame_mbs_only_flag = 0;
+    params.picture_height_in_mbs_minus1 = 0;
+    CHECK(send(drv, VAProfileH264High, 8, NV_DECODE_CHROMA_420, VA_RT_FORMAT_YUV420, nv12, &params) == VA_STATUS_ERROR_INVALID_PARAMETER);
+    params.seq_fields.bits.frame_mbs_only_flag = 1;
+    params.picture_height_in_mbs_minus1 = 1;
+    params.CurrPic.flags = VA_PICTURE_H264_TOP_FIELD;
+    CHECK(send(drv, VAProfileH264High, 8, NV_DECODE_CHROMA_420, VA_RT_FORMAT_YUV420, nv12, &params) == VA_STATUS_ERROR_INVALID_PARAMETER);
+    params.CurrPic.flags = 0;
+    params.CurrPic.picture_id = nv16;
+    CHECK(send(drv, VAProfileH264High, 8, NV_DECODE_CHROMA_420, VA_RT_FORMAT_YUV420, nv12, &params) == VA_STATUS_ERROR_INVALID_SURFACE);
+    params.CurrPic.picture_id = nv12;
+    params.ReferenceFrames[0] = (VAPictureH264){
+        .picture_id = nv16, .frame_idx = 1,
+        .flags = VA_PICTURE_H264_SHORT_TERM_REFERENCE | VA_PICTURE_H264_LONG_TERM_REFERENCE,
+    };
+    CHECK(send(drv, VAProfileH264High, 8, NV_DECODE_CHROMA_420, VA_RT_FORMAT_YUV420, nv12, &params) == VA_STATUS_ERROR_INVALID_PARAMETER);
+    params.ReferenceFrames[0].flags = VA_PICTURE_H264_LONG_TERM_REFERENCE;
+    params.ReferenceFrames[0].frame_idx = 16;
+    CHECK(send(drv, VAProfileH264High, 8, NV_DECODE_CHROMA_420, VA_RT_FORMAT_YUV420, nv12, &params) == VA_STATUS_ERROR_INVALID_PARAMETER);
+    params.ReferenceFrames[0].flags = VA_PICTURE_H264_SHORT_TERM_REFERENCE;
+    params.ReferenceFrames[0].frame_idx = 16;
+    CHECK(send(drv, VAProfileH264High, 8, NV_DECODE_CHROMA_420, VA_RT_FORMAT_YUV420, nv12, &params) == VA_STATUS_ERROR_INVALID_PARAMETER);
+    params.ReferenceFrames[0].frame_idx = 1;
+    params.ReferenceFrames[1] = params.ReferenceFrames[0];
+    CHECK(send(drv, VAProfileH264High, 8, NV_DECODE_CHROMA_420, VA_RT_FORMAT_YUV420, nv12, &params) == VA_STATUS_ERROR_INVALID_PARAMETER);
+}
+
+static VAStatus try_slice(nv_driver* drv, VASurfaceID nv12,
+                          VASliceParameterBufferH264* slices, unsigned slice_count,
+                          const uint8_t* data, size_t size)
+{
+    nv_va_context ctx;
+    init_test_context(&ctx, drv, VAProfileH264High, 8, NV_DECODE_CHROMA_420, VA_RT_FORMAT_YUV420,
+                      448, 288, nv12);
+    const VAPictureH264 invalid = { .flags = VA_PICTURE_H264_INVALID };
+    VAPictureParameterBufferH264 params = {
+        .picture_width_in_mbs_minus1 = 1, .picture_height_in_mbs_minus1 = 1,
+        .seq_fields.bits = { .chroma_format_idc = 1, .frame_mbs_only_flag = 1 },
+        .pic_fields.bits = { .reference_pic_flag = 1 },
+        .CurrPic = { .picture_id = nv12 },
+        .num_ref_frames = 1,
+    };
+    for (unsigned i = 0; i < NV_MAX_REFERENCES; ++i) {
+        params.ReferenceFrames[i] = invalid;
+    }
+    VAIQMatrixBufferH264 iq = {0};
+    VAStatus status = send_buffer(&ctx, VAPictureParameterBufferType, &params, sizeof params, 1);
+    if (status == VA_STATUS_SUCCESS) {
+        status = send_buffer(&ctx, VAIQMatrixBufferType, &iq, sizeof iq, 1);
+    }
+    if (status == VA_STATUS_SUCCESS) {
+        status = send_buffer(&ctx, VASliceParameterBufferType, slices, sizeof *slices, slice_count);
+    }
+    if (status == VA_STATUS_SUCCESS) {
+        status = send_buffer(&ctx, VASliceDataBufferType, (void*)data, (unsigned)size, 1);
+    }
+    if (status == VA_STATUS_SUCCESS) {
+        status = ctx.codec->finish(&ctx);
+    }
+    destroy_test_context(&ctx);
+    return status;
+}
+
+static void check_slice_rejections(nv_driver* drv, VASurfaceID nv12)
+{
+    const uint8_t valid_data[] = { 0x61, 0x81 };
+    VASliceParameterBufferH264 slice = {
+        .slice_data_offset = 0, .slice_data_size = sizeof valid_data,
+        .slice_type = 1, .first_mb_in_slice = 0,
+    };
+    CHECK(try_slice(drv, nv12, &slice, 1, valid_data, sizeof valid_data) == VA_STATUS_SUCCESS);
+    slice.slice_data_flag = VA_SLICE_DATA_FLAG_BEGIN;
+    CHECK(try_slice(drv, nv12, &slice, 1, valid_data, sizeof valid_data) == VA_STATUS_ERROR_UNIMPLEMENTED);
+    slice.slice_data_flag = VA_SLICE_DATA_FLAG_ALL;
+    slice.slice_type = 3;
+    CHECK(try_slice(drv, nv12, &slice, 1, valid_data, sizeof valid_data) == VA_STATUS_ERROR_UNIMPLEMENTED);
+    slice.slice_type = 4;
+    CHECK(try_slice(drv, nv12, &slice, 1, valid_data, sizeof valid_data) == VA_STATUS_ERROR_UNIMPLEMENTED);
+    slice.slice_type = 1;
+    slice.first_mb_in_slice = 1;
+    CHECK(try_slice(drv, nv12, &slice, 1, valid_data, sizeof valid_data) == VA_STATUS_ERROR_UNIMPLEMENTED);
+    slice.first_mb_in_slice = 0;
+    const uint8_t partition[] = { 0x63, 0x80 };
+    slice.slice_data_size = sizeof partition;
+    CHECK(try_slice(drv, nv12, &slice, 1, partition, sizeof partition) == VA_STATUS_ERROR_UNIMPLEMENTED);
+    const uint8_t nonref[] = { 0x01, 0x81 };
+    slice.slice_data_size = sizeof nonref;
+    CHECK(try_slice(drv, nv12, &slice, 1, nonref, sizeof nonref) == VA_STATUS_ERROR_INVALID_PARAMETER);
+    const uint8_t forbidden[] = { 0xe1, 0x81 };
+    slice.slice_data_size = sizeof forbidden;
+    CHECK(try_slice(drv, nv12, &slice, 1, forbidden, sizeof forbidden) == VA_STATUS_ERROR_INVALID_PARAMETER);
+    const uint8_t two_data[] = { 0x61, 0x81, 0x61, 0x82 };
+    VASliceParameterBufferH264 duplicate[2] = {
+        { .slice_data_size = 2, .slice_type = 1, .first_mb_in_slice = 0 },
+        { .slice_data_offset = 2, .slice_data_size = 2, .slice_type = 1, .first_mb_in_slice = 0 },
+    };
+    CHECK(try_slice(drv, nv12, duplicate, 2, two_data, sizeof two_data) == VA_STATUS_ERROR_INVALID_PARAMETER);
+    duplicate[1].first_mb_in_slice = 4;
+    CHECK(try_slice(drv, nv12, duplicate, 2, two_data, sizeof two_data) == VA_STATUS_ERROR_INVALID_PARAMETER);
+    duplicate[1].first_mb_in_slice = 1;
+    CHECK(try_slice(drv, nv12, duplicate, 2, two_data, sizeof two_data) == VA_STATUS_SUCCESS);
+}
+
 int main(void)
 {
     check_workspace();
@@ -330,7 +704,13 @@ int main(void)
     check_high10(&drv, p010);
     check_high422_setup();
     check_high422(&drv, nv16, p210);
+    check_dpb_stress();
+    check_long_term_lists();
+    check_config_boundaries(&drv, ids[0], p010, nv16, p210);
+    check_syntax_rejections(&drv, ids[0], ids[1]);
+    check_slice_rejections(&drv, ids[0]);
     nv_va_context ctx = { .config.desc.profile = VAProfileH264High, .config.desc.bit_depth = 8,
+                          .config.desc.chroma = NV_DECODE_CHROMA_420, .config.desc.rt_formats = VA_RT_FORMAT_YUV420,
                           .drv = &drv, .codec = &nv_va_h264_ops, .width = 400, .height = 272 };
     ctx.picture = calloc(1, ctx.codec->picture_size);
     CHECK(ctx.picture);
@@ -373,8 +753,8 @@ int main(void)
     CHECK(pic->setup.WeightScale[2][2][1] == 15 && pic->setup.WeightScale8x8[1][1][7] == 17);
     uint8_t data[] = { 0xff, 0x01, 0x81, 0, 0, 0, 1, 0x01, 0x82 };
     VASliceParameterBufferH264 slices[] = {
-        { .slice_data_offset = 1, .slice_data_size = 2, .slice_type = 1 },
-        { .slice_data_offset = 3, .slice_data_size = 6, .slice_type = 1 },
+        { .slice_data_offset = 1, .slice_data_size = 2, .slice_type = 1, .first_mb_in_slice = 0 },
+        { .slice_data_offset = 3, .slice_data_size = 6, .slice_type = 1, .first_mb_in_slice = 1 },
     };
     CHECK(!send_buffer(&ctx, VASliceParameterBufferType, slices, sizeof *slices, 2));
     CHECK(ctx.codec->finish(&ctx) == VA_STATUS_ERROR_INVALID_PARAMETER);

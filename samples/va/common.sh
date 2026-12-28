@@ -15,6 +15,7 @@ check_stream() {
     if [[ ! -f $input ]]; then
         curl -fsSL --max-time 60 "$base/$1" -o "$tmp/sample"
         printf '%s  %s\n' "$4" "$tmp/sample" | sha256sum --check --status
+        mkdir -p "$(dirname "$input")"
         mv "$tmp/sample" "$input"
     fi
     printf '%s  %s\n' "$4" "$input" | sha256sum --check --status

@@ -136,8 +136,8 @@ GP106 on 580.196.11 and GB205 on 615.78.08 matched VDPAU on all 12 progressive A
 ## H.264 / AVC
 
 The [VA-API suite](h264-nvdec.md#va-api-on-rtx-5070) on GB205 with
-620.85.02 matched all 1,055 displayed frames against FFmpeg software in each
-of the normal and split-plane EGL export modes. This includes 260 progressive
+620.85.02 matched all 1,259 displayed frames against FFmpeg software in each
+of the normal and split-plane EGL export modes. This includes 464 progressive
 NV12 frames, 80 High 10 P010 frames and 715 interlaced NV12 frames, with
 frame/field flags matched for every NV12 output. High 10 progressive and PAFF
 use the NEW_H264 application-8 backend; MBAFF opens application 3. A direct
@@ -146,7 +146,7 @@ P210 progressive High 4:2:2 I/P frames on the same board; FFmpeg 8.1 does not
 expose VA-API decoding for H.264 4:2:2.
 
 [GTX 1060 decoding on 470.256.02](h264-nvdec.md#va-api-on-gtx-1060)
-matched the same 975 frames and field flags on each of three EGL
+matched the same 1,179 NV12 frames and field flags on each of three EGL
 renderers. The GTX 1060 sampled tiled NV12 directly. Intel HD Graphics
 4600 and GTX 760 sampled linear DMA-BUFs produced by the 1060 copy engine.
 
@@ -157,7 +157,7 @@ number wrap and IDR reset against FFmpeg software. Both tests used
 system memory readback.
 
 The [GTX 760 VA-API backend](h264-nvdec.md#va-api-on-gtx-760) passed all
-975 frames and field flags per EGL renderer on 470.256.02. MSPPP wrote
+1,179 NV12 frames and field flags per EGL renderer on 470.256.02. MSPPP wrote
 native block-linear NV12 on the same GTX 760 (modifier
 `0x03000000004fe011`) and linear NV12 for Intel HD Graphics 4600 and the
 GTX 1060. Coverage includes four-slice pictures, 16 references, PAFF and
@@ -168,13 +168,13 @@ GP106 on 580.196.11 and GB205 on 615.78.08 passed all 12 progressive Constrained
 | Feature to cover | Support and fixture notes |
 | --- | --- |
 | Baseline/Constrained Baseline, Main, High and constrained/progressive variants | Progressive Constrained Baseline, Main and High verified, including Annex B and MP4 input through FFmpeg, four slices per picture and IDR reset. Recovery points remain open |
-| High 10 and High 4:2:2 | High 10 progressive 4:2:0 verified on GB205 with P010 through application 8, including four slices, B pictures, temporal direct prediction, cropping and scaling lists. High 4:2:2 progressive 8/10-bit verified on GB205 with NV16/P210 through application 8 and a direct VA-API client comparing separate exported planes (4-frame I/P). High 10 or High 4:2:2 field/MBAFF syntax is rejected; High 4:4:4 is not implemented |
+| High 10 and High 4:2:2 | High 10 progressive 4:2:0 verified on GB205 with P010 through application 8, including four slices, B pictures, temporal direct prediction, cropping and scaling lists. High 4:2:2 progressive 8/10-bit verified on GB205 with NV16/P210 through application 8 and a direct VA-API client comparing separate exported planes (4-frame I/P). Profile selection filters RT formats by codec maximum depth and surface formats, and the frontend enforces per-config chroma, depth and RT-format boundaries. High 10 or High 4:2:2 field/MBAFF syntax is rejected; High 4:4:4 is not implemented |
 | I/P/B, CAVLC/CABAC, 4×4/8×8 transforms, scaling lists, I_PCM and weighted prediction | I/P/B with CAVLC or CABAC, spatial and temporal direct, 8×8 transform mode and explicit scaling lists verified. I_PCM and explicit weight combinations need targeted tests |
 | POC types 0/1/2, frame-number wrap and gaps, P/B list reordering | POC types 0, 1 and 2, B-picture display order and frame-number wrap verified. Gaps and reference-list modification need dedicated fixtures |
-| Short/long-term references, MMCO, sliding window, non-reference pictures | Verified up to 16 reference pictures, non-reference B pictures and DPB eviction. Long-term references, individual MMCO operations and asynchronous display retention remain open |
+| Short/long-term references, MMCO, sliding window, non-reference pictures | Verified up to 16 reference pictures, non-reference B pictures and DPB eviction. FATE MMCO4 verifies IDR long-term marking, adaptive MMCO 1/2/3/4/6, long-term index reuse and a 17-slot DPB stress fixture verifies eviction and hole reuse. MMCO5 reset, frame-number gaps, explicit list modification and asynchronous display retention remain open |
 | Progressive, PAFF and MBAFF | [PAFF and MBAFF](h264-nvdec.md#paff-and-mbaff) verified at 8-bit 4:2:0, including mixed frame/field pictures, first-field prediction and both field orders for PAFF and MBAFF. On Blackwell progressive and PAFF use application 8 while MBAFF uses application 3; High 10 is progressive only. [Bottom-first PAFF](h264-nvdec.md#bottom-first-paff) covers 213 field pairs and 14 frame pictures |
 | In-loop deblocking, QP offsets, per-slice controls, slice boundaries | Cover each filter mode and edge behavior, mixed slice types, monochrome as a separate support probe, format and resolution reconfiguration |
-| FMO, ASO, redundant slices, data partitioning and SI/SP | Explicitly unsupported by NVIDIA VDPAU, with possible corruption on those streams. Baseline/Extended VDPAU partial acceleration includes CPU bitstream processing. Direct hardware-only support for the excluded tools is unknown |
+| FMO, ASO, redundant slices, data partitioning and SI/SP | Explicitly unsupported by NVIDIA VDPAU. The VA frontend rejects slice groups/FMO, redundant picture counts, SI/SP slices, fragmented slice buffers, data-partition NAL units and non-raster slice order before submission, with unit coverage. Baseline/Extended VDPAU partial acceleration includes CPU bitstream processing. |
 
 [AVC firmware descriptors](../open-gpu-doc/classes/video/nvdec_drv.h#L873) · [NVIDIA VDPAU AVC exceptions](https://download.nvidia.com/XFree86/Linux-x86_64/615.78.08/README/vdpausupport.html)
 

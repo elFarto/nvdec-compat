@@ -129,6 +129,29 @@ Compacting the DPB in VA order broke temporal direct B prediction on the
 second displayed frame. Sorting by picture slot delayed the failure until
 reference eviction. Preserving the DPB positions fixed both cases.
 
+#### Long-term references and DPB stress
+
+The frontend carries the long-term marking and long-term frame index from
+each VA reference into the firmware DPB entry. Long-term entries use marking
+2, short-term entries marking 1, and only the present field carries the
+marking for an unpaired reference. The validation rejects conflicting
+short- and long-term flags, long-term indices above 15, out-of-range
+short-term frame numbers and duplicate reference surfaces. Application 8's
+generated lists append long-term references after the short-term order,
+sorted by long-term frame index; application 3 leaves list construction to
+the firmware from the same DPB entries.
+
+The checksum-pinned FATE High profile fixture `FRext/FRExt_MMCO4_Sony_B.264`
+(352×288, 60 frames) covers IDR long-term marking, adaptive MMCO operations
+1, 2, 3, 4 and 6, long-term frame-index reassignment and release. A generated
+398×258 High stream adds 144 frames with sixteen references, B-pyramid
+pictures, three slices and repeated IDR resets. Both fixtures matched FFmpeg
+software byte for byte and their frame/field metadata matched in both export
+modes on the RTX 5070. They also passed on the GTX 1060 and GTX 760
+application-3/MSPDEC paths. Unit tests exercise a full 17-slot DPB with a
+long-term entry, an evicted slot reused as the target and the freed DPB
+position filled on the next reference.
+
 ### Auxiliary memory
 
 Let W and H be the coded dimensions in macroblocks. Round byte sizes up to
@@ -230,6 +253,20 @@ does not report `VAProfileH264High10` or `VAProfileH264High422`; set
 not expose VA-API for H.264 4:2:2, so the High 4:2:2 fixtures use the direct
 VA-API client in `tests/va_h264_422_egl.c`.
 
+#### High-depth profile boundaries
+
+Profile selection filters each profile's RT formats by both the GPU surface
+formats and the codec's reported maximum bit depth. High 10 is advertised
+only when 10-bit 4:2:0 and P010 exist; High 4:2:2 can be advertised for an
+8-bit 4:2:2 surface or for 10-bit P210 when the maximum depth allows it, and
+`VAConfigAttribRTFormat` lists only the formats that survive both filters.
+At context decode time the H.264 adapter requires the stream's chroma and bit
+depth to match a format selected for that config, as well as the target
+surface format and configured maximum depth. A High 10 config rejects 8-bit
+or 4:2:2 streams, a High 4:2:2 config rejects 4:2:0, and a config restricted
+to `VA_RT_FORMAT_YUV422` rejects 10-bit 4:2:2. Unit tests in `va_profiles`
+and `va_h264` cover these depth, chroma and surface-format boundaries.
+
 ### FFmpeg 8.1.4 High 4:2:2 playback
 
 On RTX 5070 / 620.85.02, FFmpeg's `h264_slice.c` offers software pixel
@@ -269,8 +306,8 @@ tests/check-va-h264.sh build /dev/dri/renderD128
 NVD_SPLIT_PLANES=1 tests/check-va-h264.sh build /dev/dri/renderD128
 ```
 
-On RTX 5070 with 620.85.02, all 1,055 displayed frames passed through EGL in
-each export mode: 975 NV12 frames and 80 P010 High 10 frames, each matching
+On RTX 5070 with 620.85.02, all 1,259 displayed frames passed through EGL in
+each export mode: 1,179 NV12 frames and 80 P010 High 10 frames, each matching
 FFmpeg software byte for byte. EGL sampled the original reconstruction
 surfaces with modifier `0x0300000000606011`. Only the test probe reads pixels
 back. The generated Main, High, High 10, temporal, wrap and scaling clips are
@@ -282,6 +319,8 @@ temporary.
 | Main | 640×360 | 48 | CABAC, I/P/B, four slices, second IDR |
 | High | 640×360 | 48 | Four slices and 8×8 transform mode |
 | High | 398×258 | 96 | 16 references, temporal direct prediction and eviction |
+| High (FATE MMCO4) | 352×288 | 60 | IDR long-term marking, adaptive MMCO 1/2/3/4/6 and index reuse |
+| High (generated DPB stress) | 398×258 | 144 | 16 references, B-pyramid, IDR resets and three slices |
 | Constrained Baseline | 284×160 | 40 | CAVLC, POC type 2 and frame number wrap |
 | High | 1920×1080 | 16 | Explicit scaling matrices and cropped output |
 | High 10 | 640×360 | 48 | Four slices, B pictures, P010 and application 8 |
@@ -365,8 +404,23 @@ Progressive High 4:2:2 8-bit (P208/NV16) and 10-bit (P210) were verified on
 RTX 5070 / 620.85.02 with a direct VA-API I/P fixture and EGL sampling of
 separate exported planes (4 frames each, exact match to FFmpeg software output).
 High 10 or High 4:2:2 interlaced/MBAFF streams, High 4:4:4, fragmented slices,
-slice groups and linear P010/P208/P210 conversion remain outside this
-implementation. Long-term reference marking still needs a dedicated fixture.
+slice groups, FMO, ASO, data partitioning and SI/SP are unsupported and
+rejected. Linear P010/P208/P210 conversion remains outside this implementation.
+
+#### Unsupported syntax rejection
+
+The H.264 adapter rejects unsupported tools before submission with
+`VA_STATUS_ERROR_UNIMPLEMENTED`: monochrome and 4:4:4 chroma, separate colour
+plane coding, bit depths other than 8 or 10, mismatched luma/chroma depth,
+slice groups/FMO, redundant picture counts, SI/SP slices, fragmented slice
+buffers, data-partition NAL units and arbitrary/non-raster slice order.
+High 10 or High 4:2:2 field/MBAFF syntax is rejected the same way. Structural
+errors such as an odd interlaced macroblock height, inconsistent
+frame/field flags, a current picture ID that does not match the target,
+out-of-range or duplicate references, out-of-range macroblock addresses,
+duplicate slice starts, NAL reference mismatches and malformed NAL headers
+return `VA_STATUS_ERROR_INVALID_PARAMETER` or `VA_STATUS_ERROR_INVALID_SURFACE`.
+Unit tests in `tests/va_h264.c` assert each rejection path.
 
 ## VA-API on GTX 1060
 
@@ -390,16 +444,18 @@ the pair now uses the shared block-linear modifier. `NV_TEST_LINEAR=1`
 tells the EGL probe to require modifier zero for the Intel route.
 The driver chooses the presentation layout from the DRM device.
 
-All 23 fixtures matched FFmpeg software decoding byte for byte in
-display order on each renderer. The cadence probe also matched the
-frame/field flags for every output, including both field orders.
+All generated, FATE and direct-API fixtures matched FFmpeg software
+decoding byte for byte in display order on each renderer. The cadence
+probe also matched the frame/field flags for every output, including both
+field orders. The new MMCO4 and DPB stress streams add 204 progressive
+frames, bringing the NV12 total to 1,179.
 
 | EGL renderer | NV12 modifier | Progressive | PAFF and field streams | MBAFF |
 | --- | --- | ---: | ---: | ---: |
-| GTX 1060, single DMA-BUF | `0x03000000004fe011` | 260/260 | 499/499 | 216/216 |
-| GTX 1060, split planes | `0x03000000004fe011` | 260/260 | 499/499 | 216/216 |
-| Intel HD Graphics 4600 | Linear | 260/260 | 499/499 | 216/216 |
-| GTX 760 | `0x03000000004fe011` | 260/260 | 499/499 | 216/216 |
+| GTX 1060, single DMA-BUF | `0x03000000004fe011` | 464/464 | 499/499 | 216/216 |
+| GTX 1060, split planes | `0x03000000004fe011` | 464/464 | 499/499 | 216/216 |
+| Intel HD Graphics 4600 | Linear | 464/464 | 499/499 | 216/216 |
+| GTX 760 | `0x03000000004fe011` | 464/464 | 499/499 | 216/216 |
 
 ## VA-API on GTX 760
 
@@ -432,13 +488,13 @@ one slot. Method `0x438` carries the slice count.
 On the same machine as the [GTX 1060 tests](#va-api-on-gtx-1060),
 `NVD_GPU=1` selects the GTX 760. FFmpeg 8.1.4 and NVIDIA 470.256.02
 matched every visible NV12 byte and frame/field flag against software
-decoding in display order across all 23 fixtures per renderer.
+decoding in display order across all fixtures per renderer.
 
 | EGL renderer | Presentation storage | Progressive | PAFF and field streams | MBAFF |
 | --- | --- | ---: | ---: | ---: |
-| GTX 760 | Local VRAM, modifier `0x03000000004fe011` | 260/260 | 499/499 | 216/216 |
-| Intel HD Graphics 4600 | Linear shared system memory | 260/260 | 499/499 | 216/216 |
-| GTX 1060 | Linear RM system memory in the earlier run; now block-linear RM system memory | 260/260 | 499/499 | 216/216 |
+| GTX 760 | Local VRAM, modifier `0x03000000004fe011` | 464/464 | 499/499 | 216/216 |
+| Intel HD Graphics 4600 | Linear shared system memory | 464/464 | 499/499 | 216/216 |
+| GTX 1060 | Linear RM system memory in the earlier run; now block-linear RM system memory | 464/464 | 499/499 | 216/216 |
 
 With matching libavutil headers available, run the same-GPU GTX 760 check,
 the cross-NVIDIA block-linear check and the cross-Intel linear check as

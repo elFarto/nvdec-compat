@@ -393,6 +393,44 @@ int main(void)
         CHECK(value == (VA_RT_FORMAT_YUV422 | VA_RT_FORMAT_YUV422_10));
     }
 
+    /* High 10 needs 10-bit 4:2:0; High 4:2:2 can be advertised with
+     * either its 8-bit or 10-bit 4:2:2 surface format. */
+    {
+        nv_decode_caps depth8 = caps;
+        depth8.codecs[NV_DECODE_CODEC_H264].max_bit_depth = 8;
+        CHECK(nv_va_profiles_resolve(&profiles, &dev.profile, &depth8, false) == 0);
+        CHECK(!has_profile(&profiles, VAProfileH264High10));
+        CHECK(has_profile(&profiles, VAProfileH264High422));
+        const nv_va_profile_desc* h264_422 = nv_va_profile_find(VAProfileH264High422, VAEntrypointVLD);
+        uint32_t value = 0;
+        CHECK(h264_422 != NULL);
+        CHECK(nv_va_config_attrib_value(h264_422, &dev.profile, &profiles.hardware,
+                                        VAConfigAttribRTFormat, &value) == 0);
+        CHECK(value == VA_RT_FORMAT_YUV422);
+    }
+    {
+        static const uint32_t limited_formats[] = { DRM_FORMAT_NV12, DRM_FORMAT_NV16 };
+        rm_profile saved = dev.profile;
+        dev.profile.surface_fourccs = limited_formats;
+        dev.profile.surface_fourcc_count = 2;
+        CHECK(nv_va_profiles_resolve(&profiles, &dev.profile, &caps, false) == 0);
+        CHECK(!has_profile(&profiles, VAProfileH264High10));
+        CHECK(has_profile(&profiles, VAProfileH264High422));
+        const nv_va_profile_desc* h264_422 = nv_va_profile_find(VAProfileH264High422, VAEntrypointVLD);
+        uint32_t value = 0;
+        CHECK(h264_422 != NULL);
+        CHECK(nv_va_config_attrib_value(h264_422, &dev.profile, &profiles.hardware,
+                                        VAConfigAttribRTFormat, &value) == 0);
+        CHECK(value == VA_RT_FORMAT_YUV422);
+        dev.profile = saved;
+        static const uint32_t nv12_only[] = { DRM_FORMAT_NV12 };
+        dev.profile.surface_fourccs = nv12_only;
+        dev.profile.surface_fourcc_count = 1;
+        CHECK(nv_va_profiles_resolve(&profiles, &dev.profile, &caps, false) == 0);
+        CHECK(!has_profile(&profiles, VAProfileH264High422));
+        dev.profile = saved;
+    }
+
     /* 4:4:4 profiles require the Blackwell 4:4:4 capability and S416 surfaces. */
     dev.profile.video.chroma_444 = true;
     CHECK(nv_va_profiles_resolve(&profiles, &dev.profile, &caps, false) == 0);

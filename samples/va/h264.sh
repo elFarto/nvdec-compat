@@ -1,3 +1,4 @@
+fate_url=https://fate-suite.ffmpeg.org/h264-conformance
 compare samples/compat/h264-ip.h264 640x360 12
 for profile in main high; do
     ffmpeg -nostdin -v error -f lavfi -i testsrc2=size=640x360:rate=24 \
@@ -7,6 +8,10 @@ for profile in main high; do
     compare "$tmp/$profile.mp4" 640x360 48
 done
 
+# FATE High profile conformance exercises IDR long-term marking, adaptive
+# MMCO reassignment and long-term frame index reuse.
+check_stream FRext/FRExt_MMCO4_Sony_B.264 352x288 60 0704a0b6a784eac78b1eca3636439e23704d4d87a9faa3e655c19ad28331edf0
+
 # Non-macroblock crop, odd macroblock width, all 16 DPB entries and
 # temporal direct prediction exercise motion-slot reuse.
 ffmpeg -nostdin -v error -f lavfi -i testsrc2=size=398x258:rate=24 \
@@ -14,6 +19,14 @@ ffmpeg -nostdin -v error -f lavfi -i testsrc2=size=398x258:rate=24 \
     -x264-params 'ref=16:bframes=3:b-adapt=0:direct=temporal:keyint=96:scenecut=0' \
     "$tmp/temporal.mp4"
 compare "$tmp/temporal.mp4" 398x258 96
+
+# B-pyramid references, frequent IDR resets and multiple slices churn the
+# sixteen-reference DPB while preserving stable firmware positions.
+ffmpeg -nostdin -v error -f lavfi -i testsrc2=size=398x258:rate=24 \
+    -frames:v 144 -c:v libx264 -profile:v high -threads 1 \
+    -x264-params 'ref=16:bframes=5:b-adapt=2:b-pyramid=normal:direct=temporal:keyint=48:min-keyint=48:scenecut=0:slices=3' \
+    "$tmp/dpb-stress.mp4"
+compare "$tmp/dpb-stress.mp4" 398x258 144
 
 # No B pictures and one reference make frame_num wrap within the GOP.
 ffmpeg -nostdin -v error -f lavfi -i testsrc2=size=284x160:rate=24 \
@@ -65,7 +78,6 @@ fi
 
 # PAFF mixes frame and field pictures. Keep the original conformance
 # streams in the build tree so rerunning the suite works offline.
-fate_url=https://fate-suite.ffmpeg.org/h264-conformance
 check_stream CAMP_MOT_MBAFF_L30.26l 720x480 30 8b53b14b28c52dc0b9c5a61ad3bf9e38a857750233873868ea336cfe48cc7161
 check_stream CAMP_MOT_MBAFF_L31.26l 720x480 30 ecf283ed5c6b60a80fcabbf33f8c8b107eadd991890a3e44fd22bad3e88f5889
 check_stream Sharp_MP_Field_1_B.jvt 720x480 15 19f22b627c6da7d075efc552c0b0d04429375f4ac7317b357175684d7c91ca19
