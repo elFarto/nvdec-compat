@@ -7,7 +7,7 @@ The tester reports your hardware and driver versions. When the driver branch and
 it also decodes test videos, compares the frames with reference images and checks DMA-BUF export and EGL import.
 If your combination is unverified, an NVDEC trace helps us add support.
 
-For driver development, see [VA-API application playback tests](docs/va-playback.md).
+For driver development, see [Run VA-API application playback tests](#run-va-api-application-playback-tests).
 
 ## GPU support
 
@@ -185,6 +185,68 @@ python3 -m http.server -d build/codec-test 8000
 ```
 
 Open `http://localhost:8000/` in the browser instance launched above and select a codec profile.
+
+## Run VA-API application playback tests
+
+Meson can run FFmpeg, GStreamer, Firefox and Chrome or Chromium against the
+VA-API driver built from this checkout. These tests are opt-in. Meson builds
+the driver and the runner selects it without a system-wide install.
+
+After [fetching the NVIDIA headers](#build), start with the three default
+clips (H.264, VP9 and AV1). The default route, `auto@128`, selects the
+NVIDIA decoder automatically and uses `/dev/dri/renderD128` for the VA
+display. Check the render node number on your machine before running.
+
+```sh
+b=build/playback
+meson setup "$b" -Dplayback_apps=ffmpeg,gstreamer,firefox,chrome
+meson compile -C "$b" compat-samples
+meson test -C "$b" --suite playback --list
+meson test -C "$b" --suite ffmpeg --print-errorlogs
+```
+
+Use `--suite playback` to run all configured applications or replace
+`ffmpeg` with an application name. The `chrome` option also covers Chromium.
+Browser tests open temporary profiles on your desktop or start headless
+Weston when no desktop is available. **Use trusted clips.** The runner
+disables Firefox's RDD sandbox by default to load the build-tree driver.
+
+### Select GPUs, environment variables and clips
+
+Meson registers one test per combination. For example, to decode on
+`/dev/nvidia0` and test two presentation devices with and without split planes,
+run the following commands in the same shell.
+
+```sh
+meson setup --reconfigure "$b" \
+  -Dplayback_routes=0@129,0@128 \
+  -Dplayback_envs=default,split+NVD_SPLIT_PLANES=1 \
+  -Dplayback_samples=h264-ip.h264,vp9-inter.ivf
+meson test -C "$b" --suite playback --list
+meson test -C "$b" 'firefox-0@129-split-h264-ip.h264'
+```
+
+The number before `@` is the NVIDIA minor passed to `NVD_GPU`. The number
+after it is the DRM render node suffix. Each environment has a label followed
+by zero or more `+KEY=value` settings. Meson omits split-plane cases for
+Chrome and Chromium because of a [GPU process crash](docs/va-vulkan-import.md#chrome-x11-split-plane-crash).
+
+### Run the full sample set
+
+Generate the clips before reconfiguring. Meson reads the inventory at setup
+time and keeps your application, route and environment selections.
+
+```sh
+meson compile -C "$b" playback-samples
+meson setup --reconfigure "$b" -Dplayback_samples=all
+meson test -C "$b" --suite playback --logbase playback
+```
+
+Cases run serially. Check `$b/meson-logs/playback.txt` for individual results.
+A pass requires successful hardware decode submissions on the requested
+route. Playback tests do not compare displayed pixels. See the
+[playback guide](docs/va-playback.md) for dependencies, sample downloads,
+per-application checks, private Xorg and Weston setup, and known failures.
 
 ## Run the compatibility tests
 
