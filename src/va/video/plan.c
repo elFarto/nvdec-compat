@@ -144,8 +144,7 @@ static int try_decode_candidate(const nv_decoder* dec, const nv_picture* pic, co
    for (unsigned i = 0; i < NV_MAX_REFERENCES; ++i) {
       const nv_surface* ref = pic->refs[i];
       if (ref && (ref == target || ref == display || !ref->decode ||
-                  !nv_layout_covers(&ref->decode->spec.layout, pic->coded.width, pic->coded.height) ||
-                  !dec->ops->reference_compatible(&decode.reconstruction, &ref->decode->spec))) {
+                  !dec->ops->reference_compatible(dec, pic, i, &decode.reconstruction, &ref->decode->spec))) {
          return -EINVAL;
       }
    }

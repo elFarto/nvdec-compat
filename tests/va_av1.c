@@ -461,6 +461,21 @@ static void check_inter(nv_driver* drv, VASurfaceID* ids) {
    destroy_picture(&ctx);
 }
 
+static void check_scaled_reference(nv_driver* drv, VASurfaceID target, VASurfaceID small) {
+   nv_va_context ctx = make_context(drv, target, 640, 360);
+   CHECK(ctx.codec->begin(&ctx) == VA_STATUS_SUCCESS);
+   VADecPictureParameterBufferAV1 p = key_params(target, 640, 360, 8);
+   p.pic_info_fields.bits.frame_type = 1;
+   p.primary_ref_frame = 4;
+   p.ref_frame_map[0] = small;
+   for (unsigned i = 0; i < 7; ++i) {
+      p.ref_frame_idx[i] = 0;
+   }
+   CHECK(send_buffer(&ctx, VAPictureParameterBufferType, &p, sizeof p, 1) == VA_STATUS_SUCCESS);
+   CHECK(ctx.picture->refs[0] != NULL);
+   destroy_picture(&ctx);
+}
+
 static void check_rejections(nv_driver* drv, VASurfaceID* ids, VASurfaceID p010) {
    nv_va_context ctx = make_context(drv, ids[3], 640, 360);
    CHECK(ctx.codec->begin(&ctx) == VA_STATUS_SUCCESS);
@@ -574,10 +589,11 @@ int main(void) {
    }
    CHECK(nv_av1_default_cdf(4) == NULL);
 
-   VASurfaceID ids[5], p010;
+   VASurfaceID ids[5], p010, small;
    CHECK(!nv_va_surface_pool_init(&drv.surfaces, &drv));
    CHECK(!nv_va_surface_pool_create(&drv.surfaces, &drv, VA_RT_FORMAT_YUV420, 640, 448, NULL, 0, 5, ids));
    CHECK(!nv_va_surface_pool_create(&drv.surfaces, &drv, VA_RT_FORMAT_YUV420_10, 640, 448, NULL, 0, 1, &p010));
+   CHECK(!nv_va_surface_pool_create(&drv.surfaces, &drv, VA_RT_FORMAT_YUV420, 320, 180, NULL, 0, 1, &small));
 
    check_keyframe(&drv, ids[3], p010);
    check_superres(&drv, ids);
@@ -585,6 +601,7 @@ int main(void) {
    check_padding_and_tiles(&drv, ids[3]);
    check_segmentation(&drv, ids[3]);
    check_inter(&drv, ids);
+   check_scaled_reference(&drv, ids[3], small);
    check_rejections(&drv, ids, p010);
 
    printf("va_av1: PASS\n");

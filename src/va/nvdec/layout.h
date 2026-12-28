@@ -10,6 +10,7 @@ bool nv_decode_local_modifier_matches(const nv_decoder* dec, const nv_layout* la
 nv_surface_alloc nv_decode_private_image(const nv_decoder* dec, const nv_layout* layout, enum nv_image_kind kind);
 int nv_decode_private_layout(const nv_decoder* dec, uint32_t width, uint32_t height, uint32_t fourcc, nv_surface_alloc* out);
 int nv_decode_private_layout_from(const nv_decoder* dec, const nv_layout* dst, uint32_t fourcc, nv_surface_alloc* out);
-bool nv_decode_matching_reference(const nv_surface_alloc* target, const nv_surface_alloc* ref);
+bool nv_decode_matching_reference(const nv_decoder* dec, const nv_picture* pic, unsigned index, const nv_surface_alloc* target,
+                                  const nv_surface_alloc* ref);
 
 #endif

@@ -377,7 +377,7 @@ static VAStatus validate_picture_locked(nv_va_context* ctx, nv_decoder* dec, con
    for (unsigned i = 0; i < NV_MAX_REFERENCES; ++i) {
       const nv_surface* ref = pic->refs[i];
       if (ref && (ref == pic->target || ref == pic->display_target || !ref->decode || ref->first_field || nv_surface_decode_failed(ref) || ref->writer_id != ctx->id ||
-                  ref->coded_width != pic->coded.width || ref->coded_height != pic->coded.height)) {
+                  (!dec->ops->variable_reference_size && (ref->coded_width != pic->coded.width || ref->coded_height != pic->coded.height)))) {
          return VA_STATUS_ERROR_INVALID_SURFACE;
       }
    }

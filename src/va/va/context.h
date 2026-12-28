@@ -15,6 +15,7 @@ typedef struct nv_va_context nv_va_context;
 typedef struct nv_va_codec_ops {
    size_t state_size;
    size_t picture_size;
+   bool variable_reference_size;
    VAStatus (*surface_attributes)(const nv_decode_codec_caps* caps, VASurfaceAttrib* attrs, unsigned* count);
    VAStatus (*begin)(nv_va_context* ctx);
    VAStatus (*process_buffer)(nv_va_context* ctx, const nv_va_buffer* buffer);

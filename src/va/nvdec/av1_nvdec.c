@@ -55,15 +55,15 @@ typedef struct av1_state_entry {
    uint32_t last_used;
    uint16_t order_hint;
    uint16_t ref_hints[NV_AV1_REFS_PER_FRAME];
-   uint16_t upscaled_width;
-   unsigned coded_mi_cols;
+   uint16_t upscaled_width, upscaled_height;
+   unsigned coded_mi_cols, coded_mi_rows;
+   uint64_t mv_size, seg_size;
 } av1_state_entry;
 
 typedef struct av1_det_state {
    av1_state_entry entries[STATE_SLOTS];
-   bool layout_valid;
-   unsigned width, height;
-   uint64_t mv_size, seg_size;
+   bool cap_valid;
+   av1_aux_layout cap;
    uint32_t use_counter;
 } av1_det_state;
 
@@ -111,6 +111,24 @@ static void av1_nvdec_close(nv_decoder* dec) {
    nv_decoder_release(dec);
 }
 
+static bool av1_reference_compatible(const nv_decoder* dec, const nv_picture* picture, unsigned index, const nv_surface_alloc* target,
+                                     const nv_surface_alloc* ref) {
+   (void)dec;
+   if (!picture || !target || !ref || index >= NV_MAX_REFERENCES || !picture->refs[index]) {
+      return false;
+   }
+   const nv_surface* surface = picture->refs[index];
+   if (!surface->coded_width || !surface->coded_height || surface->coded_width > UINT16_MAX || surface->coded_height > UINT16_MAX) {
+      return false;
+   }
+   bool modifiers_match = ref->layout.modifier == target->layout.modifier || ref->layout.modifier == DRM_FORMAT_MOD_INVALID ||
+                          target->layout.modifier == DRM_FORMAT_MOD_INVALID;
+   return ref->placement.kind == target->placement.kind && ref->layout.image_kind == target->layout.image_kind &&
+          ref->layout.gob_height == target->layout.gob_height && ref->layout.fourcc == target->layout.fourcc &&
+          ref->layout.plane_count == 2 && ref->layout.object_count == 1 && modifiers_match &&
+          nv_layout_covers(&ref->layout, surface->coded_width, surface->coded_height);
+}
+
 static int av1_nvdec_plan(const nv_decoder* dec, const nv_picture* picture, const nv_surface_alloc* dst,
                           const nv_surface_alloc* display_dst, nv_decode_plan* out) {
    const nv_picture_av1* pic = (const nv_picture_av1*)picture;
@@ -146,6 +164,23 @@ static uint64_t aux_mv_offset(const av1_aux_layout* l, unsigned index) {
 
 static uint64_t aux_seg_offset(const av1_aux_layout* l, unsigned index) {
    return l->states_seg + (uint64_t)index * l->seg_size;
+}
+
+static int av1_view_layout(const nv_image_view* view, uint32_t fourcc, unsigned bytes_per_sample, uint16_t* stride_units,
+                           uint64_t* uv_offset) {
+   const nv_layout* layout = view ? view->layout : NULL;
+   if (!layout || !view->va || !view->size || layout->fourcc != fourcc || layout->plane_count != 2 || layout->object_count != 1 ||
+       layout->image_size > layout->allocation_size || view->size < layout->allocation_size) {
+      return -EINVAL;
+   }
+   const nv_plane *y = &layout->planes[0], *uv = &layout->planes[1];
+   if (y->offset || uv->pitch != y->pitch || !y->pitch || (y->pitch % bytes_per_sample) || (y->pitch & 63) ||
+       (uv->offset & (UNIT - 1)) || uv->offset > layout->image_size || y->pitch / 16 > UINT16_MAX) {
+      return -EINVAL;
+   }
+   *stride_units = (uint16_t)(y->pitch / 16);
+   *uv_offset = uv->offset;
+   return 0;
 }
 
 static void scratch_layout_build(av1_scratch_layout* l, const av1_aux_layout* aux, uint32_t stream_len) {
@@ -261,14 +296,18 @@ struct av1_nvdec_job {
    nv_job_worker_item item;
    nvdec_status_check check;
    av1_det_state det;
+   av1_aux_layout old_cap;
+   nv_decoder_aux* migrate_from;
    uint64_t cdf_read_offset;
    uint64_t own_cdf_offset;
    uint64_t primary_cdf_offset;
    uint64_t own_seg_offset;
    uint64_t primary_seg_offset;
    uint64_t seg_size;
+   uint64_t primary_seg_size;
    uint8_t default_cdf_category;
-   bool layout_changed;
+   bool reset_aux;
+   bool migrate_entries;
    bool has_primary_cdf;
    bool prev_map;
    bool segment_update_map;
@@ -282,6 +321,9 @@ static void av1_nvdec_job_release(nv_job* job) {
    av1_nvdec_job* state_job = job ? job->backend : NULL;
    if (state_job) {
       nv_fence_clear(&state_job->item.wait_fence);
+      if (state_job->migrate_from) {
+         nv_decoder_aux_unref(state_job->migrate_from);
+      }
       free(state_job);
    }
    if (job) {
@@ -298,8 +340,20 @@ static int av1_worker_prepare(void* context, nv_job* job) {
       return -EIO;
    }
    uint8_t* base = aux->cpu.ptr;
-   if (item->layout_changed) {
+   if (item->reset_aux) {
       memset(base, 0, (size_t)aux->size);
+   } else if (item->migrate_entries) {
+      const uint8_t* old = item->migrate_from && item->migrate_from->cpu.ptr ? item->migrate_from->cpu.ptr : NULL;
+      if (!old || !item->old_cap.width || !item->det.cap.width || item->det.cap.mv_size < item->old_cap.mv_size ||
+          item->det.cap.seg_size < item->old_cap.seg_size || item->det.cap.total > aux->size) {
+         return -EIO;
+      }
+      memset(base, 0, (size_t)aux->size);
+      for (unsigned i = 0; i < STATE_SLOTS; ++i) {
+         memcpy(base + aux_cdf_offset(i), old + aux_cdf_offset(i), NV_AV1_CDF_BYTES);
+         memcpy(base + aux_mv_offset(&item->det.cap, i), old + aux_mv_offset(&item->old_cap, i), (size_t)item->old_cap.mv_size);
+         memcpy(base + aux_seg_offset(&item->det.cap, i), old + aux_seg_offset(&item->old_cap, i), (size_t)item->old_cap.seg_size);
+      }
    }
    const uint8_t* cdf = item->has_primary_cdf ? base + item->primary_cdf_offset : nv_av1_default_cdf(item->default_cdf_category);
    if (!cdf) {
@@ -307,12 +361,12 @@ static int av1_worker_prepare(void* context, nv_job* job) {
    }
    memcpy(mem + item->cdf_read_offset, cdf, NV_AV1_CDF_BYTES);
    memcpy(base + item->own_cdf_offset, cdf, NV_AV1_CDF_BYTES);
-   if (item->prev_map) {
-      if (!item->segment_update_map) {
-         memcpy(base + item->own_seg_offset, base + item->primary_seg_offset, (size_t)item->seg_size);
-      }
-   } else if (!item->segment_update_map) {
+   if (!item->segment_update_map) {
       memset(base + item->own_seg_offset, 0, (size_t)item->seg_size);
+      if (item->prev_map) {
+         uint64_t copy = item->seg_size < item->primary_seg_size ? item->seg_size : item->primary_seg_size;
+         memcpy(base + item->own_seg_offset, base + item->primary_seg_offset, (size_t)copy);
+      }
    }
    __asm__ volatile("sfence" ::: "memory");
    return 0;
@@ -362,6 +416,7 @@ static int av1_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
    const nv_layout* layout = bindings->target.layout;
    const rm_profile* profile = &dec->dev->profile;
    bool grain = pic->grain.apply_grain;
+   int rc = 0;
    if (!state || !layout || !stream->data || !stream->size || stream->size > UINT32_MAX || pic->tile_count > AV1_MAX_TILES ||
        !pic->tile_count || !pic->setup.stream_len || pic->setup.stream_len < stream->size || layout->plane_count != 2 ||
        layout->object_count != 1 || (pic->setup.enable_fgs != 0) != grain) {
@@ -401,6 +456,8 @@ static int av1_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
    av1_state_entry* active[NV_AV1_REFS_PER_FRAME] = {0};
    int active_index[NV_AV1_REFS_PER_FRAME];
    uint16_t active_hints[NV_AV1_REFS_PER_FRAME] = {0};
+   uint16_t ref_strides[NV_AV1_REFS_PER_FRAME] = {0};
+   uint64_t ref_uv_offsets[NV_AV1_REFS_PER_FRAME] = {0};
    for (unsigned i = 0; i < NV_AV1_REFS_PER_FRAME; ++i) {
       active_index[i] = -1;
    }
@@ -422,11 +479,12 @@ static int av1_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
             return -EINVAL;
          }
          const nv_surface* surface = picture->refs[slot];
-         if (!surface || !bindings->refs[slot].size || !bindings->refs[slot].va) {
+         if (!surface || !bindings->refs[slot].size || !bindings->refs[slot].va ||
+             av1_view_layout(&bindings->refs[slot], fourcc, bytes_per_sample, &ref_strides[i], &ref_uv_offsets[i])) {
             return -EINVAL;
          }
          av1_state_entry* entry = state_find(&next, surface->writer_sequence);
-         if (!entry) {
+         if (!entry || !entry->upscaled_width || !entry->upscaled_height) {
             return -EINVAL;
          }
          active[i] = entry;
@@ -447,29 +505,56 @@ static int av1_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
 
    av1_aux_layout al;
    aux_layout_build(&al, upscaled_width, height);
-   bool layout_changed = !next.layout_valid || next.width != upscaled_width || next.height != height ||
-                         next.mv_size != al.mv_size || next.seg_size != al.seg_size;
-   if (layout_changed && !pic->frame_is_intra) {
+   av1_aux_layout cap = next.cap_valid ? next.cap : (av1_aux_layout){0};
+   av1_aux_layout old_cap = cap;
+   bool reset_aux = !next.cap_valid || !dec->aux;
+   bool grow_cap = reset_aux || cap.width < upscaled_width || cap.height < height;
+   nv_decoder_aux* migrate_from = NULL;
+   if (grow_cap) {
+      if (reset_aux) {
+         cap = al;
+      } else {
+         unsigned cap_width = cap.width > upscaled_width ? cap.width : upscaled_width;
+         unsigned cap_height = cap.height > height ? cap.height : height;
+         aux_layout_build(&cap, cap_width, cap_height);
+         if (dec->aux) {
+            migrate_from = dec->aux;
+            nv_decoder_aux_ref(migrate_from);
+         }
+      }
+      int alloc_rc = nv_decoder_replace_aux_cpu(dec, cap.total);
+      if (alloc_rc) {
+         if (migrate_from) {
+            nv_decoder_aux_unref(migrate_from);
+         }
+         return alloc_rc;
+      }
+      next.cap = cap;
+      next.cap_valid = true;
+      if (reset_aux) {
+         memset(next.entries, 0, sizeof next.entries);
+      }
+   }
+   if (!dec->aux || !dec->aux->cpu.base || dec->aux->size < cap.total) {
+      if (migrate_from) {
+         nv_decoder_aux_unref(migrate_from);
+      }
       return -EINVAL;
    }
-   if (nv_decoder_aux_growth_blocked(dec, picture, al.total)) {
-      return -EINVAL;
+   av1_nvdec_job* state_job = calloc(1, sizeof *state_job);
+   if (!state_job) {
+      if (migrate_from) {
+         nv_decoder_aux_unref(migrate_from);
+      }
+      return -ENOMEM;
    }
-   /* A layout change gets a fresh allocation so older jobs and the committed
-    * state keep their aux contents if this job fails. */
-   int rc = layout_changed ? nv_decoder_replace_aux_cpu(dec, al.total) : nv_decoder_reserve_aux_cpu(dec, al.total);
-   if (rc) {
-      return rc;
-   }
+   state_job->migrate_from = migrate_from;
+   state_job->old_cap = old_cap;
+   state_job->migrate_entries = !reset_aux && migrate_from != NULL;
+   state_job->reset_aux = reset_aux;
+   job->backend = state_job;
+   job->release_backend = av1_nvdec_job_release;
    nv_decoder_aux_pin(dec, job);
-   if (layout_changed) {
-      memset(next.entries, 0, sizeof next.entries);
-      next.layout_valid = true;
-      next.width = upscaled_width;
-      next.height = height;
-      next.mv_size = al.mv_size;
-      next.seg_size = al.seg_size;
-   }
 
    av1_scratch_layout sl;
    scratch_layout_build(&sl, &al, pic->setup.stream_len);
@@ -518,12 +603,12 @@ static int av1_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
    uint64_t cdf_write_off = save_cdf ? own_cdf : sl.cdf_write;
 
    bool prev_map = primary && primary->has_segment_map;
-   uint64_t own_seg = aux_seg_offset(&al, own);
+   uint64_t own_seg = aux_seg_offset(&cap, own);
    uint64_t prev_seg_off = sl.dummy;
    if (prev_map) {
-      prev_seg_off = aux_seg_offset(&al, (unsigned)primary_index);
+      prev_seg_off = aux_seg_offset(&cap, (unsigned)primary_index);
    }
-   uint64_t own_mv = aux_mv_offset(&al, own);
+   uint64_t own_mv = aux_mv_offset(&cap, own);
 
    nvdec_av1_pic_s desc = pic->setup;
    desc.stream_len = pic->setup.stream_len;
@@ -556,13 +641,19 @@ static int av1_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
           * directions; do not negate it, since +64 is not representable. */
          int distance = relative_distance(pic->order_hint, ref->order_hint, bits);
          int ref_to_cur = relative_distance(ref->order_hint, pic->order_hint, bits);
-         /* Reference surfaces store their upscaled width. Predict from that
-          * width into the current coded width before upscaling this frame. */
-         unsigned x_scale = ((unsigned)ref->upscaled_width * REF_SCALE_ONE + coded_width / 2) / coded_width;
+         /* Reference surfaces store their upscaled size. Predict from that
+          * size into the current coded size before upscaling this frame. */
+         uint64_t x_fp = ((uint64_t)ref->upscaled_width * REF_SCALE_ONE + coded_width / 2) / coded_width;
+         uint64_t y_fp = ((uint64_t)ref->upscaled_height * REF_SCALE_ONE + height / 2) / height;
+         if (!x_fp || !y_fp || x_fp > INT16_MAX || y_fp > INT16_MAX) {
+            return -EINVAL;
+         }
          desc.ref_frame[i].info = desc.current_frame;
          desc.ref_frame[i].info.width = ref->upscaled_width;
-         desc.ref_frame[i].sf = (scale_factors_reference_s){(short)x_scale, REF_SCALE_ONE};
-         desc.ref_scaling_enable |= x_scale != REF_SCALE_ONE;
+         desc.ref_frame[i].info.height = ref->upscaled_height;
+         desc.ref_frame[i].info.stride[0] = desc.ref_frame[i].info.stride[1] = ref_strides[i];
+         desc.ref_frame[i].sf = (scale_factors_reference_s){(short)x_fp, (short)y_fp};
+         desc.ref_scaling_enable |= x_fp != REF_SCALE_ONE || y_fp != REF_SCALE_ONE;
          desc.ref_frame[i].frame_off = (short)distance;
          desc.ref_frame[i].roffset = (short)ref_to_cur;
          desc.ref_frame[i].sign_bias = ref_to_cur > 0;
@@ -579,6 +670,7 @@ static int av1_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
    bool mv_read_aux[3] = {false, false, false};
    unsigned temporal_types[3] = {0}, temporal_count = 0, backward = 0;
    unsigned current_mi_cols = 2 * ((coded_width + 7) / 8);
+   unsigned current_mi_rows = 2 * ((height + 7) / 8);
    if (!pic->frame_is_intra && desc.use_ref_frame_mvs) {
       enum { LAST, LAST2, GOLDEN = 3, BWDREF, ALTREF2, ALTREF };
       static const unsigned candidates[] = {LAST, BWDREF, ALTREF2, ALTREF, LAST2};
@@ -592,10 +684,10 @@ static int av1_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
          if (distance > MAX_FRAME_DISTANCE || distance < -MAX_FRAME_DISTANCE ||
              (r == LAST && ref->ref_hints[ALTREF] == active_hints[GOLDEN]) ||
              (r >= BWDREF && (distance >= 0 || backward == 2)) || (r == LAST2 && backward == 2) || ref->intra ||
-             ref->coded_mi_cols != current_mi_cols) {
+             ref->coded_mi_cols != current_mi_cols || ref->coded_mi_rows != current_mi_rows) {
             continue;
          }
-         mv_read[temporal_count] = aux_mv_offset(&al, (unsigned)active_index[r]);
+         mv_read[temporal_count] = aux_mv_offset(&cap, (unsigned)active_index[r]);
          mv_read_aux[temporal_count] = true;
          temporal_types[temporal_count] = r + 1;
          for (unsigned j = 0; j < NV_AV1_REFS_PER_FRAME; ++j) {
@@ -660,12 +752,19 @@ static int av1_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
    uint64_t display = grain ? bindings->display.va : target;
    const nv_plane* display_uv = grain ? &bindings->display.layout->planes[1] : uv;
    uint64_t refs[NV_AV1_REFS_PER_FRAME];
+   uint64_t ref_sizes[NV_AV1_REFS_PER_FRAME];
+   uint64_t ref_uv[NV_AV1_REFS_PER_FRAME];
    for (unsigned i = 0; i < NV_AV1_REFS_PER_FRAME; ++i) {
       if (pic->frame_is_intra) {
          refs[i] = target;
+         ref_sizes[i] = layout->allocation_size;
+         ref_uv[i] = uv->offset;
       } else {
          unsigned slot = pic->ref_frame_idx[i];
-         refs[i] = bindings->refs[slot].va;
+         const nv_image_view* view = &bindings->refs[slot];
+         refs[i] = view->va;
+         ref_sizes[i] = view->size;
+         ref_uv[i] = ref_uv_offsets[i];
       }
    }
    uint64_t addresses = mem_va | aux_va | target | (target + uv->offset) | uv->offset;
@@ -673,15 +772,15 @@ static int av1_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
       addresses |= display | (display + display_uv->offset) | display_uv->offset;
    }
    for (unsigned i = 0; i < NV_AV1_REFS_PER_FRAME; ++i) {
-      addresses |= refs[i] | (refs[i] + uv->offset);
+      addresses |= refs[i] | (refs[i] + ref_uv[i]) | ref_uv[i];
    }
    if ((addresses & (UNIT - 1)) || (addresses >> 40) || ((mem_va + sl.total - 1) >> 40) ||
-       ((aux_va + al.total - 1) >> 40) || ((target + layout->allocation_size - 1) >> 40) ||
+       ((aux_va + cap.total - 1) >> 40) || ((target + layout->allocation_size - 1) >> 40) ||
        (grain && ((display + bindings->display.layout->allocation_size - 1) >> 40))) {
       return -EOVERFLOW;
    }
    for (unsigned i = 0; i < NV_AV1_REFS_PER_FRAME; ++i) {
-      if ((refs[i] + layout->allocation_size - 1) >> 40) {
+      if (!ref_sizes[i] || ((refs[i] + ref_sizes[i] - 1) >> 40)) {
          return -EOVERFLOW;
       }
    }
@@ -696,11 +795,11 @@ static int av1_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
    channel_writer_init(&writer, words, sizeof words / sizeof *words);
 #define METHOD(method, value) rc = nvdec_method(&writer, (method), (value))
 #define ADDRESS(method, va) rc = nvdec_address(&writer, (method), (va), wide)
-#define PLANE_PAIR(n, va)                                                                        \
+#define PLANE_PAIR(n, va, off)                                                                   \
    do {                                                                                          \
       ADDRESS(NVC9B0_SET_PICTURE_LUMA_OFFSET##n, (va));                                         \
       if (!rc) {                                                                                 \
-         ADDRESS(NVC9B0_SET_PICTURE_CHROMA_OFFSET##n, (va) + uv->offset);                        \
+         ADDRESS(NVC9B0_SET_PICTURE_CHROMA_OFFSET##n, (va) + (off));                            \
       }                                                                                          \
    } while (0)
    rc = 0;
@@ -711,13 +810,13 @@ static int av1_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
    for (unsigned i = 0; i < NV_AV1_REFS_PER_FRAME && !rc; ++i) {
       uint64_t va = refs[i];
       switch (i) {
-         case 0: PLANE_PAIR(0, va); break;
-         case 1: PLANE_PAIR(1, va); break;
-         case 2: PLANE_PAIR(2, va); break;
-         case 3: PLANE_PAIR(3, va); break;
-         case 4: PLANE_PAIR(4, va); break;
-         case 5: PLANE_PAIR(5, va); break;
-         case 6: PLANE_PAIR(6, va); break;
+         case 0: PLANE_PAIR(0, va, ref_uv[i]); break;
+         case 1: PLANE_PAIR(1, va, ref_uv[i]); break;
+         case 2: PLANE_PAIR(2, va, ref_uv[i]); break;
+         case 3: PLANE_PAIR(3, va, ref_uv[i]); break;
+         case 4: PLANE_PAIR(4, va, ref_uv[i]); break;
+         case 5: PLANE_PAIR(5, va, ref_uv[i]); break;
+         case 6: PLANE_PAIR(6, va, ref_uv[i]); break;
       }
    }
    if (!rc) ADDRESS(NVC9B0_SET_COLOC_DATA_OFFSET, mem_va + sl.dummy);
@@ -739,7 +838,7 @@ static int av1_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
    if (!rc && profile->video.scratch_4dc) {
       ADDRESS(0x4dc, mem_va + sl.filter_unknown);
    }
-   if (!rc) PLANE_PAIR(8, target);
+   if (!rc) PLANE_PAIR(8, target, uv->offset);
    if (!rc && (wide || grain)) {
       ADDRESS(NVC9B0_SET_DISPLAY_BUF_LUMA_OFFSET, display);
       if (!rc) ADDRESS(NVC9B0_SET_DISPLAY_BUF_CHROMA_OFFSET, display + display_uv->offset);
@@ -760,14 +859,14 @@ static int av1_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
        .last_used = ++next.use_counter,
        .order_hint = pic->order_hint,
        .upscaled_width = (uint16_t)upscaled_width,
+       .upscaled_height = (uint16_t)height,
        .coded_mi_cols = current_mi_cols,
+       .coded_mi_rows = current_mi_rows,
+       .mv_size = al.mv_size,
+       .seg_size = al.seg_size,
    };
    if (!pic->frame_is_intra) {
       memcpy(next.entries[own].ref_hints, active_hints, sizeof next.entries[own].ref_hints);
-   }
-   av1_nvdec_job* state_job = calloc(1, sizeof *state_job);
-   if (!state_job) {
-      return -ENOMEM;
    }
    const nvdec_status_s* status = (const void*)(mem + STATUS_OFFSET);
    state_job->check = (nvdec_status_check){
@@ -780,9 +879,9 @@ static int av1_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
    state_job->own_seg_offset = own_seg;
    state_job->primary_seg_offset = prev_map ? prev_seg_off : 0;
    state_job->seg_size = al.seg_size;
+   state_job->primary_seg_size = primary ? primary->seg_size : 0;
    state_job->item.gate_value = target_sequence;
    state_job->default_cdf_category = default_cdf_category;
-   state_job->layout_changed = layout_changed;
    state_job->has_primary_cdf = has_primary_cdf;
    state_job->prev_map = prev_map;
    state_job->segment_update_map = pic->setup.segment_update_map;
@@ -790,17 +889,13 @@ static int av1_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
    if (tail) {
       rc = nv_job_add_dependency(job, tail);
       if (rc) {
-         free(state_job);
          return rc;
       }
       rc = nv_fence_copy(&state_job->item.wait_fence, &tail->decode_fence);
       if (rc) {
-         free(state_job);
          return rc;
       }
    }
-   job->backend = state_job;
-   job->release_backend = av1_nvdec_job_release;
    job->next_state = &state_job->det;
    rc = nvdec_submit_with_host_gate(dec, &writer, bindings, job);
    if (!rc) {
@@ -815,7 +910,8 @@ const nv_decoder_ops nv_av1_nvdec_ops = {
    .probe = nvdec_probe_nv12,
    .open = av1_nvdec_open,
    .plan = av1_nvdec_plan,
-   .reference_compatible = nv_decode_matching_reference,
+   .variable_reference_size = true,
+   .reference_compatible = av1_reference_compatible,
    .decode = av1_nvdec_decode,
    .retire = av1_nvdec_retire,
    .close = av1_nvdec_close,

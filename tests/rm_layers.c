@@ -1539,7 +1539,7 @@ static int test_decode_plans(void)
     bad = tiled;
     bad.layout.planes[1].offset += 256;
     CHECK(dec.ops->plan(&dec, &pic, &bad, NULL, &plan) == -ENOTSUP);
-    CHECK(!dec.ops->reference_compatible(&tiled, &bad));
+    CHECK(!dec.ops->reference_compatible(&dec, &pic, 0, &tiled, &bad));
     nv_surface_storage larger = { .spec = tiled };
     nv_surface view = {
         .width = 672, .height = 416, .fourcc = desc.fourcc, .usage = desc.usage,
@@ -1560,7 +1560,10 @@ static int test_decode_plans(void)
     pthread_mutex_destroy(&view.lock);
     uint32_t allocations = fake.alloc_count;
     nv_surface_storage wrong = { .spec = bad };
-    nv_surface ref = { .decode = &wrong, .lock = PTHREAD_MUTEX_INITIALIZER };
+    nv_surface ref = {
+        .decode = &wrong, .coded_width = pic.coded.width, .coded_height = pic.coded.height,
+        .lock = PTHREAD_MUTEX_INITIALIZER,
+    };
     pthread_mutex_lock(&ref.lock);
     pic.refs[0] = &ref;
     CHECK(prepare_and_commit(&policy, &dec, &pic, &bindings) == -EINVAL);
@@ -1628,7 +1631,9 @@ static int test_decode_plans(void)
     /* A reference with a different block height forces a private
      * reconstruction and copy into the taller presentation layout. */
     nv_surface_storage h1_storage = { .spec = tiled };
-    nv_surface h1_ref = { .decode = &h1_storage };
+    nv_surface h1_ref = {
+        .decode = &h1_storage, .coded_width = pic.coded.width, .coded_height = pic.coded.height,
+    };
     pic.refs[0] = &h1_ref;
     CHECK_RC(nv_surface_plan_decode(&policy, &dec, &pic, &picture_plan));
     CHECK(picture_plan.output == NV_OUTPUT_COPY);
@@ -1650,7 +1655,9 @@ static int test_decode_plans(void)
     pthread_mutex_lock(&pic.target->lock);
     CHECK_RC(prepare_export(&policy, pic.target));
     nv_surface_storage *mixed_presentation = pic.target->presentation;
-    nv_surface mixed_ref = { .decode = &h1_storage };
+    nv_surface mixed_ref = {
+        .decode = &h1_storage, .coded_width = pic.coded.width, .coded_height = pic.coded.height,
+    };
     pic.refs[0] = &mixed_ref;
     CHECK_RC(nv_surface_plan_decode(&policy, &dec, &pic, &picture_plan));
     CHECK(picture_plan.output == NV_OUTPUT_COPY);
@@ -2068,7 +2075,11 @@ static int test_444_plans(void)
     CHECK(semiplanar_plan.output == NV_OUTPUT_DIRECT);
     CHECK(!nv_layout_same_geometry(&planar_plan.target.presentation.layout, &planar_plan.target.reconstruction.layout));
     CHECK(nv_layout_same_geometry(&planar_plan.target.reconstruction.layout, &semiplanar_plan.target.reconstruction.layout));
-    CHECK(dec.ops->reference_compatible(&semiplanar_plan.target.reconstruction, &planar_plan.target.reconstruction));
+    odd.base.refs[0] = planar_odd;
+    planar_odd->coded_width = odd.base.coded.width;
+    planar_odd->coded_height = odd.base.coded.height;
+    CHECK(dec.ops->reference_compatible(&dec, &odd.base, 0, &semiplanar_plan.target.reconstruction,
+                                        &planar_plan.target.reconstruction));
     pthread_mutex_unlock(&semiplanar_odd->lock);
     surface_unref(semiplanar_odd);
     surface_unref(planar_odd);

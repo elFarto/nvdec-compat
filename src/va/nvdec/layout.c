@@ -142,7 +142,14 @@ nv_surface_alloc nv_decode_private_image(const nv_decoder* dec, const nv_layout*
  * carry DRM_FORMAT_MOD_INVALID because they are never exported; they still
  * use the same two-GOB block layout as an equivalent native presentation
  * allocation. */
-bool nv_decode_matching_reference(const nv_surface_alloc* target, const nv_surface_alloc* ref) {
+bool nv_decode_matching_reference(const nv_decoder* dec, const nv_picture* pic, unsigned index, const nv_surface_alloc* target,
+                                  const nv_surface_alloc* ref) {
+   (void)dec;
+   if (!pic || !target || !ref || index >= NV_MAX_REFERENCES || !pic->refs[index] ||
+       pic->refs[index]->coded_width != pic->coded.width || pic->refs[index]->coded_height != pic->coded.height ||
+       !nv_layout_covers(&ref->layout, pic->refs[index]->coded_width, pic->refs[index]->coded_height)) {
+      return false;
+   }
    bool modifiers_match = ref->layout.modifier == target->layout.modifier || ref->layout.modifier == DRM_FORMAT_MOD_INVALID ||
                           target->layout.modifier == DRM_FORMAT_MOD_INVALID;
    return ref->placement.kind == target->placement.kind && ref->layout.image_kind == target->layout.image_kind && ref->layout.gob_height == target->layout.gob_height &&

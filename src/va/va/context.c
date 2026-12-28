@@ -27,7 +27,8 @@ VAStatus nv_va_set_display_target(nv_va_context* ctx, VASurfaceID id) {
 nv_surface* nv_va_reference_alt(nv_va_context* ctx, VASurfaceID id, uint32_t fourcc, uint32_t alt_fourcc) {
    nv_surface* ref = nv_va_surface_pool_get(&ctx->drv->surfaces, id);
    if (!ref || ref == ctx->picture->target || (ref->fourcc != fourcc && ref->fourcc != alt_fourcc) ||
-       ref->width < ctx->picture->coded.width || ref->height < ctx->picture->coded.height) {
+       (!ctx->codec->variable_reference_size &&
+        (ref->width < ctx->picture->coded.width || ref->height < ctx->picture->coded.height))) {
       surface_unref(ref);
       return NULL;
    }

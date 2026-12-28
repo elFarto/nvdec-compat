@@ -40,6 +40,38 @@ compare() {
     grep -qx "Matched $frames ${format^^} frames" <<<"$output"
 }
 
+compare_resize() {
+    local input=$1 size=$2 frames=$3 format=$4
+    local reference_pix_fmt
+    case $format in
+        nv12) reference_pix_fmt=nv12 ;;
+        p010) reference_pix_fmt=p010le ;;
+        *) echo "unknown format $format" >&2; exit 2 ;;
+    esac
+    local reference="$tmp/ref-resize.$reference_pix_fmt"
+    local output_file="$tmp/hw-resize.$reference_pix_fmt"
+    ffmpeg -nostdin -y -v error -xerror -c:v libdav1d -filmgrain 1 -i "$input" -map 0:v:0 \
+        -noautoscale -pix_fmt "$reference_pix_fmt" -fps_mode passthrough -f rawvideo "$reference"
+    echo "$input"
+    local -a env=(
+        LIBVA_DRIVER_NAME=nvidia LIBVA_DRIVERS_PATH="$build"
+        NV_TEST_FORMAT="$format" NV_TEST_DRM="$node" NV_TEST_VIDEO="${size}x$frames"
+    )
+    local output
+    output=$(env "${env[@]}" ffmpeg -nostdin -v error -xerror -filter_threads 1 -reinit_filter 1 \
+        -init_hw_device "drm=out:$node" -filter_hw_device out \
+        -hwaccel vaapi -hwaccel_device "$node" -hwaccel_output_format vaapi \
+        -i "$input" -map 0:v:0 -vf "hwdownload,format=$reference_pix_fmt" \
+        -fps_mode passthrough -pix_fmt "$reference_pix_fmt" -noautoscale \
+        -f rawvideo -y "$output_file" 2>&1) || { echo "$output" >&2; exit 1; }
+    echo "$output"
+    cmp -s "$reference" "$output_file" || {
+        echo "AV1 resize output differs from dav1d: $input" >&2
+        exit 1
+    }
+    echo "Matched $frames ${format^^} resized frames"
+}
+
 verify_fixture() {
     local name=$1 size=$2 frames=$3 format=$4
     local input="samples/compat/$name.ivf"
