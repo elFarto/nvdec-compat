@@ -14,6 +14,7 @@ enum { MPEG2_I = 1, MPEG2_P, MPEG2_B, MPEG2_FRAME = 3 };
 
 typedef struct mpeg2_state {
    bool initialised;
+   uint8_t first_structure, first_type;
    uint8_t intra[64], non_intra[64];
 } mpeg2_state;
 
@@ -79,8 +80,25 @@ static VAStatus parameters(nv_va_context* ctx, const VAPictureParameterBufferMPE
       return VA_STATUS_ERROR_INVALID_PARAMETER;
    }
    const typeof(params->picture_coding_extension.bits) ext = params->picture_coding_extension.bits;
-   if (ext.picture_structure != MPEG2_FRAME || !ext.progressive_frame) {
-      return VA_STATUS_ERROR_UNIMPLEMENTED;
+   const mpeg2_state* state = ctx->state;
+   bool local_prediction = false;
+   if (ext.picture_structure != MPEG2_FRAME) {
+      if (!ext.picture_structure || ext.progressive_frame || ext.frame_pred_frame_dct || ext.repeat_first_field) {
+         return VA_STATUS_ERROR_INVALID_PARAMETER;
+      }
+      if (ext.is_first_field) {
+         pic->hw.base.part = NV_FIRST_FIELD;
+      } else {
+         /* The submission layer checks the target, writer, sequence and size.
+          * Only an I/P pair changes coding type between fields. */
+         local_prediction = state->first_type == MPEG2_I && params->picture_coding_type == MPEG2_P;
+         if (!state->first_structure || state->first_structure == ext.picture_structure ||
+             (!local_prediction && state->first_type != params->picture_coding_type)) {
+            return VA_STATUS_ERROR_INVALID_PARAMETER;
+         }
+         pic->hw.base.part = NV_SECOND_FIELD;
+         pic->hw.setup.secondfield = 1;
+      }
    }
 
    nv_dimensions coded = {params->horizontal_size, params->vertical_size};
@@ -106,7 +124,9 @@ static VAStatus parameters(nv_va_context* ctx, const VAPictureParameterBufferMPE
       p->f_code[i] = ((uint32_t)params->f_code >> (12 - 4 * i)) & 15;
    }
 
-   if (p->picture_coding_type != MPEG2_I) {
+   /* The P field in an I/P pair predicts from the target. Both backends
+    * bind the target in the absence of an external forward reference. */
+   if (p->picture_coding_type != MPEG2_I && !local_prediction) {
       pic->hw.base.refs[MPEG2_FORWARD] = nv_va_nv12_reference(ctx, params->forward_reference_picture);
       if (!pic->hw.base.refs[MPEG2_FORWARD]) {
          return VA_STATUS_ERROR_INVALID_SURFACE;
@@ -205,6 +225,8 @@ static void release(nv_va_context* ctx, bool submitted) {
       memcpy(state->intra, pic->hw.setup.quant_mat_8x8intra, 64);
       memcpy(state->non_intra, pic->hw.setup.quant_mat_8x8nonintra, 64);
       state->initialised = true;
+      state->first_structure = pic->hw.base.part == NV_FIRST_FIELD ? pic->hw.setup.picture_structure : 0;
+      state->first_type = pic->hw.setup.picture_coding_type;
    }
    free(pic->slices);
 }

@@ -44,7 +44,7 @@ static int mpeg2_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const 
    p->tileFormat = 1; /* KBL */
    p->gob_height = (uint8_t)(layout->gob_height - 1);
    p->PicWidthInMbs = (picture->coded.width + 15) / 16;
-   p->FrameHeightInMbs = (picture->coded.height + 15) / 16;
+   p->FrameHeightInMbs = picture->part == NV_FRAME ? (picture->coded.height + 15) / 16 : 2 * ((picture->coded.height + 31) / 32);
    p->pitch_luma = y->pitch;
    p->pitch_chroma = uv->pitch;
    p->luma_bot_offset = (y->pitch * y->padded_rows / 2) >> 8;

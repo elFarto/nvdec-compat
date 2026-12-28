@@ -12,7 +12,7 @@ A separate [284×160 native EGL sweep](nvdec-small-surfaces.md) tests shared lum
 | Codec | NVDEC / NVDECODE published scope | NVIDIA VDPAU 615.78.08 profile scope | Direct status |
 | --- | --- | --- | --- |
 | MPEG-1 Video | 8-bit 4:2:0 MPEG-1 | MPEG-1 from feature set C | Historical. Progressive I/P/B and native NV12 EGL import verified |
-| MPEG-2 Video | Simple and Main, 8-bit 4:2:0 | Simple and Main from C | Partial. Progressive Main-style I/P and I/P/B fixtures |
+| MPEG-2 Video | Simple and Main, 8-bit 4:2:0 | Simple and Main from C | Partial. Progressive I/P and I/P/B fixtures plus interlaced Main frame and field pictures through VA |
 | MPEG-4 Part 2 | Simple and Advanced Simple, 8-bit 4:2:0 | Simple, Advanced Simple and DivX 4/5 QMobile, Mobile, Home Theater and HD 1080p from C | Partial. VA-API Simple and Advanced Simple I/P/B, packed Xvid, quarter-pel, matrices and interlacing through EGL |
 | VC-1 | Simple, Main and Advanced, 8-bit 4:2:0. Include WMV3 and Advanced Profile framing in the test plan | Simple, Main and Advanced from C | Partial. VA-API verified progressive Simple/Main I/P and progressive and interlaced Advanced Profile through EGL. Main Profile P/B differences from FFmpeg 8.1.4 traced to software decoding |
 | H.264 / AVC | Baseline, Main and High at 8-bit 4:2:0. Blackwell adds High 10 and High 4:2:2, with MBAFF excluded for those added profiles | Main, High, Constrained Baseline, Progressive High and Constrained High from C. Baseline and Extended have partial acceleration and documented syntax exclusions | Partial. 8-bit Constrained Baseline, Main and High I/P/B including PAFF and MBAFF verified through VA-API and native EGL; High 10 progressive 4:2:0 verified with P010 on Blackwell; progressive High 4:2:2 8/10-bit verified with NV16/P210 through direct VA-API export |
@@ -34,13 +34,13 @@ The in-tree [C9B0 method definitions](../open-gpu-doc/classes/video/clc9b0.h) an
 | Feature to cover | Current direct coverage |
 | --- | --- |
 | MPEG-1 sequence/picture syntax, MPEG-1 motion-vector precision, full-pel flags and MPEG-1 inverse quantization | All 36 progressive I/P/B pictures matched VDPAU through native NV12 EGL on GP106 (580.196.11) and GB205 (615.78.08). The parser forwards full-pel flags. A fixture with those flags set remains open |
-| MPEG-2 Simple and Main at profile/level boundaries | Partial. Main-style progressive pictures at one size. Add explicit Simple and level-boundary fixtures |
+| MPEG-2 Simple and Main at profile/level boundaries | Partial. Main progressive and interlaced frame pictures at one size. Add explicit Simple and level-boundary fixtures |
 | I/P pictures and past reference retention | Verified by `mpeg2-ip.ts`, 36 frames |
 | B pictures, both prediction directions, reference reordering and final drain | Verified by `mpeg1-ipb.ts` and `mpeg2-ipb.ts`, 36 frames each. Targeted broken-link and leading B-picture cases remain open |
 | Sequence and picture extensions, picture dimensions, slice boundaries and default matrices | Implemented for the tested progressive path. Add slice placement and malformed/truncated slice fixtures |
 | Custom intra and non-intra matrices, picture-level matrix updates | [Progressive VA fixtures](mpeg2-nvdec.md#progressive-va-coding-tools) matched VDPAU on GB205, GP106 and GK104, including a midstream update. Distinct chroma matrices are rejected |
 | Motion-vector `f_code`, alternate scan, intra VLC, nonlinear quantizer scale, intra DC precision, frame/field DCT and dual-prime motion | Alternate scan, intra VLC, nonlinear scale and 9/10-bit intra DC precision matched VDPAU on all three GPUs, separately and combined. Targeted motion-vector limits and field tools remain open |
-| Field pictures, interlaced frame pictures, top/bottom field order, repeat-first-field and pulldown | Missing in current suite. Reader rejects non-progressive pictures and repeated fields. Historical layout experiments do not verify an interlaced decode/display path |
+| Field pictures, interlaced frame pictures, top/bottom field order, repeat-first-field and pulldown | Both field orders matched VDPAU pixels and expected cadence on GB205, GP106 and GK104 for [interlaced VA frame pictures](mpeg2-nvdec.md#interlaced-va-frame-pictures). Separate field pictures, repeats and pulldown remain open |
 | MPEG-2 4:2:2 and profiles beyond Simple/Main | Unknown for target hardware and outside published scope above |
 
 [GK104 on R470](rm-portability.md#mpeg-2-on-kepler) verified both MPEG-2 fixtures through native decoder surface readback. All 72 frames matched the VDPAU NV12 bytes in display order. DMA-BUF export and EGL display remain untested on this path.

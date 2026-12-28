@@ -36,6 +36,7 @@ static unsigned submissions;
 
 static unsigned opens, closes, retire_calls;
 static bool reject_picture;
+static bool expect_local_prediction;
 static bool fail_retire_once;
 static bool pending_teardown;
 static unsigned pending_teardown_retire;
@@ -97,11 +98,13 @@ static int compare_picture(nv_decoder *dec, const nv_picture *picture,
     }
     CHECK(picture->coded.width == (uint32_t)expected.FrameWidth);
     CHECK(picture->coded.height == (uint32_t)expected.FrameHeight);
-    CHECK(picture->refs[MPEG2_FORWARD] == (expected.picture_coding_type == MPEG2_PICTURE_I ?
-                           NULL : surfaces[1]));
+    bool local = expected.picture_coding_type == MPEG2_PICTURE_I || expect_local_prediction;
+    CHECK(picture->refs[MPEG2_FORWARD] == (local ? NULL : surfaces[1]));
     CHECK(picture->refs[MPEG2_BACKWARD] == (expected.picture_coding_type == MPEG2_PICTURE_B ?
                             surfaces[2] : NULL));
     CHECK(!memcmp(&pic->setup, &expected, sizeof expected));
+    CHECK(picture->part == (expected.picture_structure == 3 ? NV_FRAME :
+                            expected.secondfield ? NV_SECOND_FIELD : NV_FIRST_FIELD));
     CHECK(stream->count == expected.slice_count);
     CHECK(stream->size == expected.stream_len);
     CHECK(!memcmp(stream->data, bytes, stream->size));
@@ -221,7 +224,11 @@ static void check_assembly(nv_va_context *ctx)
     CHECK(vt.vaRenderPicture(&va, context, ids, 1) == VA_STATUS_ERROR_INVALID_BUFFER);
     CHECK(vt.vaEndPicture(&va, context) == VA_STATUS_ERROR_OPERATION_FAILED);
 
+    /* Both field orders use a single frame target and the usual references. */
     for (unsigned frame = 0; frame < 3; ++frame) {
+        p.picture_coding_extension.bits.progressive_frame = frame == 0;
+        p.picture_coding_extension.bits.top_field_first = frame == 1;
+        expected.top_field_first = frame == 1;
         CHECK(vt.vaBeginPicture(&va, context, targets[0]) == 0);
         CHECK(render(VAPictureParameterBufferType, &p, sizeof p, 1) == 0);
         if (frame < 2) {
@@ -259,6 +266,47 @@ static void check_assembly(nv_va_context *ctx)
         }
     }
     CHECK(submissions == 2);
+
+    VAPictureParameterBufferMPEG2 field = p;
+    VASliceParameterBufferMPEG2 whole = { .slice_data_size = 6 };
+    for (unsigned first = 1; first <= 2; ++first) {
+        field.picture_coding_extension.bits.picture_structure = first;
+        field.picture_coding_extension.bits.is_first_field = 0;
+        CHECK(vt.vaBeginPicture(&va, context, targets[0]) == 0);
+        CHECK(render(VAPictureParameterBufferType, &field, sizeof field, 1) ==
+              VA_STATUS_ERROR_INVALID_PARAMETER);
+        for (unsigned second = 0; second <= 1; ++second) {
+            if (second) {
+                /* Same parity cannot complete the pending field. */
+                field.picture_coding_extension.bits.is_first_field = 0;
+                CHECK(vt.vaBeginPicture(&va, context, targets[0]) == 0);
+                CHECK(render(VAPictureParameterBufferType, &field, sizeof field, 1) ==
+                      VA_STATUS_ERROR_INVALID_PARAMETER);
+            }
+            if (first == 1) {
+                expected.picture_coding_type = second ? MPEG2_PICTURE_P : MPEG2_PICTURE_I;
+                field.picture_coding_type = expected.picture_coding_type;
+                field.forward_reference_picture = VA_INVALID_SURFACE;
+                expect_local_prediction = second;
+            }
+            expected.picture_structure = second ? 3 - first : first;
+            expected.secondfield = second;
+            field.picture_coding_extension.bits.picture_structure = expected.picture_structure;
+            field.picture_coding_extension.bits.is_first_field = !second;
+            CHECK(vt.vaBeginPicture(&va, context, targets[0]) == 0);
+            CHECK(render(VAPictureParameterBufferType, &field, sizeof field, 1) == 0);
+            CHECK(render(VASliceParameterBufferType, &whole, sizeof whole, 1) == 0);
+            CHECK(render(VASliceDataBufferType, bytes, 6, 1) == 0);
+            CHECK(vt.vaEndPicture(&va, context) == 0);
+            CHECK(vt.vaSyncSurface(&va, targets[0]) == VA_STATUS_SUCCESS);
+        }
+        expected.picture_coding_type = MPEG2_PICTURE_B;
+        expect_local_prediction = false;
+        field = p;
+    }
+    CHECK(submissions == 6);
+    expected.picture_structure = 3;
+    expected.secondfield = 0;
 
     /* Fits the context but exceeds the target's 640x368 storage. */
     CHECK(vt.vaBeginPicture(&va, context, targets[0]) == 0);

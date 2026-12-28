@@ -99,7 +99,11 @@ static int mpeg2_mspdec_decode(nv_decoder* dec, const nv_picture* picture, const
    uint64_t forward = fwd.size ? fwd.va : dest;
    uint64_t backward = bwd.size ? bwd.va : forward;
    mpeg2_mspdec_workspace w;
-   int rc = mpeg2_mspdec_layout(picture->coded, stream, &w);
+   nv_dimensions coded = picture->coded;
+   if (picture->part != NV_FRAME) {
+      coded.height = (coded.height + 31u) & ~31u;
+   }
+   int rc = mpeg2_mspdec_layout(coded, stream, &w);
    if (rc) {
       return rc;
    }
@@ -112,6 +116,9 @@ static int mpeg2_mspdec_decode(nv_decoder* dec, const nv_picture* picture, const
    }
    uint8_t* mem = workspace->cpu.ptr;
    struct mpeg2_shared* shared = workspace->cpu.ptr;
+   /* Recycled MSVLD/MSPDEC communication data caused stale predicted
+    * fields on GK104 even with MSVLD_RESET_COMM set. */
+   memset(shared->comm, 0, sizeof shared->comm);
    memset(shared->status, 0, sizeof shared->status);
    struct mpeg2_input* input = (void*)(mem + w.setup);
    memset(input, 0, w.stream - w.setup);
@@ -143,6 +150,7 @@ static int mpeg2_mspdec_decode(nv_decoder* dec, const nv_picture* picture, const
        .bucket_size = w.bucket_bytes / ADDRESS_UNIT,
        .ring_size = w.ring_bytes / ADDRESS_UNIT,
        .alternate_scan = p->alternate_scan,
+       .second_field = p->secondfield,
        .structure = p->picture_structure,
        .intra = p->picture_coding_type == MPEG2_INTRA,
        .type = p->picture_coding_type,

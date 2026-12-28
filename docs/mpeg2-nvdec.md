@@ -130,6 +130,74 @@ and native tiled export. These comparisons cover the VA frontend and
 both hardware backends. VDPAU uses the same underlying hardware, so
 this does not establish independent decoder conformance.
 
+## Interlaced VA frame pictures
+
+The [VA frontend](../src/va/va/decode/mpeg2.c) accepts both progressive
+and interlaced frame pictures (`picture_structure = 3`). Both fields
+arrive in one submission. NVDEC and MSPDEC already receive the picture
+structure, field order and frame prediction/DCT flag.
+
+The same `tests/check-va-mpeg2-tools.sh` run includes four interlaced
+640×360 clips. FFmpeg's `tinterlace` combines successive 60 Hz source
+frames into 30 frame pictures per second. Each pair of recipes covers
+top-field-first and bottom-field-first output.
+
+- `ildct-tff` and `ildct-bff` enable interlaced DCT with normal scan.
+- `ilme-tff` and `ilme-bff` additionally enable interlaced motion
+  estimation and alternate scan.
+
+Header traces showed one I, four P and seven B pictures per clip with
+`progressive_frame = 0` and `frame_pred_frame_dct = 0`. The encoder
+options allow field prediction but do not prove any specific macroblock
+mode such as dual-prime.
+
+The RTX 5070 (620.85.02), GTX 1060 and GTX 760 (470.256.02) each
+matched VDPAU for all 48 interlaced frames through native NV12 EGL.
+The cadence probe also verified field order after DRM PRIME export on
+all three GPUs. Install matching libavutil headers or set `FFMPEG_INCLUDE`
+to enable this check. All four clips passed both FFmpeg and GStreamer
+playback on the RTX 5070. The standalone compatibility TS reader still
+requires progressive pictures.
+
+## Separate VA field pictures
+
+For picture structures 1 and 2 the client submits two pictures to the same
+full-frame surface. `is_first_field` determines submission order. The
+frontend tracks the first field's parity and coding type. The shared
+submission and planning code checks the target, dimensions, writer and
+sequence and preserves the first field's reconstruction. The second
+picture must have opposite parity. I/I, I/P, P/P and B/B are supported.
+The P picture of an I/P pair predicts from the first field in the target,
+so it needs no external forward reference.
+
+Both hardware paths set the second-field flag and round each field up
+to whole macroblock rows. A 360-line frame needs 12 rows per field.
+On GK104, reused MSVLD/MSPDEC communication data caused stale fields
+starting in the second group of pictures. Clearing that area on each
+MPEG-2 submission fixed the mismatch. Clearing only the intermediate
+parameters, bucket or temporary storage did not.
+
+The `field-ii` and `field-ip` fixtures each cover both field orders.
+The generator reuses half-height intra slices and writes field headers
+and zero-motion predicted slices. Each closed group starts with I/I or
+I/P, then P/P and B/B in decode order. Predicted rows alternate reference
+field selections except in the opening I/P pair. These fixtures do not
+exercise dual-prime or nonzero motion vectors.
+
+VDPAU on the RTX 5070 left the bottom eight luma rows blank at 640×360.
+For these four cases the checker decodes the same slices with a 384-line
+sequence header through VDPAU and crops to the visible 360 lines. The VA
+input keeps its original height. The cropped reference differed from
+FFmpeg software decode of the original by at most one sample value on
+the RTX 5070 host. The hardware check still requires exact equality.
+
+All 48 frames per GPU matched this reference through native NV12 EGL on
+the RTX 5070, GTX 1060 and GTX 760, including the last rows and both
+field orders. The cadence check passed on all three. On the RTX 5070,
+FFmpeg and GStreamer each submitted 24 fields per clip. GStreamer warned
+about a missing forward reference for the opening I/P pair and delivered
+all 12 frames per clip to the sink.
+
 ## Transport stream and reference handling
 
 The TS parser selects the first video PES PID, checks continuity, and strips transport headers, adaptation fields, and PES headers. It uses MPEG-2 start codes to parse sequence headers, picture coding extensions, quantization matrix updates, and slices. The decoder populates NVIDIA's `nvdec_mpeg2_pic_s` directly from the local `nvdec_drv.h` and uses compile-time checks for the captured firmware ABI. The prototype supports 640×360 progressive 4:2:0 frame pictures in a 188-byte-packet TS. It rejects field pictures, repeat-first-field output, and other dimensions.

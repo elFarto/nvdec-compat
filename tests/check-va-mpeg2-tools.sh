@@ -7,14 +7,27 @@ node=${2:-/dev/dri/renderD128}
 meson compile -C "$build" va va-mpeg2-egl
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
+cadence=
+if [[ -n ${FFMPEG_INCLUDE:-} ]] || pkg-config --exists libavutil; then
+    include=${FFMPEG_INCLUDE:-$(pkg-config --variable=includedir libavutil)}
+    cadence=$tmp/cadence.so
+    "${CC:-cc}" -I"$include" -shared -fPIC tests/va_cadence.c -ldl -o "$cadence"
+else
+    echo "Skipping field metadata checks (install libavutil headers or set FFMPEG_INCLUDE)" >&2
+fi
 python3 samples/va/mpeg2.py "$tmp"
 for input in "$tmp/"*.m2v; do
     echo "${input##*/}"
+    reference=$input
+    if [[ -f $input.ref ]]; then
+        reference=$input.ref
+    fi
     ffmpeg -nostdin -v error -xerror -y -hwaccel vdpau -hwaccel_output_format vdpau \
-        -i "$input" -vf hwdownload,format=nv12 -fps_mode passthrough -f rawvideo "$tmp/ref.nv12"
+        -i "$reference" -vf hwdownload,format=nv12,crop=640:360:0:0 -fps_mode passthrough -f rawvideo "$tmp/ref.nv12"
+    : > "$tmp/va.fields"
     output=$(LIBVA_DRIVER_NAME=nvidia LIBVA_DRIVERS_PATH="$build" \
         NV_TEST_DRM="$node" NV_TEST_REFERENCE="$tmp/ref.nv12" NV_TEST_VIDEO=640x360x12 \
-        LD_PRELOAD="$build/libva-mpeg2-egl.so" \
+        NV_TEST_CADENCE="$tmp/va.fields" LD_PRELOAD="$build/libva-mpeg2-egl.so${cadence:+:$cadence}" \
         ffmpeg -nostdin -v error -xerror -filter_threads 1 \
         -init_hw_device "drm=out:$node" -filter_hw_device out \
         -hwaccel vaapi -hwaccel_device "$node" -hwaccel_output_format vaapi \
@@ -22,4 +35,13 @@ for input in "$tmp/"*.m2v; do
         -fps_mode passthrough -f null - 2>&1) || { echo "$output" >&2; exit 1; }
     echo "$output"
     grep -qx 'Matched 12 NV12 frames' <<<"$output"
+    if [[ -n $cadence ]]; then
+        case $input in
+            *-tff.m2v) fields=TB ;;
+            *-bff.m2v) fields=BT ;;
+            *) fields=P ;;
+        esac
+        for ((i=0; i<12; i++)); do echo "$fields"; done > "$tmp/expected.fields"
+        diff -u "$tmp/expected.fields" "$tmp/va.fields"
+    fi
 done
