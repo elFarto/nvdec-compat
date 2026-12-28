@@ -11,6 +11,7 @@ mkdir -p "$stage/videos" "$cache"/{h264,vc1}-samples
 source samples/va/common.sh
 # The playback inventory includes profiles unsupported by the generating host.
 supports_profile() { return 0; }
+NV_TEST_VP9_RESIZE=1
 NV_TEST_VC1_UV_ONLY=1
 NV_TEST_MPEG4_FIELD_B=software
 

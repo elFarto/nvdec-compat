@@ -30,3 +30,29 @@ if supports_profile VAProfileVP9Profile2 "${NV_TEST_HIGH_DEPTH:-}"; then
 else
     echo "Skipping VP9 Profile 2 fixtures (hardware does not advertise VAProfileVP9Profile2)" >&2
 fi
+
+# Keep one encoder thread so libvpx preserves the requested tile rows.
+encode tiles-4x1 1088x384 6 6 nv12 -threads 1 -tile-columns 2
+if supports_profile VAProfileVP9Profile2 "${NV_TEST_HIGH_DEPTH:-}"; then
+    encode tiles-4x4-10bit 1024x512 6 6 p010 -threads 1 -tile-columns 2 -tile-rows 2
+    encode tiles-1x4-12bit 398x512 6 6 p012 -threads 1 -tile-rows 2
+fi
+
+# Mirror the hidden picture so ignoring the LAST refresh changes visible pixels.
+for seed in visible-640x360 hidden-640x360 hidden-384x216; do
+    geometry=${seed#*-}
+    filters=()
+    if [[ $seed == hidden-* ]]; then filters=(-vf hflip); fi
+    ffmpeg -nostdin -v error -f lavfi -i "testsrc2=size=$geometry:rate=30" \
+        "${filters[@]}" -frames:v 2 -c:v libvpx-vp9 -colorspace smpte170m \
+        -error-resilient 1 -threads 1 -tile-columns 0 -auto-alt-ref 0 -f ivf "$tmp/$seed.ivf"
+done
+for geometry in 640x360 384x216; do
+    input="$tmp/intra-only-reference-$geometry.ivf"
+    python3 samples/va/vp9-reference.py "$tmp/visible-640x360.ivf" "$tmp/hidden-$geometry.ivf" "$input"
+    if [[ $geometry == 640x360 || ${NV_TEST_VP9_RESIZE:-0} == 1 ]]; then
+        verify_stream "$input" 640x360 2 nv12 nv12
+    else
+        echo "Skipping VP9 scaled LAST reference (NV_TEST_VP9_RESIZE=1 to reproduce)" >&2
+    fi
+done

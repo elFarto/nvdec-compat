@@ -23,7 +23,7 @@ compare() {
     local output
     output=$(env "${env[@]}" ffmpeg -nostdin -v error -xerror -filter_threads 1 \
         -init_hw_device "drm=out:$node" -filter_hw_device out \
-        -hwaccel vaapi -hwaccel_device "$node" -hwaccel_output_format vaapi \
+        -reinit_filter 0 -hwaccel vaapi -hwaccel_device "$node" -hwaccel_output_format vaapi \
         -i "$input" -map 0:v:0 -vf hwmap=mode=read,format=drm_prime -fps_mode passthrough \
         -f null - 2>&1) || { echo "$output" >&2; exit 1; }
     echo "$output"
@@ -36,6 +36,10 @@ verify_stream() {
     ffmpeg -nostdin -v error -xerror -c:v libvpx-vp9 -i "$input" -map 0:v:0 \
         -pix_fmt "$pix_fmt" -fps_mode passthrough -f rawvideo -y "$reference"
     compare "$input" "$reference" "$size" "$frames" "$format"
+    case ${input##*/} in
+        tiles-4x4-10bit.ivf|tiles-1x4-12bit.ivf)
+            compare "$input" "$reference" "$size" "$frames" "$format" split ;;
+    esac
 }
 
 verify_stream samples/compat/vp9-key.ivf 640x360 1 nv12 nv12

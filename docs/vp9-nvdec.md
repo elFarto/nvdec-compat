@@ -379,3 +379,27 @@ skipped because that installation does not advertise it. The 640×360 Profile
 RTX 5070. Reference resizing, intra-only frames and linear/cross-GPU Profile 2
 presentation remain unverified; other grid shapes and malformed-stream
 handling also need targeted fixtures.
+
+### Additional VA reference and tile fixtures
+
+On the RTX 5070 with driver 620.85.02, the 640×360 intra-only test matched
+libvpx on both displayed frames. Between the displays, a hidden intra-only
+picture replaces LAST with a horizontally mirrored image. The final inter
+picture uses that reference. Both displays stay the same size.
+
+The 384×216 version changes only the hidden reference dimensions. Libvpx
+decodes both displays, but the VA frontend rejects the smaller LAST surface
+during parameter upload. FFmpeg also creates a new VA context at each coded
+size change, so supporting this case requires handling references from an
+earlier context. The current backend uses the target pitch and chroma offset
+for all three reference slots. A complete implementation needs per-reference
+layouts and safe lifetime and synchronization across contexts. Run
+`NV_TEST_VP9_RESIZE=1 tests/check-va-vp9.sh build` to reproduce. The offline
+playback generator includes both IVF files.
+
+Six frames each matched libvpx with 4×1 tiles at 1088×384 (NV12), 4×4 at
+1024×512 (P010), and 1×4 at 398×512 (P012). The P010 and P012 cases also
+matched through split-plane EGL import. FFmpeg header traces confirmed all
+three grid shapes. Four-row streams at 1088×520 (P010, four columns) and
+398×520 (P012, one column) failed at surface synchronization. At that height
+nine superblock rows are split across four tile rows. The cause remains open.

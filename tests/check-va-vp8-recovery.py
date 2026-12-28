@@ -235,6 +235,12 @@ def generate_variants(out, header, packets, reference):
 
     payload = bytearray(packets[DAMAGED_FRAME][1])
     last_start, last_end = partitions[-1]
+    # The final partition has an implicit length. Remove all its bytes
+    # while retaining the frame timestamp and the three explicit sizes.
+    write_ivf(out / "drop-last-partition.ivf", header,
+              replace_frame(DAMAGED_FRAME, payload[:last_start]))
+    cases.append(("drop-last-partition", "drop-frame-4.nv12", FRAMES - 1, DAMAGED_FRAME, RECOVERY_FRAME - 1))
+
     payload[last_start:last_end] = bytes(last_end - last_start)
     write_ivf(out / "zero-last-partition.ivf", header, replace_frame(DAMAGED_FRAME, payload))
     cases.append(("zero-last-partition", "control.nv12", FRAMES, DAMAGED_FRAME, RECOVERY_FRAME))

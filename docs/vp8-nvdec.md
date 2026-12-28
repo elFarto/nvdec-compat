@@ -81,12 +81,13 @@ expects exact frames outside the damaged GOP:
 | intact control | 24 | none | all 24 frames |
 | drop frame 4 packet | 23 | 4–6 (original frames 5–7) | output 7 = original keyframe 8 |
 | drop frame 7 packet | 23 | none | all 23 frames |
+| remove entire last token partition of frame 4 | 23 | 4–6 (original frames 5–7) | output 7 = original keyframe 8 |
 | zero last token partition of frame 4 | 24 | 4–7 | frame 8 through 23 |
 | truncate last token partition of frame 4 | 24 | 4–7 | frame 8 through 23 |
 | zero first token partition of frame 4 | 24 | 4–7 | frame 8 through 23 |
 
 For the dropped-frame cases the reference is the clean raw stream with the
-same packet removed. For the zeroed last partition, firmware reported
+same packet removed. Removing the entire final token partition also made FFmpeg report `Invalid partitions` and omit frame 4. For the zeroed last partition, firmware reported
 `error_status = 42`, `mbs_correctly_decoded = 425`, `mbs_in_error = 0` and
 no slice-header error. Only the first nine macroblock rows were updated;
 the remaining destination rows kept prior surface contents. libnvcuvid
