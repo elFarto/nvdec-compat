@@ -36,6 +36,7 @@
 #include <ctrl/ctrl906f.h>
 #include <ctrl/ctrla06f/ctrla06fgpfifo.h>
 #include <ctrl/ctrlc36f.h>
+#include <ctrl/ctrl2080/ctrl2080fb.h>
 
 #include <drm_fourcc.h>
 
@@ -80,6 +81,8 @@ typedef struct fake_abi_state {
     uint32_t free_count;
     uint32_t control_count;
     uint32_t map_cpu_count;
+    enum rm_memory_kind last_map_cpu_kind;
+    bool have_map_cpu_kind;
     uint32_t map_dma_count;
     uint32_t fail_map_cpu;
     uint32_t fail_map_dma;
@@ -102,6 +105,10 @@ typedef struct fake_abi_state {
     NVA06F_CTRL_STOP_CHANNEL_PARAMS last_stop;
     uint32_t channel_flags;
     bool have_channel_flags;
+    int fb_query_result;
+    bool fb_zero_fb;
+    uint32_t fb_ram_location;
+    uint32_t fb_coherence;
 } fake_abi_state;
 
 static fake_abi_state fake;
@@ -190,6 +197,27 @@ static int fake_control(rm_device *dev, NvHandle object, uint32_t cmd,
         fake.have_stop = true;
         ++fake.stop_count;
         return fake.stop_result;
+    } else if (cmd == NV2080_CTRL_CMD_FB_GET_INFO_V2 &&
+               size == sizeof(NV2080_CTRL_FB_GET_INFO_V2_PARAMS) && params) {
+        if (fake.fb_query_result) {
+            return fake.fb_query_result;
+        }
+        NV2080_CTRL_FB_GET_INFO_V2_PARAMS *fb = params;
+        for (uint32_t i = 0; i < fb->fbInfoListSize; ++i) {
+            switch (fb->fbInfoList[i].index) {
+                case NV2080_CTRL_FB_INFO_INDEX_RAM_LOCATION:
+                    fb->fbInfoList[i].data = fake.fb_ram_location;
+                    break;
+                case NV2080_CTRL_FB_INFO_INDEX_IS_ZERO_FB:
+                    fb->fbInfoList[i].data = fake.fb_zero_fb ? 1 : 0;
+                    break;
+                case NV2080_CTRL_FB_INFO_INDEX_COHERENCE_INFO:
+                    fb->fbInfoList[i].data = fake.fb_coherence;
+                    break;
+                default:
+                    break;
+            }
+        }
     }
     return 0;
 }
@@ -204,6 +232,8 @@ static int fake_map_cpu(rm_device *dev, enum rm_memory_kind kind,
     if (!out || !length) {
         return -EINVAL;
     }
+    fake.last_map_cpu_kind = kind;
+    fake.have_map_cpu_kind = true;
     if (fake.fail_map_cpu && fake.map_cpu_count + 1 == fake.fail_map_cpu) {
         return -ENOMEM;
     }
@@ -1004,6 +1034,7 @@ static int test_memory_and_semaphore(void)
                              RM_MEMORY_IMAGE | RM_MEMORY_BLOCK_LINEAR |
                              RM_MEMORY_WRITE_COMBINE, &memory));
     CHECK(memory && memory->kind == RM_MEMORY_KIND_LOCAL && memory->size == 0x2000);
+    CHECK(!memory->system_backed);
     CHECK(memory->refs == 1 && memory->object.handle != 0);
     CHECK(fake.have_local_params &&
           fake.last_local_params.type == NVOS32_TYPE_IMAGE);
@@ -1064,6 +1095,7 @@ static int test_memory_and_semaphore(void)
                              RM_MEMORY_NONCONTIGUOUS | RM_MEMORY_CACHED,
                              &sysmem));
     CHECK(sysmem->kind == RM_MEMORY_KIND_SYSTEM &&
+          sysmem->system_backed &&
           sysmem->object.cls == NV01_MEMORY_SYSTEM);
     CHECK(fake.have_system_params &&
           DRF_VAL(OS32, _ATTR, _LOCATION, fake.last_system_params.attr) ==
@@ -1150,6 +1182,119 @@ static int test_memory_and_semaphore(void)
     rm_semaphore_unref(semaphore);
     CHECK(fake.free_count == before);
     rm_semaphore_destroy(semaphore);
+
+    rm_va_space_destroy(dev.va_space);
+    pthread_mutex_destroy(&dev.rm_lock);
+    return 0;
+}
+
+static int test_unified_memory(void)
+{
+    fake_reset();
+    rm_capabilities caps = {0};
+    rm_profile profile = {0};
+    ampere_caps(&caps);
+    CHECK_RC(rm_profile_select(&caps, &profile));
+    rm_device dev = {0};
+    fake_device_init(&dev, &profile);
+
+    bool unified = true;
+    bool coherent = true;
+    fake.fb_zero_fb = true;
+    fake.fb_coherence = NV2080_CTRL_FB_INFO_INDEX_COHERENCE_INFO_FULLY_COHERENT;
+    CHECK_RC(rm_query_memory_architecture(&dev, &unified, &coherent));
+    CHECK(unified && coherent);
+
+    fake.fb_zero_fb = false;
+    fake.fb_ram_location = NV2080_CTRL_FB_INFO_RAM_LOCATION_SYS_SHARED;
+    fake.fb_coherence = NV2080_CTRL_FB_INFO_INDEX_COHERENCE_INFO_NON_FULLY_COHERENT;
+    CHECK_RC(rm_query_memory_architecture(&dev, &unified, &coherent));
+    CHECK(unified && !coherent);
+
+    fake.fb_ram_location = NV2080_CTRL_FB_INFO_RAM_LOCATION_GPU_DEDICATED;
+    CHECK_RC(rm_query_memory_architecture(&dev, &unified, &coherent));
+    CHECK(!unified && !coherent);
+
+    fake.fb_query_result = -EIO;
+    CHECK(rm_query_memory_architecture(&dev, &unified, &coherent) == -EIO);
+    CHECK(!unified && !coherent);
+    fake.fb_query_result = 0;
+
+    dev.unified_memory = true;
+    rm_memory *local = NULL;
+    CHECK_RC(rm_memory_alloc(&dev, RM_MEMORY_KIND_LOCAL, 0x2000, 0x1000,
+                             RM_MEMORY_IMAGE | RM_MEMORY_BLOCK_LINEAR |
+                             RM_MEMORY_CONTIGUOUS | RM_MEMORY_IGNORE_BANK |
+                             RM_MEMORY_PERSISTENT, &local));
+    CHECK(local && local->kind == RM_MEMORY_KIND_LOCAL &&
+          local->system_backed && local->object.cls == NV01_MEMORY_SYSTEM);
+    CHECK(fake.have_system_params);
+    const NV_MEMORY_ALLOCATION_PARAMS *p = &fake.last_system_params;
+    CHECK(p->owner == dev.client && p->type == NVOS32_TYPE_IMAGE);
+    CHECK((p->flags & NVOS32_ALLOC_FLAGS_PERSISTENT_VIDMEM) == 0);
+    CHECK((p->flags & NVOS32_ALLOC_FLAGS_IGNORE_BANK_PLACEMENT) != 0);
+    CHECK((p->flags & NVOS32_ALLOC_FLAGS_MAP_NOT_REQUIRED) != 0);
+    CHECK(DRF_VAL(OS32, _ATTR, _LOCATION, p->attr) == NVOS32_ATTR_LOCATION_PCI);
+    CHECK(DRF_VAL(OS32, _ATTR, _PAGE_SIZE, p->attr) == NVOS32_ATTR_PAGE_SIZE_BIG);
+    CHECK(DRF_VAL(OS32, _ATTR, _DEPTH, p->attr) == NVOS32_ATTR_DEPTH_UNKNOWN);
+    CHECK(DRF_VAL(OS32, _ATTR, _FORMAT, p->attr) == NVOS32_ATTR_FORMAT_BLOCK_LINEAR);
+    CHECK(DRF_VAL(OS32, _ATTR, _PHYSICALITY, p->attr) == NVOS32_ATTR_PHYSICALITY_CONTIGUOUS);
+    CHECK(DRF_VAL(OS32, _ATTR2, _ZBC, p->attr2) == NVOS32_ATTR2_ZBC_PREFER_NO_ZBC);
+    CHECK(DRF_VAL(OS32, _ATTR2, _GPU_CACHEABLE, p->attr2) == NVOS32_ATTR2_GPU_CACHEABLE_YES);
+
+    rm_cpu_mapping cpu = {0};
+    CHECK_RC(rm_memory_cpu_map(local, 0, 16, &cpu));
+    CHECK(fake.have_map_cpu_kind && fake.last_map_cpu_kind == RM_MEMORY_KIND_SYSTEM);
+    rm_memory_cpu_unmap(local, &cpu);
+    rm_memory_unref(local);
+
+    rm_memory *scratch = NULL;
+    CHECK_RC(rm_memory_alloc(&dev, RM_MEMORY_KIND_LOCAL, 0x1000, 0x200,
+                             RM_MEMORY_CONTIGUOUS | RM_MEMORY_IGNORE_BANK,
+                             &scratch));
+    CHECK(scratch && scratch->kind == RM_MEMORY_KIND_LOCAL &&
+          scratch->system_backed);
+    p = &fake.last_system_params;
+    CHECK(p->type == NVOS32_TYPE_DMA && p->attr2 == 0);
+    CHECK(DRF_VAL(OS32, _ATTR, _PAGE_SIZE, p->attr) == NVOS32_ATTR_PAGE_SIZE_4KB);
+    CHECK(DRF_VAL(OS32, _ATTR, _FORMAT, p->attr) == NVOS32_ATTR_FORMAT_PITCH);
+    CHECK(DRF_VAL(OS32, _ATTR, _PHYSICALITY, p->attr) == NVOS32_ATTR_PHYSICALITY_CONTIGUOUS);
+    rm_memory_unref(scratch);
+
+    CHECK(nv_surface_import_placement_kind(&dev, RM_MEMORY_KIND_SYSTEM,
+                                           NV_IMAGE_BLOCK_LINEAR) ==
+          RM_MEMORY_KIND_LOCAL);
+    CHECK(nv_surface_import_placement_kind(&dev, RM_MEMORY_KIND_SYSTEM,
+                                           NV_IMAGE_LINEAR) ==
+          RM_MEMORY_KIND_SYSTEM);
+    dev.unified_memory = false;
+    CHECK(nv_surface_import_placement_kind(&dev, RM_MEMORY_KIND_SYSTEM,
+                                           NV_IMAGE_BLOCK_LINEAR) ==
+          RM_MEMORY_KIND_SYSTEM);
+    CHECK_RC(rm_memory_alloc(&dev, RM_MEMORY_KIND_LOCAL, 0x1000, 0x1000, 0,
+                             &local));
+    CHECK(local && !local->system_backed &&
+          local->object.cls == NV01_MEMORY_LOCAL_USER);
+    rm_memory_unref(local);
+
+    dev.unified_memory = true;
+    CHECK_RC(rm_va_space_create(&dev, &dev.va_space));
+    nv_layout layout = {0};
+    CHECK_RC(nv_layout_build(nv_layout_default_params(), 640, 360,
+                             DRM_FORMAT_NV12, &layout));
+    nv_surface_alloc req = {
+        .layout = layout,
+        .placement = {
+            .kind = RM_MEMORY_KIND_LOCAL,
+            .alignment = NV_LAYOUT_DEFAULT_ALLOCATION_ALIGNMENT,
+            .memory_flags = RM_MEMORY_IMAGE | RM_MEMORY_BLOCK_LINEAR,
+        },
+    };
+    nv_surface_storage *storage = NULL;
+    CHECK_RC(surface_storage_alloc(&dev, &req, &storage));
+    CHECK(storage && storage->objects[0].memory->system_backed);
+    CHECK((fake.last_map_dma_flags & RM_GPU_MAP_COHERENT) != 0);
+    surface_storage_unref(storage);
 
     rm_va_space_destroy(dev.va_space);
     pthread_mutex_destroy(&dev.rm_lock);
@@ -2645,6 +2790,7 @@ int main(void)
     rc |= test_copy_image_view();
     rc |= test_shared_memory();
     rc |= test_memory_and_semaphore();
+    rc |= test_unified_memory();
     rc |= test_surface();
     rc |= test_decode_plans();
     rc |= test_444_plans();

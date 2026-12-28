@@ -11,6 +11,7 @@
 #include <class/cl0080.h>
 #include <class/cl2080.h>
 #include <ctrl/ctrl0000/ctrl0000gpu.h>
+#include <ctrl/ctrl2080/ctrl2080fb.h>
 
 #include "channel.h"
 #include "memory.h"
@@ -40,6 +41,48 @@ static void query_card_name(rm_card_info* card) {
       break;
    }
    fclose(file);
+}
+
+int rm_query_memory_architecture(rm_device* dev, bool* unified, bool* coherent) {
+   if (!dev || !dev->subdevice) {
+      return -EINVAL;
+   }
+   if (unified) {
+      *unified = false;
+   }
+   if (coherent) {
+      *coherent = false;
+   }
+#if defined(NV2080_CTRL_FB_INFO_INDEX_IS_ZERO_FB) && defined(NV2080_CTRL_FB_INFO_INDEX_COHERENCE_INFO)
+   NV2080_CTRL_FB_GET_INFO_V2_PARAMS params = {
+       .fbInfoListSize = 3,
+       .fbInfoList =
+           {
+               {.index = NV2080_CTRL_FB_INFO_INDEX_RAM_LOCATION, .data = 0},
+               {.index = NV2080_CTRL_FB_INFO_INDEX_IS_ZERO_FB, .data = 0},
+               {.index = NV2080_CTRL_FB_INFO_INDEX_COHERENCE_INFO, .data = 0},
+           },
+   };
+   int rc = rm_control(dev, dev->subdevice, NV2080_CTRL_CMD_FB_GET_INFO_V2, &params, sizeof params);
+   if (rc) {
+      return rc;
+   }
+   uint32_t ram_location = params.fbInfoList[0].data;
+   uint32_t is_zero_fb = params.fbInfoList[1].data;
+   uint32_t coherence = params.fbInfoList[2].data;
+   /* RAM_LOCATION is currently hardcoded to GPU_DEDICATED in RM. Keep it as
+    * a fallback for future kernels that report SYS_SHARED correctly. */
+   bool is_unified = is_zero_fb == 1 || ram_location == NV2080_CTRL_FB_INFO_RAM_LOCATION_SYS_SHARED;
+   if (unified) {
+      *unified = is_unified;
+   }
+   if (coherent) {
+      *coherent = is_unified && coherence == NV2080_CTRL_FB_INFO_INDEX_COHERENCE_INFO_FULLY_COHERENT;
+   }
+   return 0;
+#else
+   return -ENOTSUP;
+#endif
 }
 
 int rm_query_cards(rm_inventory* out) {
@@ -177,6 +220,14 @@ int rm_open(rm_device** out, const rm_inventory* inventory, const rm_card_info* 
       goto err;
    }
    dev->subdevice = subdevice_handle;
+
+   dev->step = "detect unified memory";
+   bool unified = false;
+   bool coherent = false;
+   if (rm_query_memory_architecture(dev, &unified, &coherent) == 0) {
+      dev->unified_memory = unified;
+      dev->fully_coherent = coherent;
+   }
 
    dev->step = "select profile";
    rc = rm_profile_query(dev, &dev->profile);

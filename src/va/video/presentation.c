@@ -187,7 +187,7 @@ static int export_object(nv_surface_object* obj, int drm_fd, uint32_t pitch, boo
    if (rc) {
       return rc;
    }
-   rc = nv_drm_export_memory(drm_fd, rm_fd, memory->size, pitch, tiled, memory->dev->driver.major, &obj->prime_fd);
+   rc = nv_drm_export_memory(drm_fd, rm_fd, memory->size, pitch, tiled, memory->dev->unified_memory, memory->dev->driver.major, &obj->prime_fd);
    close(rm_fd);
    return rc;
 }

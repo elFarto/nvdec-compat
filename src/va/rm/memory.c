@@ -150,6 +150,45 @@ static void system_params(rm_device* dev, uint64_t size, uint64_t alignment, uin
    params->alignment = alignment ? alignment : 0x100;
 }
 
+/* Zero-FB systems have no dedicated VRAM: GPU-local surfaces must be
+ * allocated from the system memory class with block-linear/contiguous
+ * attributes while keeping local placement semantics in the driver. */
+static void unified_local_params(rm_device* dev, uint64_t size, uint64_t alignment, uint32_t flags, NV_MEMORY_ALLOCATION_PARAMS* params) {
+   *params = (NV_MEMORY_ALLOCATION_PARAMS){0};
+   params->owner = dev->client;
+   params->type = (flags & RM_MEMORY_IMAGE) ? NVOS32_TYPE_IMAGE : NVOS32_TYPE_DMA;
+   params->flags = NVOS32_ALLOC_FLAGS_ALIGNMENT_FORCE;
+   if (flags & RM_MEMORY_IGNORE_BANK) {
+      params->flags |= NVOS32_ALLOC_FLAGS_IGNORE_BANK_PLACEMENT;
+   }
+   if (!(flags & RM_MEMORY_MAP_REQUIRED)) {
+      params->flags |= NVOS32_ALLOC_FLAGS_MAP_NOT_REQUIRED;
+   }
+   params->attr = DRF_DEF(OS32, _ATTR, _LOCATION, _PCI) | DRF_DEF(OS32, _ATTR, _DEPTH, _UNKNOWN);
+   if (flags & RM_MEMORY_BLOCK_LINEAR) {
+      params->attr |= DRF_DEF(OS32, _ATTR, _PAGE_SIZE, _BIG) | DRF_DEF(OS32, _ATTR, _FORMAT, _BLOCK_LINEAR);
+   } else {
+      params->attr |= DRF_DEF(OS32, _ATTR, _PAGE_SIZE, _4KB);
+   }
+   if (flags & RM_MEMORY_CONTIGUOUS) {
+      params->attr |= DRF_DEF(OS32, _ATTR, _PHYSICALITY, _CONTIGUOUS);
+   } else {
+      params->attr |= DRF_DEF(OS32, _ATTR, _PHYSICALITY, _NONCONTIGUOUS);
+   }
+   if (flags & RM_MEMORY_WRITE_COMBINE) {
+      params->attr |= DRF_DEF(OS32, _ATTR, _COHERENCY, _WRITE_COMBINE);
+   } else if (flags & RM_MEMORY_WRITE_BACK) {
+      params->attr |= DRF_DEF(OS32, _ATTR, _COHERENCY, _WRITE_BACK);
+   } else if (flags & RM_MEMORY_CACHED) {
+      params->attr |= DRF_DEF(OS32, _ATTR, _COHERENCY, _CACHED);
+   }
+   if (flags & RM_MEMORY_IMAGE) {
+      params->attr2 = DRF_DEF(OS32, _ATTR2, _ZBC, _PREFER_NO_ZBC) | DRF_DEF(OS32, _ATTR2, _GPU_CACHEABLE, _YES);
+   }
+   params->size = size;
+   params->alignment = alignment ? alignment : 0x100;
+}
+
 /* R470 cannot expose the scatterlist of an NVKMS allocation to i915.
  * Register shared pages with RM and NVIDIA DRM independently instead. */
 static int register_shared(rm_memory* memory) {
@@ -200,19 +239,21 @@ int rm_memory_alloc(rm_device* dev, enum rm_memory_kind kind, uint64_t size, uin
    }
 
    NV_MEMORY_ALLOCATION_PARAMS params = {0};
-   uint32_t cls;
+   bool system_class = kind == RM_MEMORY_KIND_SYSTEM || (kind == RM_MEMORY_KIND_LOCAL && dev->unified_memory);
    if (kind == RM_MEMORY_KIND_SYSTEM) {
       system_params(dev, size, alignment, flags, &params);
-      cls = NV01_MEMORY_SYSTEM;
+   } else if (dev->unified_memory) {
+      unified_local_params(dev, size, alignment, flags, &params);
    } else {
       local_params(dev, size, alignment, flags, &params);
-      cls = NV01_MEMORY_LOCAL_USER;
    }
+   uint32_t cls = system_class ? NV01_MEMORY_SYSTEM : NV01_MEMORY_LOCAL_USER;
    int rc = rm_object_alloc(dev, NULL, cls, &params, 0, &memory->object);
    if (rc) {
       free(memory);
       return rc;
    }
+   memory->system_backed = system_class;
    *out = memory;
    return 0;
 }
@@ -227,6 +268,7 @@ int rm_memory_wrap_imported(rm_device* dev, enum rm_memory_kind kind, uint64_t s
    }
    memory->dev = dev;
    memory->kind = kind;
+   memory->system_backed = kind == RM_MEMORY_KIND_SYSTEM;
    memory->size = size;
    memory->refs = 1;
    memory->object = (rm_object){
@@ -317,9 +359,12 @@ int rm_memory_cpu_map(rm_memory* memory, uint64_t offset, uint64_t size, rm_cpu_
       return -ENOTSUP;
    }
 
-   /* Map the whole object at offset zero, then present the requested view. */
+   /* Map the whole object at offset zero, then present the requested view.
+    * Linux picks the mapping path from the actual allocation class, not the
+    * semantic local placement kind. */
    rm_cpu_mapping mapping = {0};
-   int rc = dev->backend.abi->map_cpu(dev, memory->kind, memory->object.handle, memory->size, &mapping);
+   enum rm_memory_kind map_kind = memory->system_backed ? RM_MEMORY_KIND_SYSTEM : memory->kind;
+   int rc = dev->backend.abi->map_cpu(dev, map_kind, memory->object.handle, memory->size, &mapping);
    if (rc) {
       return rc;
    }

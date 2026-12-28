@@ -64,12 +64,18 @@ typedef struct rm_device {
    rm_va_space* va_space;
    rm_error_context* error;
 
+   bool unified_memory; /* Zero-FB GPU backed by system memory. */
+   bool fully_coherent; /* COHERENCE_INFO reported FULLY_COHERENT. */
+
    pthread_mutex_t rm_lock;
    const char* step;
    bool abandoned; /* RM client is gone; wrapper cleanup must not call RM. */
 } rm_device;
 
 int rm_query_cards(rm_inventory* out);
+/* Query whether this GPU is a zero-FB/unified-memory device. Returns an RM
+ * status or negative errno; unsupported queries leave both outputs false. */
+int rm_query_memory_architecture(rm_device* dev, bool* unified, bool* coherent);
 int rm_open(rm_device** out, const rm_inventory* inventory, const rm_card_info* card);
 /* Tear down the RM client and mappings, then mark the device abandoned so
  * remaining wrapper objects can be released without further RM calls. */

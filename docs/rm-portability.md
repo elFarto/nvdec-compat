@@ -56,6 +56,33 @@ class-specific. The [RM layout checks](../tests/rm_layers.c) exercise both USERD
 modes and the channel wire layouts without a GPU. Only the two
 combinations in the table have been run on hardware.
 
+## Unified memory (zero-FB)
+
+Zero-FB GPUs such as Grace-Blackwell/Grace-Hopper have no dedicated VRAM and
+reject `NV01_MEMORY_LOCAL_USER` with `NV_ERR_NOT_SUPPORTED`. At device open the
+driver queries `NV2080_CTRL_CMD_FB_GET_INFO_V2` for `IS_ZERO_FB`, with
+`RAM_LOCATION == SYS_SHARED` as a fallback. `COHERENCE_INFO` is recorded for
+logging. The current R620 kernel module hardcodes `RAM_LOCATION` to
+`GPU_DEDICATED`, so the zero-FB index is the effective signal.
+
+On a unified-memory device, allocations that keep `RM_MEMORY_KIND_LOCAL`
+placement use class `NV01_MEMORY_SYSTEM` with a client owner and image/DMA
+type. Block-linear image allocations use `LOCATION_PCI`, `PAGE_SIZE_BIG`,
+`DEPTH_UNKNOWN`, `FORMAT_BLOCK_LINEAR`, `PHYSICALITY_CONTIGUOUS`,
+`IGNORE_BANK_PLACEMENT` and `MAP_NOT_REQUIRED`; image allocations also set
+`attr2` ZBC/GPU-cacheable, and `PERSISTENT_VIDMEM` is omitted. Linear images,
+scratch and USERD use system-class allocations with 4 KiB pages. The semantic local kind is preserved so direct NVDEC decode, local
+presentation planning, modifiers and split-plane policy stay unchanged.
+System-backed mappings enable cache snooping, and block-linear NVKMS exports
+set `genericMemory`. A unified-device block-linear DMA-BUF imported as system
+memory is treated as local placement for direct decode.
+
+This path is implemented and covered by the mock RM-layer tests, but it has
+not been run on zero-FB hardware. In particular, the GB100/GB10x/GB20Y
+decoder classes still have no verified profile; a DGX Spark-class device needs
+a live class/engine trace and codec verification before advertising decode
+profiles.
+
 ## GTX 1060 6GB hardware results
 
 Fedora 45, proprietary 580.196.11, PCI 10de:1c03, GP106 architecture
@@ -430,7 +457,7 @@ from NVIDIA headers.
 | Ada AD10x | `C9B0` | `C56F` / `C361` | Verified on RTX 4080 SUPER. |
 | Hopper GH100 | `B8B0` | `C86F` / `C661` | Profile present; Hopper channel operations added from headers, hardware run still needed. |
 | Blackwell GB20x | `CFB0` | `CA6F` / `C661` | Verified on RTX 5070 and RTX 5080, with `CAB5` copy. |
-| Blackwell GB100/GB10x/GB20Y | `CDB0` / `CEB0` / `D1B0` | `C96F` or `CA6F` | No profile. Classes appear in vendor GPU tables; decoder method differences are unverified. |
+| Blackwell GB100/GB10x/GB20Y | `CDB0` / `CEB0` / `D1B0` | `C96F` or `CA6F` | No profile. Classes appear in vendor GPU tables; decoder method differences are unverified. Unified-memory allocation support is present but untested on hardware. |
 | Rubin GR10x | `D2B0` | `C96F` | No profile. Class ID is present, but no method header or hardware evidence exists. |
 | Tegra194 | `C5B0` | Tegra display stack | Outside the desktop PCI profile. |
 

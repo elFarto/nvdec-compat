@@ -44,7 +44,10 @@ typedef struct rm_cpu_mapping {
 typedef struct rm_memory {
    rm_device* dev;
    rm_object object;
+   /* Semantic placement. On unified-memory devices LOCAL is backed by the
+    * NV01_MEMORY_SYSTEM class while retaining local decode/export policy. */
    enum rm_memory_kind kind;
+   bool system_backed; /* Allocated from or imported as NV01_MEMORY_SYSTEM. */
    void* shared;
    uint64_t size;
    uint32_t refs;

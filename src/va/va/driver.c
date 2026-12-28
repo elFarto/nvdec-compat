@@ -209,6 +209,9 @@ int nv_driver_open(VADriverContextP ctx, nv_driver** out) {
    NV_LOG(NV_LOG_INFO, "opened gpu_id 0x%x: profile %s, decoder 0x%x, VP%u, driver %u; presentation %s",
           selection.card->gpu_id, profile_name(rm->profile.kind), rm->profile.decoder, decode_caps.version, rm->driver.major,
           nv_presentation_mode_name(selection.presentation));
+   if (rm->unified_memory) {
+      NV_LOG(NV_LOG_INFO, "unified memory GPU: local allocations use system memory%s", rm->fully_coherent ? " (fully coherent)" : "");
+   }
    NV_LOG(NV_LOG_DEBUG, "resolved %u VA profile(s)", profiles.count);
    *out = drv;
    return 0;

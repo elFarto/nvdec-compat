@@ -54,6 +54,9 @@ static void print_profile(const rm_device *dev)
     printf("  backend: abi=%s channel=%s\n",
            dev->backend.abi ? dev->backend.abi->name : "none",
            dev->backend.channel ? dev->backend.channel->name : "none");
+    printf("  memory: unified=%s fully_coherent=%s\n",
+           dev->unified_memory ? "yes" : "no",
+           dev->fully_coherent ? "yes" : "no");
 }
 
 static int test_memory(rm_device *dev)

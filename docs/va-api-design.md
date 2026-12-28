@@ -630,9 +630,19 @@ The copy channel acquires the decode semaphore before launching one
 non-pipelined transfer per plane and the final plane releases a second
 semaphore. `vaEndPicture` waits only for that final release. Every new write
 refreshes presentation, including when a client keeps an earlier export
-open. The system allocation uses ordinary system-memory flags because RM
-rejects `NVOS32_FORMAT_BLOCK_LINEAR` on system memory; the layout is carried
-by the copy/MSPPP destination setup and the exported modifier.
+open. On dedicated GPUs, the system allocation uses ordinary system-memory flags
+because RM rejects `NVOS32_FORMAT_BLOCK_LINEAR` on system memory; the layout is
+carried by the copy/MSPPP destination setup and the exported modifier.
+
+On zero-FB/unified systems there is no separate VRAM class. A semantic
+`RM_MEMORY_KIND_LOCAL` placement is backed by `NV01_MEMORY_SYSTEM` with
+contiguous block-linear image attributes (or 4 KiB system attributes for
+linear images, scratch and USERD), while preserving the existing
+direct-decode and presentation policy. Such surfaces map with cache snooping, and block-linear
+NVKMS exports set `genericMemory`. A block-linear DMA-BUF imported as system
+memory on a unified device is treated as local placement. These changes are
+covered by mock RM tests only; pixel, mapping, modifier and presentation
+verification on zero-FB hardware remains outstanding.
 
 | Destination | Presentation allocation | Export path | Separate layers |
 |---|---|---|---|

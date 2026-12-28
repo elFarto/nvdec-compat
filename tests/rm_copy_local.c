@@ -183,16 +183,22 @@ int main(void)
                                &local_cpu));
     CHECK_RC(rm_memory_cpu_map(system_target, 0, TEST_ALLOC_BYTES,
                                &system_cpu));
+    uint32_t source_flags = RM_GPU_MAP_4KB | RM_GPU_MAP_DEFER_TLB;
+    uint32_t local_flags = RM_GPU_MAP_4KB | RM_GPU_MAP_DEFER_TLB;
+    if (source->system_backed) {
+        source_flags |= RM_GPU_MAP_COHERENT;
+    }
+    if (local_target->system_backed) {
+        local_flags |= RM_GPU_MAP_COHERENT;
+    }
     CHECK_RC(rm_memory_gpu_map(dev, (rm_region){
                                    .memory = source, .offset = 0,
                                    .size = TEST_ALLOC_BYTES,
-                               }, RM_GPU_MAP_4KB | RM_GPU_MAP_DEFER_TLB,
-                               &source_gpu));
+                               }, source_flags, &source_gpu));
     CHECK_RC(rm_memory_gpu_map(dev, (rm_region){
                                    .memory = local_target, .offset = 0,
                                    .size = TEST_ALLOC_BYTES,
-                               }, RM_GPU_MAP_4KB | RM_GPU_MAP_DEFER_TLB,
-                               &local_gpu));
+                               }, local_flags, &local_gpu));
     CHECK_RC(rm_memory_gpu_map(dev, (rm_region){
                                    .memory = system_target, .offset = 0,
                                    .size = TEST_ALLOC_BYTES,

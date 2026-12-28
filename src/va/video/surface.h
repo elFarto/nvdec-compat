@@ -132,6 +132,9 @@ void surface_set_write_fence(nv_surface* surface, const nv_fence* fence);
 void surface_set_write_fences(nv_surface* surface, const nv_fence* decode_fence, const nv_fence* display_fence, const nv_fence* presentation_fence);
 bool surface_allows_modifier(const nv_surface* surface, uint64_t modifier);
 int surface_storage_alloc(rm_device* dev, const nv_surface_alloc* req, nv_surface_storage** out);
+/* Unified memory has no separate VRAM address space: an imported
+ * block-linear system-backed surface is local placement for direct decode. */
+enum rm_memory_kind nv_surface_import_placement_kind(const rm_device* dev, enum rm_memory_kind kind, enum nv_image_kind image_kind);
 int surface_storage_import(rm_device* dev, const nv_surface_import* req, nv_surface_storage** out);
 bool surface_spec_matches(const nv_surface_alloc* spec, const nv_surface_alloc* req);
 void surface_ref(nv_surface* surface);

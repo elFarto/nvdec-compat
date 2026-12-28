@@ -62,7 +62,7 @@ static int allocate_object(rm_device* dev, nv_surface_storage* storage, unsigned
    }
    rm_region region = {.memory = obj->memory, .size = size};
    uint32_t map_flags = RM_GPU_MAP_4KB | RM_GPU_MAP_DEFER_TLB;
-   if (req->placement.kind != RM_MEMORY_KIND_LOCAL) {
+   if (obj->memory->system_backed || req->placement.kind != RM_MEMORY_KIND_LOCAL) {
       map_flags |= RM_GPU_MAP_COHERENT;
    }
    return rm_memory_gpu_map_range(dev, req->placement.split_planes ? &storage->range : NULL, offset, region, map_flags, &obj->gpu);
@@ -130,6 +130,13 @@ static int map_import_object(rm_device* dev, nv_surface_storage* storage, unsign
    return rm_memory_gpu_map(dev, region, flags, &obj->gpu);
 }
 
+enum rm_memory_kind nv_surface_import_placement_kind(const rm_device* dev, enum rm_memory_kind kind, enum nv_image_kind image_kind) {
+   if (dev && dev->unified_memory && kind == RM_MEMORY_KIND_SYSTEM && image_kind == NV_IMAGE_BLOCK_LINEAR) {
+      return RM_MEMORY_KIND_LOCAL;
+   }
+   return kind;
+}
+
 int surface_storage_import(rm_device* dev, const nv_surface_import* req, nv_surface_storage** out) {
    if (!dev || !req || !out || !nv_layout_valid(&req->layout) || !req->object_count || req->object_count > NV_SURFACE_MAX_OBJECTS ||
        req->layout.object_count != 1 || (req->split_planes && req->object_count != 2)) {
@@ -175,6 +182,7 @@ int surface_storage_import(rm_device* dev, const nv_surface_import* req, nv_surf
    };
    storage->spec_import = *req;
    rc = -EINVAL;
+   enum rm_memory_kind imported_kind = RM_MEMORY_KIND_SHARED;
    for (unsigned i = 0; i < req->object_count; ++i) {
       const nv_surface_import_object* src = &req->objects[i];
       if (src->fd < 0 || !src->size || !src->map_size || src->map_size > src->size || src->map_offset > UINT64_MAX - src->map_size ||
@@ -192,9 +200,11 @@ int surface_storage_import(rm_device* dev, const nv_surface_import* req, nv_surf
       if (rc) {
          goto err;
       }
+      enum rm_memory_kind placement_kind = nv_surface_import_placement_kind(dev, obj->memory->kind, req->layout.image_kind);
       if (i == 0) {
-         storage->spec.placement.kind = obj->memory->kind;
-      } else if (storage->spec.placement.kind != obj->memory->kind) {
+         imported_kind = obj->memory->kind;
+         storage->spec.placement.kind = placement_kind;
+      } else if (obj->memory->kind != imported_kind || storage->spec.placement.kind != placement_kind) {
          rc = -ENOTSUP;
          goto err;
       }
@@ -206,11 +216,11 @@ int surface_storage_import(rm_device* dev, const nv_surface_import* req, nv_surf
          goto err;
       }
    }
-   uint32_t flags = RM_GPU_MAP_4KB | RM_GPU_MAP_DEFER_TLB;
-   if (storage->spec.placement.kind != RM_MEMORY_KIND_LOCAL) {
-      flags |= RM_GPU_MAP_COHERENT;
-   }
    for (unsigned i = 0; i < req->object_count; ++i) {
+      uint32_t flags = RM_GPU_MAP_4KB | RM_GPU_MAP_DEFER_TLB;
+      if (storage->spec.placement.kind != RM_MEMORY_KIND_LOCAL || storage->objects[i].memory->system_backed) {
+         flags |= RM_GPU_MAP_COHERENT;
+      }
       rc = map_import_object(dev, storage, i, flags);
       if (rc) {
          goto err;

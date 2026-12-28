@@ -18,7 +18,11 @@ int nv_decoder_aux_alloc_local(rm_device* dev, uint64_t bytes, nv_decoder_aux** 
       free(aux);
       return rc;
    }
-   rc = rm_memory_gpu_map(dev, (rm_region){.memory = aux->memory, .offset = 0, .size = bytes}, RM_GPU_MAP_4KB | RM_GPU_MAP_DEFER_TLB, &aux->gpu);
+   uint32_t map_flags = RM_GPU_MAP_4KB | RM_GPU_MAP_DEFER_TLB;
+   if (aux->memory->system_backed) {
+      map_flags |= RM_GPU_MAP_COHERENT;
+   }
+   rc = rm_memory_gpu_map(dev, (rm_region){.memory = aux->memory, .offset = 0, .size = bytes}, map_flags, &aux->gpu);
    if (rc) {
       rm_memory_unref(aux->memory);
       free(aux);

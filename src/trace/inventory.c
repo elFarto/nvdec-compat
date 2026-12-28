@@ -3,6 +3,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -13,8 +14,10 @@
 
 #include <class/cl0000.h>
 #include <class/cl0080.h>
+#include <class/cl2080.h>
 #include <ctrl/ctrl0000/ctrl0000gpu.h>
 #include <ctrl/ctrl0080/ctrl0080gpu.h>
+#include <ctrl/ctrl2080/ctrl2080fb.h>
 #include <nv-ioctl-numbers.h>
 #include <nv_escape.h>
 #include <nv-ioctl.h>
@@ -122,7 +125,42 @@ struct card_inventory {
     uint32_t class_count;
     NvU32 classes[NV0080_CTRL_GPU_CLASSLIST_MAX_SIZE];
     int classes_status;
+    int memory_status;
+    NvU32 ram_location;
+    NvU32 is_zero_fb;
+    NvU32 coherence;
 };
+
+static void query_memory(int ctl, NvHandle client, NvHandle subdevice,
+                         struct card_inventory *info)
+{
+    info->memory_status = -ENOTSUP;
+#if defined(NV2080_CTRL_FB_INFO_INDEX_IS_ZERO_FB) && defined(NV2080_CTRL_FB_INFO_INDEX_COHERENCE_INFO)
+    NV2080_CTRL_FB_GET_INFO_V2_PARAMS params = {
+        .fbInfoListSize = 3,
+        .fbInfoList = {
+            { .index = NV2080_CTRL_FB_INFO_INDEX_RAM_LOCATION, .data = 0 },
+            { .index = NV2080_CTRL_FB_INFO_INDEX_IS_ZERO_FB, .data = 0 },
+            { .index = NV2080_CTRL_FB_INFO_INDEX_COHERENCE_INFO, .data = 0 },
+        },
+    };
+    int rc = rm_control(ctl, client, subdevice, NV2080_CTRL_CMD_FB_GET_INFO_V2,
+                        &params, sizeof params);
+    if (rc) {
+        info->memory_status = rc;
+        return;
+    }
+    info->ram_location = params.fbInfoList[0].data;
+    info->is_zero_fb = params.fbInfoList[1].data;
+    info->coherence = params.fbInfoList[2].data;
+    info->memory_status = 0;
+#else
+    (void)ctl;
+    (void)client;
+    (void)subdevice;
+    (void)info;
+#endif
+}
 
 static int query_classes(int ctl, NvHandle client, NvHandle device,
                          struct card_inventory *info)
@@ -164,7 +202,7 @@ static int query_classes(int ctl, NvHandle client, NvHandle device,
 static int card_probe(const nv_ioctl_card_info_t *card, uint32_t major,
                       struct card_inventory *info)
 {
-    *info = (struct card_inventory){0};
+    *info = (struct card_inventory){ .memory_status = -ENOTSUP };
     char path[64];
     snprintf(path, sizeof path, "/dev/nvidia%u", card->minor_number);
     int gpu = open(path, O_RDWR | O_CLOEXEC);
@@ -191,9 +229,18 @@ static int card_probe(const nv_ioctl_card_info_t *card, uint32_t major,
             NvHandle device_handle = 0;
             int class_rc = rm_alloc_object(ctl, major, client, client, NV01_DEVICE_0,
                                            &device, sizeof device, &device_handle);
-            if (!class_rc)
+            if (!class_rc) {
                 class_rc = query_classes(ctl, client, device_handle, info);
-            else if (class_rc > 0)
+                NV2080_ALLOC_PARAMETERS subdevice = { .subDeviceId = id.subDeviceInstance };
+                NvHandle subdevice_handle = 0;
+                int sub_rc = rm_alloc_object(ctl, major, client, device_handle,
+                                             NV20_SUBDEVICE_0, &subdevice,
+                                             sizeof subdevice, &subdevice_handle);
+                if (!sub_rc)
+                    query_memory(ctl, client, subdevice_handle, info);
+                else
+                    info->memory_status = sub_rc;
+            } else if (class_rc > 0)
                 class_rc = -class_rc;
             info->classes_status = class_rc;
         }
@@ -219,6 +266,25 @@ static void print_classes(const struct card_inventory *info)
         printf(" %04x", info->classes[i]);
     }
     putchar('\n');
+}
+
+static void print_memory(const struct card_inventory *info)
+{
+    if (info->memory_status) {
+        printf("  memory unavailable (%s)\n", rm_error(info->memory_status));
+        return;
+    }
+#if defined(NV2080_CTRL_FB_INFO_INDEX_IS_ZERO_FB) && defined(NV2080_CTRL_FB_INFO_INDEX_COHERENCE_INFO)
+    bool unified = info->is_zero_fb == 1 ||
+                   info->ram_location == NV2080_CTRL_FB_INFO_RAM_LOCATION_SYS_SHARED;
+    bool coherent = unified &&
+                    info->coherence == NV2080_CTRL_FB_INFO_INDEX_COHERENCE_INFO_FULLY_COHERENT;
+    printf("  memory: unified=%s fully_coherent=%s (IS_ZERO_FB=%u RAM_LOCATION=%#x COHERENCE=%#x)\n",
+           unified ? "yes" : "no", coherent ? "yes" : "no",
+           info->is_zero_fb, info->ram_location, info->coherence);
+#else
+    printf("  memory unavailable (%s)\n", rm_error(-ENOTSUP));
+#endif
 }
 
 static void usage(const char *app)
@@ -312,6 +378,7 @@ int main(int argc, char **argv)
                card->minor_number, pci->domain, pci->bus, pci->slot, pci->function,
                pci->vendor_id, pci->device_id, card->gpu_id, info.instance, name);
         print_classes(&info);
+        print_memory(&info);
     }
     if (!found) {
         printf("No matching NVIDIA GPU\n");

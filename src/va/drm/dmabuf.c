@@ -160,7 +160,8 @@ int nv_drm_export_shared(int drm_fd, void* address, uint64_t size, int* prime_fd
    return export_handle(drm_fd, gem.handle, prime_fd_out);
 }
 
-int nv_drm_export_memory(int drm_fd, int rm_fd, uint64_t size, uint32_t pitch, bool block_linear, uint32_t driver_major, int* prime_fd_out) {
+int nv_drm_export_memory(int drm_fd, int rm_fd, uint64_t size, uint32_t pitch, bool block_linear, bool generic_memory, uint32_t driver_major,
+                         int* prime_fd_out) {
    if (drm_fd < 0 || rm_fd < 0 || !size || !pitch || !prime_fd_out) {
       return -EINVAL;
    }
@@ -173,6 +174,7 @@ int nv_drm_export_memory(int drm_fd, int rm_fd, uint64_t size, uint32_t pitch, b
    };
    if (block_linear) {
       layout.surfaceParams.layout = NvKmsSurfaceMemoryLayoutBlockLinear;
+      layout.surfaceParams.blockLinear.genericMemory = generic_memory;
       layout.surfaceParams.blockLinear.log2GobsPerBlock.y = 1;
       layout.surfaceParams.blockLinear.pitchInBlocks = pitch / 64;
    }
