@@ -198,6 +198,109 @@ FFmpeg and GStreamer each submitted 24 fields per clip. GStreamer warned
 about a missing forward reference for the opening I/P pair and delivered
 all 12 frames per clip to the sink.
 
+## Dual-prime and nonzero field motion
+
+The [MPEG-2 generator](../samples/va/mpeg2.py) writes motion syntax
+directly into predicted slices. VA clients pass those slices to the
+hardware through VLD. The driver already forwards the picture structure,
+field order, frame prediction flag and motion-vector range codes.
+
+Each mode has top-field-first and bottom-field-first clips. Each clip
+contains four groups of three displayed frames at 640×360. The dual-prime
+groups use consecutive P pictures without intervening B pictures.
+
+| Clip prefix | Prediction in the generated slices |
+|---|---|
+| `frame-dual` | Dual-prime P frames with both signs of horizontal and vertical differential motion |
+| `field-dual` | Dual-prime P fields following an I/I pair |
+| `frame-mv` | Two field vectors per P-frame macroblock |
+| `field-mv` | One field vector per direction in P and bidirectionally predicted B fields |
+| `field-16x8` | Independent upper and lower partitions per direction in P and B fields |
+
+A separate bitstream check verified the motion type and nonzero vectors
+in all 7,680 predicted macroblocks per clip. Horizontal vectors switch
+from +1 to −1 half-sample unit halfway across each slice. Vertical vectors
+use ±2 or ±1 half-sample units. The fixtures use `f_code = 1`, leaving
+larger ranges and predictor wraparound untested.
+
+Run `tests/check-va-mpeg2-tools.sh build/backend /dev/dri/renderD128`
+with a matching VDPAU display. The same ten clips matched VDPAU exactly
+on the RTX 5070 (620.85.02), GTX 1060 and GTX 760 (470.256.02), including
+both visible NV12 planes and all 120 frames per GPU. The cadence probe
+confirmed field order. Separate field pictures use the cropped reference
+described above. On the RTX 5070 host, the largest absolute difference
+between VDPAU and software FFmpeg was one sample level across all ten
+clips. The exact hardware comparison retains zero tolerance.
+
+On the RTX 5070, FFmpeg and GStreamer each submitted 12 pictures per
+frame-coded clip and 24 per field-coded clip. GStreamer delivered 120
+frames across the ten clips.
+
+## Motion-vector limits and predictor wraparound
+
+The [generator](../samples/va/mpeg2.py) writes forward P and bidirectional
+B macroblocks with separate horizontal and vertical range codes. Each
+three-frame group changes the codes. Each slice starts with zero predictors.
+For a component with range code `f`, let `L = 16 << (f - 1)` in half-sample
+units. The encoder reduces the vector difference to `[-L, L-1]` before
+writing its magnitude, sign and residual. See [H.262, Tables 7-8, 8-8
+and B-10](https://www.itu.int/rec/dologin_pub.asp?id=T-REC-H.262-200002-S%21%21PDF-E&lang=e&type=items).
+
+Each row below has top-field-first and bottom-field-first variants. A
+separate slice readback checked all 61,440 predicted macroblocks across
+the six streams. The ranges in the table reached both signed endpoints
+and crossed the boundary in both directions.
+
+| Clip prefix | Dimensions | Horizontal `f_code` wrap | Vertical `f_code` wrap |
+|---|---|---|---|
+| `field-wrap` | 640×360 | 1–6 | 1–4 |
+| `frame-wrap640` | 640×360 | 1–6 | 1–5 |
+| `frame-wrap1280` | 1280×360 | 7–8 | 1–5 |
+
+The smaller ranges alternate between the two endpoints in adjacent
+macroblocks. For horizontal code 8, the wide stream instead crosses from
++2047 to −2 near the left edge and −2048 to 0 near the right edge. This
+keeps the reference blocks inside the picture. Horizontal code 9 reached
+±2528 half-sample units (±1264 pixels) without reaching the wrap boundary.
+
+The RTX 5070 (620.85.02), GTX 1060 and GTX 760 (470.256.02) each matched
+all 72 frames through native NV12 EGL against VDPAU, with the expected
+field order. The separate-field cases use the padded VDPAU reference
+described above. On the RTX 5070 host, software FFmpeg differed from the
+reference by at most one sample level. FFmpeg and GStreamer each submitted
+12 pictures per frame-coded clip and 24 per field-coded clip. GStreamer
+delivered 72 frames to the sink.
+
+## Repeat-first-field and pulldown
+
+The [generator](../samples/va/mpeg2.py) encodes one 12-picture GOP at
+24000/1001 frames per second. It uses each picture's `temporal_reference`
+to apply the cadence in display order across reordered I, P and B pictures.
+All five clips share the same compressed slices.
+
+- `pulldown-32-{tff,bff}` and `pulldown-23-{tff,bff}` signal an interlaced
+  sequence at 30000/1001 with progressive frame pictures. Each repeated
+  first field changes which field comes first in the next picture.
+  Each clip spans 30 field periods. For example, the first four pictures
+  of `pulldown-32-tff` display as `TBT BT BTB TB`.
+- `repeat-progressive` keeps the progressive sequence and cycles through
+  one, two and three frame periods per picture. FFmpeg reports
+  `repeat_pict` values of 0, 2 and 4 for 24 frame periods in total.
+
+Run `tests/check-va-mpeg2-tools.sh build/backend /dev/dri/renderD128`
+with matching libavutil headers and a VDPAU display. The checker compares
+12 decoded images per clip against VDPAU. The [cadence probe](../tests/va_cadence.c)
+also records the progressive/interlaced flag, top-field-first bit and
+`repeat_pict` after DRM PRIME export. The test compares each picture
+against an explicit expected cycle. The player schedules repeats from
+these flags. The test does not measure physical display timing.
+
+The RTX 5070 (620.85.02), GTX 1060 and GTX 760 (470.256.02) each matched
+all 60 pictures exactly through native NV12 EGL and passed every cadence
+check. On the RTX 5070 host, the largest difference from software FFmpeg
+was three sample levels. FFmpeg and GStreamer each submitted 12 pictures
+per clip through VA. GStreamer delivered all 60 buffers to the sink.
+
 ## Transport stream and reference handling
 
 The TS parser selects the first video PES PID, checks continuity, and strips transport headers, adaptation fields, and PES headers. It uses MPEG-2 start codes to parse sequence headers, picture coding extensions, quantization matrix updates, and slices. The decoder populates NVIDIA's `nvdec_mpeg2_pic_s` directly from the local `nvdec_drv.h` and uses compile-time checks for the captured firmware ABI. The prototype supports 640×360 progressive 4:2:0 frame pictures in a 188-byte-packet TS. It rejects field pictures, repeat-first-field output, and other dimensions.

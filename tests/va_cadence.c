@@ -19,7 +19,8 @@ int avcodec_send_frame(AVCodecContext *ctx, const AVFrame *frame)
     }
     int rc = send(ctx, frame);
     if (!rc && frame) {
-        if (frame->repeat_pict != 0 && frame->repeat_pict != 1) {
+        int detail = getenv("NV_TEST_CADENCE_DETAIL") != NULL;
+        if (!detail && frame->repeat_pict != 0 && frame->repeat_pict != 1) {
             fprintf(stderr, "Unexpected repeat count %d\n", frame->repeat_pict);
             exit(EXIT_FAILURE);
         }
@@ -28,7 +29,17 @@ int avcodec_send_frame(AVCodecContext *ctx, const AVFrame *frame)
             fields = "P";
         }
         FILE *out = fopen(getenv("NV_TEST_CADENCE"), "a");
-        if (!out || fprintf(out, "%.*s\n", 2 + frame->repeat_pict, fields) < 0 || fclose(out)) {
+        if (!out) {
+            perror("opening field cadence");
+            exit(EXIT_FAILURE);
+        }
+        /* MPEG-2 soft telecine retains field order on progressive pictures. */
+        int written = detail ? fprintf(out, "%c%c%d\n",
+                                       frame->flags & AV_FRAME_FLAG_INTERLACED ? 'I' : 'P',
+                                       frame->flags & AV_FRAME_FLAG_TOP_FIELD_FIRST ? 'T' : 'B',
+                                       frame->repeat_pict)
+                             : fprintf(out, "%.*s\n", 2 + frame->repeat_pict, fields);
+        if (written < 0 || fclose(out)) {
             perror("writing field cadence");
             exit(EXIT_FAILURE);
         }

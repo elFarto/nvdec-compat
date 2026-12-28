@@ -51,6 +51,124 @@ def unit(code, bits):
     return b'\0\0\1' + bytes([code]) + int(bits.ljust(size * 8, '0'), 2).to_bytes(size, 'big')
 
 
+# H.262 Table B-10, magnitude VLC before the sign and residual bits.
+MOTION_VLC = (
+    '1', '01', '001', '0001', '000011', '0000101', '0000100', '0000011',
+    '000001011', '000001010', '000001001', '0000010001', '0000010000',
+    '0000001111', '0000001110', '0000001101', '0000001100',
+)
+
+
+def motion_code(delta, f_code=1):
+    shift = f_code - 1
+    limit = 16 << shift
+    # Send the shortest signed difference modulo the predictor range.
+    delta = (delta + limit) % (2 * limit) - limit
+    if delta == 0:
+        return '1'
+    magnitude, residual = divmod(abs(delta) - 1, 1 << shift)
+    bits = MOTION_VLC[magnitude + 1] + str(int(delta < 0))
+    return bits + (f'{residual:0{shift}b}' if shift else '')
+
+
+def range_picture(time, kind, group, width, parity=None, top_first=False):
+    # Different forward/backward ranges expose mistakes in f_code packing.
+    field = parity is not None
+    horizontal = (1, 3, 5, 6) if width == 640 else (7, 8, 9, 7)
+    vertical = (1, 2, 3, 4) if field else (1, 3, 4, 5)
+    codes = [(horizontal[group], vertical[group])]
+    if kind == 'B':
+        backward_x = (2, 4, 6, 5) if width == 640 else (9, 7, 8, 9)
+        backward_y = (4, 3, 2, 1) if field else (5, 4, 2, 1)
+        codes.append((backward_x[group], backward_y[group]))
+    fcode = 0
+    for x, y in codes:
+        fcode = (fcode << 8) | (x << 4) | y
+    if kind == 'P':
+        fcode = (fcode << 8) | 0xff
+    structure = parity + 1 if field else 3
+    payload = bytearray(picture_header(time, kind, structure, top_first, fcode))
+    height = 180 if field else 360
+    columns = width // 16
+    mb = ('001' if kind == 'P' else '10') + ('01' if field else '10')
+    for row in range(12 if field else 24):
+        bits = '001000'
+        previous = [(0, 0)] * len(codes)
+        for col in range(columns):
+            bits += '1' + mb
+            for direction, (fx, fy) in enumerate(codes):
+                if field:
+                    bits += str(parity ^ direction)
+                # Alternate max, min, max at the centre: +1 and -1 cross
+                # the signed boundary. Only use both signs where they fit.
+                low = (col + direction) % 2
+                x_limit, y_limit = 8 << fx, 8 << fy
+                x = y = 0
+                if col == 0:
+                    x = min(x_limit - 1, 2 * (width - 16))
+                elif fx == 8:
+                    # The two extremes cannot fit side by side. Wrap from
+                    # +2047 to -2 at the left edge and -2048 to 0 at the right.
+                    if col == 1:
+                        x = -2
+                    elif col == columns - 2:
+                        x = -x_limit
+                elif col == columns - 1:
+                    x = -min(x_limit, 2 * (width - 16))
+                elif abs(col - columns // 2) <= 2 and x_limit <= 32 * min(col, columns - col - 1):
+                    x = -x_limit if low else x_limit - 1
+                if y_limit <= 2 * min(row * 16, height - row * 16 - 16):
+                    y = y_limit - 1 if low else -y_limit
+                px, py = previous[direction]
+                bits += motion_code(x - px, fx) + motion_code(y - py, fy)
+                previous[direction] = x, y
+        payload += unit(row + 1, bits)
+    return payload
+
+
+def motion_slices(mode, kind, parity):
+    # One slice per macroblock row. Keep all predictions inside the image
+    # by moving towards the centre, including the derived dual-prime vectors.
+    frame = parity is None
+    rows = 24 if frame else 12
+    dual = mode == 'dual'
+    split = mode == '16x8'
+    motion_type = {'dual': '11', '16x8': '10', 'mv': '01'}[mode]
+    mb_type = '001' if kind == 'P' else '10'
+    payload = bytearray()
+    for row in range(rows):
+        bits = '001000'  # quantiser_scale_code=4, extra_bit_slice=0
+        y = 2 if row < rows // 2 else -2
+        for col in range(40):
+            bits += '1' + mb_type + motion_type
+            # Horizontal motion changes from +1 to -1 half sample at x=320.
+            dx = 1 if col == 0 else -2 if col == 20 else 0
+            dy = y if col == 0 else 0
+            if dual:
+                # dmvector VLC: 10 = +1, 11 = -1. Both components vary
+                # independently of the primary vector predictors.
+                bits += motion_code(dx) + ('10' if col < 20 else '11')
+                bits += motion_code(dy) + ('10' if y > 0 else '11')
+            else:
+                for direction in range(2 if kind == 'B' else 1):
+                    for part in range(2 if split or frame else 1):
+                        select = (part if frame else parity ^ part) ^ (row & 1) ^ direction
+                        # Each direction and 16x8 partition has its own predictor.
+                        vertical = dy if part == direction else dy // 2
+                        bits += str(select) + motion_code(dx) + motion_code(vertical)
+        payload += unit(row + 1, bits)
+    return payload
+
+
+def picture_header(time, kind, structure, top_first=False, fcode=None):
+    coding_type = 'IPB'.index(kind) + 1
+    motion = '0111' * (coding_type - 1)
+    picture = unit(0, f'{time:010b}{coding_type:03b}' + '1' * 16 + motion + '0')
+    if fcode is None:
+        fcode = {'I': 0xffff, 'P': 0x11ff, 'B': 0x1111}[kind]
+    return picture + unit(0xb5, f'1000{fcode:016b}00{structure:02b}{int(top_first)}' + '0' * 9)
+
+
 def field_streams(directory):
     # FFmpeg encodes interlaced frames but cannot encode field pictures.
     # Intra field slices use the same syntax as progressive half-height I pictures.
@@ -65,29 +183,32 @@ def field_streams(directory):
     prefix = bytearray(data[:data.index(b'\0\0\1\xb8')])
     prefix[prefix.index(b'\0\0\1\xb5') + 5] &= ~8  # progressive_sequence
     for first, order in enumerate(('tff', 'bff')):
-        for opening in ('II', 'IP'):
+        for mode in ('ii', 'ip', 'mv', '16x8', 'dual', 'wrap'):
+            opening = 'IP' if mode == 'ip' else 'II'
+            # Dual-prime uses consecutive P references without intervening B pictures.
+            predicted = [(1, 'PP'), (2, 'PP')] if mode == 'dual' else [(2, 'PP'), (1, 'BB')]
             groups = []
             for group in range(4):
                 # Closed GOP with a 30 Hz time code for each three-frame group.
                 body = bytearray(unit(0xb8, '0' * 12 + '1' + '0' * 6 + f'{group * 3:06b}10'))
-                # One reference pair, another reference pair, then a B pair.
-                for time, types in [(0, opening), (2, 'PP'), (1, 'BB')]:
+                for time, types in [(0, opening), *predicted]:
                     for second, kind in enumerate(types):
                         parity = first ^ second
                         if kind == 'I':
                             payload = slices[group * 2 + second]
-                        else:
+                        elif mode == 'wrap':
+                            body += range_picture(time, kind, group, 640, parity)
+                            continue
+                        elif mode in ('ii', 'ip'):
                             payload = predicted_field(kind, parity, time == 0)
-                        coding_type = 'IPB'.index(kind) + 1
-                        motion = '0111' * (coding_type - 1)
-                        body += unit(0, f'{time:010b}{coding_type:03b}' + '1' * 16 + motion + '0')
-                        fcode = {'I': 0xffff, 'P': 0x11ff, 'B': 0x1111}[kind]
-                        body += unit(0xb5, f'1000{fcode:016b}00{parity+1:02b}' + '0' * 10)
+                        else:
+                            payload = motion_slices(mode, kind, parity)
+                        body += picture_header(time, kind, parity + 1)
                         body += payload
                 groups.append(body)
             # VDPAU truncates 360-line field pairs at line 352. Decode the
             # same 12 macroblock rows per field at full height for comparison.
-            name = f'field-{opening.lower()}-{order}.m2v'
+            name = f'field-{mode}-{order}.m2v'
             for height, suffix in [(360, ''), (384, '.ref')]:
                 prefix[5:7] = height.to_bytes(2, 'big')  # 640 has zero low width nibble
                 (directory / (name + suffix)).write_bytes(b''.join(prefix + g for g in groups))
@@ -106,7 +227,80 @@ def predicted_field(kind, parity, local):
     return payload
 
 
+def frame_motion(directory, order, label, width):
+    # Retain the interlaced I pictures and GOP headers. Replace
+    # the following pictures with explicit field-predicted frame slices.
+    data = subprocess.check_output([
+        'ffmpeg', '-nostdin', '-v', 'error', '-f', 'lavfi', '-i',
+        f'testsrc2=size={width}x360:rate=60,tinterlace=mode=interleave_{order}',
+        '-frames:v', '12', '-c:v', 'mpeg2video', '-threads', '1', '-g', '3',
+        '-flags', '+ildct', '-q:v', '4', '-f', 'mpeg2video', '-'])
+    sequence = b'\0\0\1\xb3'
+    picture = b'\0\0\1\0'
+    groups = []
+    for group in data.split(sequence)[1:]:
+        end = group.index(picture, group.index(picture) + len(picture))
+        groups.append(sequence + group[:end])
+    if len(groups) != 4:
+        raise ValueError('expected four intra frames')
+    stream = bytearray()
+    for index, group in enumerate(groups):
+        stream += group
+        for time, kind in ((2, 'P'), (1, 'B')):
+            stream += range_picture(time, kind, index, width, top_first=order == 'top')
+    (directory / f'frame-wrap{width}-{label}.m2v').write_bytes(stream)
+    if width != 640:
+        return
+    for mode in ('mv', 'dual'):
+        predicted = b''.join(picture_header(t, 'P', 3, order == 'top') +
+                             motion_slices(mode, 'P', None) for t in (1, 2))
+        (directory / f'frame-{mode}-{label}.m2v').write_bytes(b''.join(g + predicted for g in groups))
+
+
+def pulldown(directory):
+    # One GOP of film frames. temporal_reference gives display order even
+    # though the P pictures precede their B pictures in the bitstream.
+    source = subprocess.check_output([
+        'ffmpeg', '-nostdin', '-v', 'error', '-f', 'lavfi', '-i',
+        'testsrc2=size=640x360:rate=24000/1001', '-frames:v', '12',
+        '-c:v', 'mpeg2video', '-threads', '1', '-g', '30', '-bf', '2',
+        '-q:v', '4', '-f', 'mpeg2video', '-'])
+    sequence = source.index(b'\0\0\1\xb3') + 4
+    extension = source.index(b'\0\0\1\xb5') + 4
+    pictures = {}
+    for header in re.finditer(rb'\x00\x00\x01\x00', source):
+        ref = int.from_bytes(source[header.end():header.end() + 2], 'big') >> 6
+        p = source.index(b'\0\0\1\xb5', header.end()) + 4
+        if source[p] >> 4 != 8 or source[p + 2] & 3 != 3 or not source[p + 4] & 0x80:
+            raise ValueError('pulldown requires progressive frame pictures')
+        pictures[ref] = p
+    if sorted(pictures) != list(range(12)):
+        raise ValueError('expected one GOP of 12 pictures')
+
+    for pattern in ('32', '23'):
+        for order in ('tff', 'bff'):
+            data = bytearray(source)
+            data[sequence + 3] = (data[sequence + 3] & 0xf0) | 4  # 30000/1001
+            data[extension + 1] &= ~8  # interlaced sequence, progressive pictures
+            top = order == 'tff'
+            for i in range(12):
+                repeat = pattern[i % 2] == '3'
+                p = pictures[i]
+                data[p + 3] = (data[p + 3] & ~0x82) | (top << 7) | (repeat << 1)
+                if repeat:
+                    top = not top
+            (directory / f'pulldown-{pattern}-{order}.m2v').write_bytes(data)
+
+    # With progressive_sequence set, RFF repeats the entire frame once
+    # or twice depending on top_field_first.
+    data = bytearray(source)
+    for i, p in pictures.items():
+        data[p + 3] = (data[p + 3] & ~0x82) | (0, 0x02, 0x82)[i % 3]
+    (directory / 'repeat-progressive.m2v').write_bytes(data)
+
+
 def main(directory):
+    pulldown(directory)
     field_streams(directory)
     intra = ['-intra_matrix', ','.join(str(8 + 3 * (i // 8) + i % 8) for i in range(64))]
     inter = ['-inter_matrix', ','.join(str(12 + i // 8 + 2 * (i % 8)) for i in range(64))]
@@ -123,6 +317,8 @@ def main(directory):
            '-intra_vlc', '1', alternate=True)
 
     for order, label in [('top', 'tff'), ('bottom', 'bff')]:
+        for width in (640, 1280):
+            frame_motion(directory, order, label, width)
         encode(directory, f'ildct-{label}', '-flags', '+ildct', order=order)
         encode(directory, f'ilme-{label}', '-flags', '+ildct+ilme', '-alternate_scan', '1',
                order=order)
