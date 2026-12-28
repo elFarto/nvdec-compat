@@ -26,7 +26,7 @@ The compatibility fixture covers displayed, unscaled 640×360 version 0 frames w
 
 ## VA-API on RTX 5070
 
-The [VA frontend](../src/va/va/decode/vp8.c) accepts version 0
+The [VA frontend](../src/va/va/decode/vp8.c) accepts versions 0–3 in
 `VAPictureParameterBufferVP8`, optional probability and IQ matrix buffers,
 one `VASliceParameterBufferVP8` and one slice-data buffer. FFmpeg removes the
 10-byte keyframe or 3-byte inter-frame uncompressed header before submission.
@@ -50,7 +50,7 @@ descriptor uses macroblock-aligned dimensions, KBL with `gob_height = 0`,
 pitch divided by 16 in `FrameStride`, and half-plane offsets in 256-byte
 units. Luma and chroma methods use the plane bases directly, so the
 descriptor's chroma top and frame offsets stay zero. Firmware status must
-report the full macroblock count. Other bitstream versions remain rejected.
+report the full macroblock count. The frontend rejects reserved version values 4–7.
 VP8 submission is asynchronous: each job owns its input workspace and pins
 the 64 KiB probability/history context, which NVDEC updates in submission
 order. No host worker is required. The RTX 5070 VA-API suite was rechecked
@@ -81,5 +81,12 @@ sizes, 640×360 with repeated keyframes, 1920×1080, segmentation with map and
 feature updates, 2/4/8 token partitions and a two-pass alternate-reference
 stream with hidden frames. The 640×360 fixture also passed with split-plane
 exports (`NVD_SPLIT_PLANES=1`) and a padded pre-exported surface pool.
-Targeted coverage for other versions, sign bias and all reference copy
-permutations remains open.
+The expanded suite matched all 404 displayed frames in 29 clips on the RTX
+5070. The 19 new fixtures cover ordinary inter prediction for versions 1–3
+and all four versions with 1, 2, 4 and 8 token partitions at 398×258.
+All sixteen resilient streams used libvpx's default error-resilience flag.
+The four- and eight-partition cases also enabled independent partitions.
+GStreamer header parsing verified the version, partition count and disabled
+entropy refresh on every frame of those streams. These comparisons used
+intact packets. Loss concealment, targeted sign bias and the remaining
+reference copy permutations still need dedicated fixtures.

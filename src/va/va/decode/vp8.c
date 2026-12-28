@@ -32,7 +32,7 @@ static VAStatus parameters(nv_va_context* ctx, const VAPictureParameterBufferVP8
    if (width > pic->base.target->width || height > pic->base.target->height) {
       return VA_STATUS_ERROR_INVALID_SURFACE;
    }
-   if (bits.version) {
+   if (bits.version > 3) {
       return VA_STATUS_ERROR_UNIMPLEMENTED;
    }
    /* VA names the field after the inter-frame bit: zero selects a key frame. */

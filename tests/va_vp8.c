@@ -146,7 +146,7 @@ int main(void) {
    ctx.picture->target = nv_va_surface_pool_get(&drv.surfaces, ids[3]);
    CHECK(ctx.codec->begin(&ctx) == VA_STATUS_SUCCESS);
    VAPictureParameterBufferVP8 params = {.frame_width = 640, .frame_height = 360};
-   params.pic_fields.bits.version = 1;
+   params.pic_fields.bits.version = 4;
    CHECK(send_buffer(&ctx, VAPictureParameterBufferType, &params, sizeof params, 1) == VA_STATUS_ERROR_UNIMPLEMENTED);
    params.pic_fields.bits.version = 0;
    params.frame_width = 0;

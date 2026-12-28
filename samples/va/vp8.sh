@@ -16,6 +16,22 @@ for slices in 2 4 8; do
     encode "slices-$slices" 640x360 12 12 -slices "$slices"
 done
 
+# Exercise each interpolation/filter version with 1, 2, 4 and 8 token
+# partitions. Enable independent partitions in the 4- and 8-partition cases.
+for version in 0 1 2 3; do
+    if (( version > 0 )); then
+        encode "v$version-default" 398x258 12 6 -profile:v "$version"
+    fi
+    for partitions in 1 2 4 8; do
+        flags=default
+        if (( partitions >= 4 )); then
+            flags=default+partitions
+        fi
+        encode "v$version-p$partitions-resilient" 398x258 12 6 \
+            -profile:v "$version" -slices "$partitions" -error-resilient "$flags"
+    done
+done
+
 # Two-pass alternate references produce hidden frames and reference copies.
 altref="$tmp/altref"
 mkdir -p "$altref"
