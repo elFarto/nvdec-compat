@@ -27,8 +27,14 @@ void nv_presentation_init(nv_presentation_policy* policy, const rm_device* dev, 
    *policy = (nv_presentation_policy){
        .kind = mode_memory_kind(mode),
        .default_modifier = DRM_FORMAT_MOD_LINEAR,
+       /* R470 can read back tiled system memory but sampling it on the
+        * other GPU faults with Xid 13 (TEX LAYOUT). */
+       .linear_only = mode == NV_PRESENTATION_OTHER_NVIDIA && dev->driver.major == 470,
        .nvidia = mode != NV_PRESENTATION_FOREIGN,
    };
+   if (policy->linear_only) {
+      return;
+   }
    bool same_gpu = consumer && mode == NV_PRESENTATION_SAME_GPU && consumer->gpu_id == dev->card.gpu_id;
    bool other_nvidia = consumer && mode == NV_PRESENTATION_OTHER_NVIDIA && consumer->gpu_id != dev->card.gpu_id;
    bool native = (same_gpu || other_nvidia) && profile->decoder &&
@@ -62,7 +68,8 @@ static uint32_t presentation_memory_flags(enum rm_memory_kind kind, bool block) 
 static int build_candidate(const nv_presentation_policy* policy, const nv_surface* surface, uint64_t modifier, nv_surface_alloc* out) {
    bool block = modifier != DRM_FORMAT_MOD_LINEAR;
    uint8_t gob_height = 0;
-   if (block && (!nv_nvidia_block_modifier_h(modifier, &gob_height) || !gob_height || !nv_format_is_yuv_semiplanar(surface->fourcc))) {
+   if (block && (policy->linear_only || !nv_nvidia_block_modifier_h(modifier, &gob_height) || !gob_height ||
+                 !nv_format_is_yuv_semiplanar(surface->fourcc))) {
       return -ENOTSUP;
    }
 

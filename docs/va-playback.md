@@ -139,7 +139,35 @@ Firefox uses the route's render node via `MOZ_DRM_DEVICE`. Its own
 `--headless` mode disables hardware video decoding. The test runner defaults
 to `MOZ_DISABLE_RDD_SANDBOX=1` to load the build-tree module. This reduces
 isolation, so use trusted clips. It applies to Firefox tests on both
-existing desktops and private Weston displays.
+existing desktops and private Weston or Xorg displays.
+
+### Private Xorg on NVIDIA
+
+Set `NV_TEST_XORG=1` to start a separate Xorg server for each browser
+case targeting an NVIDIA render node. This takes precedence over an
+existing desktop and the Weston fallback on NVIDIA. Other targets keep
+their usual display selection. To use Weston for Intel in the same run,
+set both options.
+
+```sh
+NV_TEST_XORG=1 NV_TEST_HEADLESS=1 meson test -C "$b" --suite firefox --logbase firefox-xorg
+```
+
+Use a test GPU with the NVIDIA Xorg driver, an Xorg binary that can run
+as the test user, and `xauth`. The runner derives the PCI BusID from the
+render node, disables physical displays and input discovery, and starts
+a 1280×720 server with a private cookie, TCP disabled and no VT switch.
+It waits for Xorg to allocate a display number and stops that server
+when the case ends. No system Xorg configuration changes are needed.
+
+The private display uses X11 EGL and the NVIDIA GLVND manifest when
+available. Firefox also gets `widget.dmabuf.force-enabled`. On driver
+470, leaving EGL vendor selection automatic could cause Firefox to fall
+back to software after the first decoded picture. The runner rejects
+reported graphics device resets and Firefox AVC/HEVC runs with fewer
+successful VA submissions than the browser's frame count.
+
+### Skips and logs
 
 The full inventory includes known unsupported profiles and experimental streams.
 The runner uses `ffprobe` and the selected VA display's advertised profile list
@@ -180,6 +208,97 @@ for each passing clip (1,860 frames per route). These counts include
 dropped frames and do not verify displayed pixels. On the NVIDIA route
 Weston logged `failed to initialize allocator` but started its NVIDIA GL
 renderer and opened only `renderD129` among the render nodes.
+
+## Firefox 162.0 with NVIDIA 470.256.02 and Weston 15.0.2
+
+The headless matrix ran 182 cases per route. Skips cover missing browser
+adapters and unadvertised VA profiles. The GTX 1060 ran 26 H.264, 11 HEVC
+and 11 VP9 clips. The GTX 760 ran the 26 H.264 clips.
+
+| Decode | Weston target | Passed | Weston startup failures | Skipped |
+|---|---|---:|---:|---:|
+| GTX 1060 | Intel HD 4600 | 48 | 0 | 134 |
+| GTX 1060 | GTX 1060 | 0 | 48 | 134 |
+| GTX 1060 | GTX 760 | 0 | 48 | 134 |
+| GTX 760 | Intel HD 4600 | 26 | 0 | 156 |
+| GTX 760 | GTX 1060 | 0 | 26 | 156 |
+| GTX 760 | GTX 760 | 0 | 26 | 156 |
+
+On Intel, every passing clip matched its source frame count (2,136 frames
+from the GTX 1060 and 1,335 from the GTX 760). On NVIDIA, Weston reported
+`EGL does not support surfaceless platform` before Firefox launched.
+An experimental EGL device adapter started Weston on each NVIDIA GPU.
+Firefox then attached an EGLStream buffer and Weston logged
+`eglQueryWaylandBufferWL failed` before playback. The adapter is outside
+the test runner.
+
+All 148 cases blocked at Weston startup passed a separate FFmpeg VA
+decode and DRM PRIME export run on the same routes. Export success alone
+does not establish EGL import or display. See the
+[HEVC plane import results](hevc-nvdec.md#gtx-1060-main-10-and-main-12).
+
+### Direct Xorg results on 470.256.02
+
+Two private Xorg servers ran concurrently with the Intel desktop. GLX
+reported direct rendering on the requested GPU for both. All 148 eligible
+cases reached the end in Firefox. Applying the stricter reset and fallback
+checks to those logs gave the following results with block-linear
+cross-card exports, before the R470 workaround.
+
+| Decode | Xorg target | Passed | WebRender resets | Software fallback | Skipped |
+|---|---|---:|---:|---:|---:|
+| GTX 1060 | GTX 1060 | 44 | 0 | 4 | 134 |
+| GTX 1060 | GTX 760 | 0 | 44 | 4 | 134 |
+| GTX 760 | GTX 1060 | 0 | 26 | 0 | 156 |
+| GTX 760 | GTX 760 | 26 | 0 | 0 | 156 |
+
+The passing clips matched source frame totals (1,860 on the GTX 1060
+and 1,335 on the GTX 760). Each Main 10 and Main 12 clip submitted three
+pictures before Firefox logged a failure to create a VA video frame
+surface. The other cross-card cases logged WebRender device resets
+despite successful decode submissions. Single-browser retries using
+the per-case Xorg launcher reproduced these results for H.264 on all
+four routes and Main 10 on the GTX 1060. Pixel accuracy was not checked.
+
+### Cross-card texture sampling on R470
+
+Firefox resets coincided with NVIDIA Xid 13 (`TEX LAYOUT`) on the
+rendering GPU. Outside Firefox, FFmpeg decoded `h264-ip.h264` on the
+GTX 1060 and exported NV12 with modifier `0x03000000004fe011`.
+Sampling the imported planes on the GTX 760 with `samplerExternalOES`
+reproduced the fault and a luma mismatch on frame zero. Reading the
+imported image as a framebuffer had missed this failure. The same
+shader passed on the GTX 1060 with local tiled storage.
+
+With linear RM system memory, Firefox passed 44 of 48 eligible cases
+from the GTX 1060 to the GTX 760 and all 26 in reverse. All 3,195 frames
+across the 70 passing cases were accounted for, with no WebRender resets
+or kernel Xids. The four Main 10 and Main 12 cases still fell back after
+three VA submissions. Firefox frame counts do not verify pixels.
+
+The independent EGL shader check matched all 12 NV12 frames exactly on
+both local routes, both cross-card routes and both exports to Intel.
+Use `NV_TEST_SAMPLE=1` with the EGL checker to sample tiled NV12 through
+the shader. `NV_TEST_LINEAR=1` already uses the shader and additionally
+requires a linear modifier. Avoid forcing tiled cross-card exports on R470
+because the fault can reset the rendering context.
+
+### High-bit-depth HEVC on R470
+
+With `MOZ_LOG=FFmpegVideo:5,Dmabuf:5`, Firefox 162 on the GTX 1060
+logged P010 for Main 10 and P016 for Main 12. Both failed when Firefox
+tried to create a separate R16 luma texture (`0x20363152`, pitch 1280)
+during `VerifyTextureCreation`. NVIDIA EGL returned `EGL_BAD_MATCH`.
+Enabling `media.ffmpeg.vaapi.force-surface-zero-copy` produced the same
+failure. The [composed P010 probe](hevc-nvdec.md#gtx-1060-main-10-and-main-12)
+used an external texture, which would require a different Firefox import path.
+
+On the same driver, use the GTX 1060 decoder with Intel HD 4600
+presentation (`0@128` on this host). Firefox completed all four clips
+with 120, 120, 24 and 12 VA submissions respectively for
+`hevc-10-main10.mp4`, `hevc-12-main12.mp4`, `hevc-va-main10.hevc`
+and `hevc-va-main12.hevc`. Keep the NVIDIA presentation cases in the
+suite to detect changes in EGL or Firefox support.
 
 ## GStreamer 1.28.10 on RTX 5070
 

@@ -158,12 +158,13 @@ int nv_driver_open(VADriverContextP ctx, nv_driver** out) {
       return rc;
    }
 
+   nv_presentation_policy presentation;
+   const char* split = getenv("NVD_SPLIT_PLANES");
+   nv_presentation_init(&presentation, rm, selection.presentation, nvidia_fd ? &info : NULL, split && !strcmp(split, "1"));
+
    nv_va_profiles profiles = {0};
-   /* The copies required for foreign linear presentation must be probed up
-    * front. NVIDIA-to-NVIDIA presentation can use the shared block-linear
-    * modifier directly; a linear-only surface still rejects at planning if
-    * this profile has no copy class. */
-   rc = nv_va_profiles_resolve(&profiles, &rm->profile, &decode_caps, selection.presentation == NV_PRESENTATION_FOREIGN);
+   bool needs_copy = selection.presentation == NV_PRESENTATION_FOREIGN || presentation.linear_only;
+   rc = nv_va_profiles_resolve(&profiles, &rm->profile, &decode_caps, needs_copy);
    if (rc) {
       NV_LOG(NV_LOG_ERROR, "failed to resolve VA profiles: %s", rm_error_string(rc));
       rm_close(rm);
@@ -178,8 +179,7 @@ int nv_driver_open(VADriverContextP ctx, nv_driver** out) {
    drv->drm_fd = drm->fd;
    drv->decode_info = decode_info;
    drv->have_decode_info = have_decode_info;
-   const char* split = getenv("NVD_SPLIT_PLANES");
-   nv_presentation_init(&drv->presentation, rm, selection.presentation, nvidia_fd ? &info : NULL, split && !strcmp(split, "1"));
+   drv->presentation = presentation;
    if (drv->presentation.split_planes) {
       NV_LOG(NV_LOG_INFO, "using separate DMA-BUF objects for tiled NV12 planes");
    }

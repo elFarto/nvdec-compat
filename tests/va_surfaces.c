@@ -800,6 +800,27 @@ static void test_nv12_presentation(rm_device *dev)
         nv_surface_plan export_plan;
         CHECK(nv_surface_plan_export(&policy, &surface, &export_plan) == 0);
         CHECK(export_plan.presentation.layout.modifier == spec.layout.modifier);
+
+        unsigned major = dev->driver.major;
+        dev->driver.major = 470;
+        nv_presentation_init(&policy, dev, mode, &info, true);
+        dev->driver.major = major;
+        CHECK(nv_presentation_default(&policy, &surface, &spec) == 0);
+        CHECK(spec.placement.kind == cases[i].memory);
+        CHECK((spec.layout.image_kind == NV_IMAGE_BLOCK_LINEAR) == (mode == NV_PRESENTATION_SAME_GPU));
+        if (mode == NV_PRESENTATION_OTHER_NVIDIA) {
+            CHECK(!spec.placement.split_planes);
+            CHECK(nv_presentation_chroma(&policy, &spec.layout) == DRM_FORMAT_RG88);
+            uint64_t offered[] = {export_plan.presentation.layout.modifier, DRM_FORMAT_MOD_LINEAR};
+            surface.modifiers = offered;
+            surface.modifier_count = 1;
+            CHECK(nv_surface_plan_export(&policy, &surface, &export_plan) == -ENOTSUP);
+            surface.modifier_count = 2;
+            CHECK(nv_surface_plan_export(&policy, &surface, &export_plan) == 0);
+            CHECK(export_plan.presentation.layout.modifier == DRM_FORMAT_MOD_LINEAR);
+            surface.modifiers = NULL;
+            surface.modifier_count = 0;
+        }
     }
 
     info.gpu_id = 1;

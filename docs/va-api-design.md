@@ -590,14 +590,13 @@ only. The private decode allocation in VRAM has no DRM layout and stores
 two fields per plane in 16×16 byte tiles. References always use that storage.
 The first decode or export allocates block-linear presentation storage for
 NVIDIA display (local VRAM on the same GPU, RM system memory on another
-NVIDIA GPU), or pitch-linear presentation storage otherwise.
+NVIDIA GPU except on R470), or pitch-linear presentation storage otherwise.
 This prototype runs MSPPP on every picture, even before first export.
 An export after decode therefore needs no additional submission. Writable
 exports are unsupported because updates would bypass the reconstruction.
 
 For GP106, the [Pascal copy engine](../src/va/nvdec/copy.c)
-detiles the private block-linear reconstruction into either block-linear
-system memory for another NVIDIA display or pitch-linear storage for a
+detiles the private block-linear reconstruction into system memory for another NVIDIA display or pitch-linear storage for a
 foreign display, when RM reports both `PASCAL_DMA_COPY_B` and `COPY0`.
 Blackwell selects `BLACKWELL_DMA_COPY_B` in the same way when `CAB5` and
 `COPY0` are present; static assertions check that the needed CAB5 methods
@@ -619,10 +618,11 @@ Blackwell cross-GPU presentation still needs a hardware test with a second
 GPU or display.
 
 For cross-GPU presentation, NVDEC writes a private two-GOB NV12 allocation
-in VRAM. When the display is another NVIDIA GPU, both cards share the
-consumer's block-linear modifier: presentation is normal `RM_MEMORY_SYSTEM`
-storage described with the block-linear layout and modifier, and the copy
-channel (C1B5/CAB5) or MSPPP (Kepler) writes block-linear output into it.
+in VRAM. For another NVIDIA GPU, the copy channel or MSPPP writes into
+RM system memory. R470 requires pitch-linear output even if the client
+requests a tiled modifier. A tiled-only list fails negotiation. Other
+branches still default to the consumer's block-linear modifier and need
+independent cross-card texture sampling checks.
 The copy channel acquires the decode semaphore before launching one
 non-pipelined transfer per plane and the final plane releases a second
 semaphore. `vaEndPicture` waits only for that final release. Every new write
@@ -634,8 +634,8 @@ by the copy/MSPPP destination setup and the exported modifier.
 | Destination | Presentation allocation | Export path | Separate layers |
 |---|---|---|---|
 | Same NVIDIA GPU, native | Block-linear local VRAM | RM object fd → NVKMS GEM → PRIME | R8, RG88 |
-| Other NVIDIA GPU, default | Block-linear RM system memory | RM object fd → NVKMS GEM → PRIME | R8, RG88 |
-| Other NVIDIA GPU, linear-only | Linear RM system memory | RM object fd → NVKMS GEM → PRIME | R8, RG88 |
+| Other NVIDIA GPU, default outside R470 | Block-linear RM system memory | RM object fd → NVKMS GEM → PRIME | R8, RG88 |
+| Other NVIDIA GPU, R470 or linear-only | Linear RM system memory | RM object fd → NVKMS GEM → PRIME | R8, RG88 |
 | Foreign (Intel) | Linear shared system pages | NVIDIA DRM userspace GEM → PRIME → i915 | R8, GR88 |
 
 Linear exports use one DMA-BUF with modifier zero; block-linear exports use
@@ -645,10 +645,11 @@ the shared NVIDIA modifier.
 system memory for producer and consumer. Local VRAM export through NVKMS
 imported on the other card returned incorrect pixels on 470.256.02, and
 the userspace GEM path failed with `EGL_BAD_ALLOC`; both remain unsuitable
-for this pair. Both block-linear directions between the GTX 1060 and GTX 760
+for this pair. In historical framebuffer readback tests, both block-linear directions between the GTX 1060 and GTX 760
 matched all six 640×360 MPEG-2 I/P and I/P/B fixtures on R470.256.02
 (36 frames each), using C1B5 for NVDEC and MSPPP for Kepler. Peer-to-peer
-VRAM access remains unverified.
+VRAM access remains unverified. [Texture sampling on R470](va-playback.md#cross-card-texture-sampling-on-r470)
+exposed a TEX LAYOUT fault that framebuffer readback missed.
 
 **For Intel**, the NVKMS route for
 RM-allocated system memory failed when i915 requested the scatterlist.
@@ -1518,8 +1519,8 @@ padded pool and early export.
 | GPU | Driver | NVDEC | NV12 modifier |
 |---|---|---|---|
 | GeForce GTX 760 → GTX 760 | 470.256.02 | `95B1` + `95B2` + `90B3` | `0x03000000004fe011` local VRAM |
-| GeForce GTX 760 → GTX 1060 | 470.256.02 | `95B1` + `95B2` + `90B3` | Block-linear RM system memory, modifier `0x03000000004fe011` |
-| GeForce GTX 1060 → GTX 760 | 470.256.02 | `C2B0` + `C1B5` | Block-linear RM system memory, modifier `0x03000000004fe011` |
+| GeForce GTX 760 → GTX 1060 | 470.256.02 | `95B1` + `95B2` + `90B3` | Linear RM system memory (previously tiled in framebuffer tests) |
+| GeForce GTX 1060 → GTX 760 | 470.256.02 | `C2B0` + `C1B5` | Linear RM system memory (previously tiled in framebuffer tests) |
 | GeForce GTX 760 → Intel HD 4600 | 470.256.02 | `95B1` + `95B2` + `90B3` | Linear system memory |
 | GeForce GTX 1060 → Intel HD 4600 | 470.256.02 | `C2B0` + `C1B5` | Linear system memory |
 | GeForce GTX 1060 6GB | 470.256.02 | `C2B0` | `0x03000000004fe011` |

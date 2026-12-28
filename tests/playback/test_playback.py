@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from playback import (browser_display, browser_media, browser_page, chrome_flags,
                       environment, ffmpeg, gstreamer, inventory, main, unsupported_profile, va_profile,
-                      check_weston_gpu, verify, weston_gpu_env)
+                      check_weston_gpu, verify, weston_gpu_env, xorg_bus_id, xorg_display)
 
 
 class Playback(unittest.TestCase):
@@ -79,6 +79,42 @@ class Playback(unittest.TestCase):
                 with browser_display(env, Path(directory), '/dev/dri/renderD128'):
                     self.assertEqual(env, {'DISPLAY': ':0'})
                 which.assert_not_called()
+
+    def test_xorg_bus_id(self):
+        self.assertEqual(xorg_bus_id(Path('0000:0a:1b.2')), 'PCI:10:27:2')
+        self.assertEqual(xorg_bus_id(Path('0001:02:00.0')), 'PCI:2@1:0:0')
+
+    @patch('playback.stop_process')
+    @patch('playback.select.select', return_value=([1], [], []))
+    @patch('playback.subprocess.Popen')
+    @patch('playback.subprocess.run')
+    @patch('playback.program', side_effect=lambda name, *args: name)
+    @patch('playback.egl_vendor_env', return_value={'__EGL_VENDOR_LIBRARY_FILENAMES': 'nvidia.json'})
+    def test_xorg_display(self, _vendor, _program, run, popen, _select, stop):
+        proc = popen.return_value.__enter__.return_value
+        proc.stdout.readline.return_value = b'93\n'
+        proc.poll.return_value = None
+        env = dict(DISPLAY=':0', WAYLAND_DISPLAY='wayland-0', MOZ_HEADLESS='1')
+        with TemporaryDirectory() as directory, patch('builtins.print') as output:
+            tmp = Path(directory)
+            with xorg_display(env, tmp, Path('0000:02:00.0')):
+                errors = popen.call_args.kwargs['stderr']
+                errors.write(b'Kernel command line: private\nFatal server error: test\n')
+                errors.flush()
+                cmd = popen.call_args.args[0]
+                self.assertIn('-novtswitch', cmd)
+                self.assertIn('-sharevts', cmd)
+                self.assertEqual(cmd[cmd.index('-isolateDevice') + 1], 'PCI:2:0:0')
+                self.assertIn('BusID "PCI:2:0:0"', (tmp / 'xorg.conf').read_text())
+                self.assertIn('add :93 ', run.call_args.kwargs['input'])
+                self.assertEqual(env['DISPLAY'], ':93')
+                self.assertEqual(env['MOZ_X11_EGL'], '1')
+                self.assertEqual(env['__EGL_VENDOR_LIBRARY_FILENAMES'], 'nvidia.json')
+                self.assertNotIn('WAYLAND_DISPLAY', env)
+                self.assertNotIn('MOZ_HEADLESS', env)
+        output.assert_any_call('Fatal server error: test')
+        self.assertNotIn('private', str(output.call_args_list))
+        stop.assert_called_once_with(proc)
 
     @patch('playback.shutil.which', return_value=None)
     def test_browser_display_requires_weston_without_desktop(self, _which):
@@ -170,11 +206,16 @@ class Playback(unittest.TestCase):
                 verify(self.success, gpu, node)
 
     def test_crash_after_submission(self):
-        for message in [':FATAL:base/files/scoped_file.cc:45]', 'GPU process exited unexpectedly']:
+        for message in [':FATAL:base/files/scoped_file.cc:45]', 'GPU process exited unexpectedly',
+                        '[GFX1-]: Detect DeviceReset DeviceResetReason::RESET',
+                        'CreateImageVAAPI(): failed to get VideoFrameSurface']:
             with self.assertRaises(RuntimeError):
                 verify(self.success + '\n' + message, '1', '129')
 
     def test_fallback(self):
+        with self.assertRaisesRegex(RuntimeError, 'possible software fallback'):
+            verify(self.success, '1', '129', minimum_frames=12)
+        verify(self.success * 2, '1', '129', minimum_frames=1)
         for output in ['', 'selected decode gpu_id 0x900 (minor 1)', self.success.replace('-> 0', '-> 1')]:
             with self.assertRaises(RuntimeError):
                 verify(output, '1', '129')

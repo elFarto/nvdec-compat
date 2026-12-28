@@ -18,6 +18,7 @@ typedef struct nv_presentation_policy {
    enum rm_memory_kind kind;   /* placement for allocated presentation storage */
    uint64_t default_modifier;  /* preferred layout when the surface is unconstrained */
    bool nvidia;                /* NVIDIA EGL layer naming for linear 8-bit chroma */
+   bool linear_only;           /* reject tiled candidates even in client modifier lists */
    bool split_planes;          /* same-GPU Vulkan import workaround */
 } nv_presentation_policy;
 

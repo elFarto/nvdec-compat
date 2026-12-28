@@ -5,6 +5,8 @@ import html
 import os
 from pathlib import Path
 import re
+import secrets
+import select
 import shutil
 import signal
 import subprocess
@@ -192,12 +194,19 @@ def environment(route, variant, driver):
     return env, gpu, node
 
 
-def verify(log, gpu, node):
+def verify(log, gpu, node, minimum_frames=0):
     if ':FATAL:' in log or 'GPU process exited unexpectedly' in log:
         raise RuntimeError('Fatal client error or GPU process crash during playback')
+    if '[GFX1-]: Detect DeviceReset' in log:
+        raise RuntimeError('Firefox reported a graphics device reset during playback')
+    if 'CreateImageVAAPI(): failed to get VideoFrameSurface' in log:
+        raise RuntimeError('Firefox failed to create a VA video frame surface')
     submissions = SUBMISSION.findall(log)
     if not submissions:
         raise RuntimeError('No successful driver submissions observed (software fallback or missing diagnostics)')
+    if len(submissions) < minimum_frames:
+        raise RuntimeError(f'Only {len(submissions)} VA submissions for {minimum_frames} frames '
+                           '(possible software fallback)')
     for actual, drm in set(submissions):
         if drm != node or gpu not in ('auto', actual):
             raise RuntimeError(f'Unexpected route {actual}@{drm}, requested {gpu}@{node}')
@@ -298,17 +307,19 @@ def stop_process(proc):
             proc.wait()
 
 
+def egl_vendor_env(vendor):
+    for directory in ('/etc/glvnd/egl_vendor.d', '/usr/share/glvnd/egl_vendor.d'):
+        manifest = next(Path(directory).glob(f'*{vendor}.json'), None)
+        if manifest:
+            return {'__EGL_VENDOR_LIBRARY_FILENAMES': str(manifest)}
+    return {}
+
+
 def weston_gpu_env(device, drm=Path('/sys/class/drm')):
     # Headless Weston uses surfaceless EGL. --drm-device belongs to the KMS backend.
     gpu = (drm / Path(device).name / 'device').resolve(strict=True)
     nvidia = (gpu / 'vendor').read_text().strip() == '0x10de'
-    vendor = 'nvidia' if nvidia else 'mesa'
-    settings = {}
-    for directory in ('/etc/glvnd/egl_vendor.d', '/usr/share/glvnd/egl_vendor.d'):
-        manifest = next(Path(directory).glob(f'*{vendor}.json'), None)
-        if manifest:
-            settings['__EGL_VENDOR_LIBRARY_FILENAMES'] = str(manifest)
-            break
+    settings = egl_vendor_env('nvidia' if nvidia else 'mesa')
     # On mixed Intel/NVIDIA systems DRI_PRIME can make Mesa report the
     # other GPU's render node even though the GL renderer is Intel.
     if not nvidia and any(path.read_text().strip() != '0x10de' and path.parent.resolve() != gpu
@@ -341,8 +352,96 @@ def check_weston_gpu(device, log, pid):
         raise RuntimeError(f'Weston selected {actual}, requested {device}')
 
 
+def xorg_bus_id(gpu):
+    domain, bus, slot, function = (int(part, 16) for part in re.split('[:.]', gpu.name))
+    return f'PCI:{bus}' + (f'@{domain}' if domain else '') + f':{slot}:{function}'
+
+
+@contextmanager
+def xorg_display(env, tmp, gpu):
+    # Run the server directly as the test user, without Xorg.wrap or a VT switch.
+    server = program('/usr/libexec/Xorg', '/usr/lib/xorg/Xorg', 'Xorg')
+    bus = xorg_bus_id(gpu)
+    config = tmp / 'xorg.conf'
+    config.write_text(f'''Section "ServerFlags"
+    Option "AutoAddDevices" "false"
+    Option "AutoEnableDevices" "false"
+    Option "AutoAddGPU" "false"
+    Option "AutoBindGPU" "false"
+    Option "AllowMouseOpenFail" "true"
+EndSection
+Section "Device"
+    Identifier "testgpu"
+    Driver "nvidia"
+    BusID "{bus}"
+    Option "UseDisplayDevice" "None"
+    Option "AllowEmptyInitialConfiguration" "true"
+    Option "ProbeAllGpus" "false"
+EndSection
+Section "Screen"
+    Identifier "screen"
+    Device "testgpu"
+    DefaultDepth 24
+    SubSection "Display"
+        Depth 24
+        Virtual 1280 720
+    EndSubSection
+EndSection
+''')
+    auth = tmp / 'Xauthority'
+    auth.touch(mode=0o600)
+    cookie = secrets.token_hex(16)
+
+    def authorize(display):
+        subprocess.run([program('xauth'), '-f', str(auth), 'source', '-'],
+                       input=f'add {display} . {cookie}\n', text=True, check=True, timeout=5)
+
+    # Xorg loads the cookie before -displayfd reports the allocated display.
+    # Only the client needs the actual display number in its authority entry.
+    authorize(':0')
+    path = tmp / 'Xorg.log'
+    cmd = [server, '-auth', str(auth), '-nolisten', 'tcp', '-noreset', '-novtswitch', '-verbose', '0',
+           '-sharevts', '-seat', 'nv-test', '-isolateDevice', bus,
+           '-config', str(config), '-logfile', str(path), '-displayfd', '1']
+    stderr_path = tmp / 'Xorg.stderr'
+    with (stderr_path.open('wb') as errors,
+          subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                           stderr=errors, start_new_session=True) as proc):
+        try:
+            if not select.select([proc.stdout], [], [], 10)[0]:
+                raise RuntimeError(f'Xorg startup timed out on {bus}')
+            number = proc.stdout.readline().strip()
+            if not number.isdigit() or proc.poll() is not None:
+                raise RuntimeError(f'Xorg failed to start on {bus}')
+            display = ':' + number.decode('ascii')
+            authorize(display)
+            for key in ('WAYLAND_DISPLAY', 'WAYLAND_SOCKET', 'MOZ_HEADLESS', 'DRI_PRIME'):
+                env.pop(key, None)
+            env.update(DISPLAY=display, XAUTHORITY=str(auth), GDK_BACKEND='x11',
+                       MOZ_ENABLE_WAYLAND='0', MOZ_X11_EGL='1', **egl_vendor_env('nvidia'))
+            print(f'Xorg {display} on {bus}', flush=True)
+            yield
+            if proc.poll() is not None:
+                raise RuntimeError(f'Xorg exited during playback (status {proc.returncode})')
+        finally:
+            stop_process(proc)
+            # Xorg also writes the kernel command line to stderr at verbosity 0.
+            diagnostics = path if path.exists() else stderr_path
+            for line in diagnostics.read_text(errors='replace').splitlines():
+                if 'Kernel command line:' in line:
+                    continue
+                if diagnostics == stderr_path or 'NVIDIA(0)' in line or '(EE)' in line or 'Fatal server error' in line:
+                    print(line)
+
+
 @contextmanager
 def browser_display(env, tmp, device):
+    if env.get('NV_TEST_XORG') == '1':
+        gpu = (Path('/sys/class/drm') / Path(device).name / 'device').resolve(strict=True)
+        if (gpu / 'vendor').read_text().strip() == '0x10de':
+            with xorg_display(env, tmp, gpu):
+                yield
+            return
     if env.get('NV_TEST_HEADLESS') != '1' and (env.get('DISPLAY') or env.get('WAYLAND_DISPLAY')):
         yield
         return
@@ -393,8 +492,10 @@ def browser(app, sample, codec, device, env, tmp, log, name):
     if app == 'firefox':
         env['MOZ_DRM_DEVICE'] = device
         env.setdefault('MOZ_DISABLE_RDD_SANDBOX', '1')
-        (profile / 'user.js').write_text('user_pref("media.ffmpeg.vaapi.enabled", true);\n'
-                                         'user_pref("media.hardware-video-decoding.force-enabled", true);\n')
+        prefs = ['media.ffmpeg.vaapi.enabled', 'media.hardware-video-decoding.force-enabled']
+        if env.get('NV_TEST_XORG') == '1' and env.get('GDK_BACKEND') == 'x11':
+            prefs.append('widget.dmabuf.force-enabled')
+        (profile / 'user.js').write_text(''.join(f'user_pref("{key}", true);\n' for key in prefs))
         cmd = [program('firefox'), '-no-remote', '-profile', str(profile)]
     else:
         cmd = [program('google-chrome', 'chromium', 'chromium-browser'),
@@ -432,6 +533,7 @@ def browser(app, sample, codec, device, env, tmp, log, name):
             if not re.fullmatch(r'/ended/[1-9]\d*', server.result or ''):
                 raise RuntimeError(f'Browser playback failed: {server.result or "exit or timeout"}')
             print(server.result)
+            return int(server.result.rsplit('/', 1)[1])
         finally:
             stop_process(proc)
 
@@ -462,10 +564,15 @@ def main(app, route, variant, filename, module):
     test_name = '-'.join([app, route, variant.split('+')[0], filename])
     with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryFile() as log:
         tmp = Path(directory)
+        minimum_frames = 0
         try:
             if app in ('chrome', 'firefox'):
                 with browser_display(env, tmp, device):
-                    browser(app, sample, codec, device, env, tmp, log, test_name)
+                    frames = browser(app, sample, codec, device, env, tmp, log, test_name)
+                    # Firefox can restart in software after the first VA picture.
+                    # AVC/HEVC need at least one submission per displayed frame.
+                    if app == 'firefox' and codec in ('h264', 'hevc'):
+                        minimum_frames = frames
             else:
                 cmd = (ffmpeg(sample, codec, device) if app == 'ffmpeg' else
                        gstreamer(sample, codec, device, env, tmp))
@@ -476,7 +583,7 @@ def main(app, route, variant, filename, module):
             print(output)
         if app == 'gstreamer' and 'last-message = chain' not in output:
             raise RuntimeError('No decoded buffers reached the GStreamer sink')
-        verify(output, gpu, node)
+        verify(output, gpu, node, minimum_frames)
 
 
 if __name__ == '__main__':

@@ -243,10 +243,10 @@ static void initialise(void)
     }
     drmFreeDevice(&drm);
     CHECK(display && eglInitialize(display, NULL, NULL));
-    bool linear = getenv("NV_TEST_LINEAR") != NULL;
-    CHECK(eglBindAPI(linear ? EGL_OPENGL_ES_API : EGL_OPENGL_API));
+    bool shader = getenv("NV_TEST_LINEAR") || getenv("NV_TEST_SAMPLE");
+    CHECK(eglBindAPI(shader ? EGL_OPENGL_ES_API : EGL_OPENGL_API));
     const EGLint es[] = { EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE };
-    context = eglCreateContext(display, EGL_NO_CONFIG_KHR, EGL_NO_CONTEXT, linear ? es : NULL);
+    context = eglCreateContext(display, EGL_NO_CONFIG_KHR, EGL_NO_CONTEXT, shader ? es : NULL);
     CHECK(context);
 }
 
@@ -269,7 +269,7 @@ static GLuint compile_shader(GLenum type, const char *source)
     return shader;
 }
 
-static void sample_linear(EGLImage image, unsigned plane, unsigned width,
+static void sample_texture(EGLImage image, unsigned plane, unsigned width,
                           unsigned height, uint8_t *actual)
 {
     const unsigned plane_width = (planar_444 || semiplanar_444) ? visible_width : visible_width >> plane;
@@ -383,8 +383,8 @@ static void check_plane(const VADRMPRIMESurfaceDescriptor *desc, unsigned plane)
     uint8_t *actual = malloc(bytes), *expected = malloc(bytes);
     CHECK(actual && expected);
     glPixelStorei(GL_PACK_ALIGNMENT, 1);
-    if (modifier == DRM_FORMAT_MOD_LINEAR && (!planar_444 || bytes_per_sample == 1)) {
-        sample_linear(image, plane, plane_width, plane_height, actual);
+    if ((modifier == DRM_FORMAT_MOD_LINEAR || getenv("NV_TEST_SAMPLE")) && (!planar_444 || bytes_per_sample == 1)) {
+        sample_texture(image, plane, plane_width, plane_height, actual);
     } else {
         GLuint texture;
         glGenTextures(1, &texture);

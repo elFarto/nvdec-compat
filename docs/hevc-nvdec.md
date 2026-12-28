@@ -210,8 +210,26 @@ On GP106 with 580.196.11, `tests/check-va-hevc.sh` matched all 132 frames
 on both the GTX 1060 (native tiled) and Intel HD 4600 (linear). Each run
 included 24 P010 and 12 P012 frames. The linear EGL checker preserves
 both bytes of each component through its RGBA8 framebuffer. The 4:2:2
-and 4:4:4 fixtures were skipped. Other decoder classes and driver 470
-were not part of this high-depth verification.
+and 4:4:4 fixtures were skipped.
+
+On GP106 with 470.256.02 the Intel HD 4600 linear route matched all 124
+frames, including the same 36 high-depth frames. The optional multi-slice
+encoder was unavailable. Both NVIDIA importers (GTX 1060 and GTX 760)
+matched 88 NV12 frames, but failed to import plane zero of P010 and P012
+with `EGL_BAD_MATCH`. On both devices `egl-modifiers` listed P010 but
+omitted R16, the separate luma plane format used by the checker.
+
+A separate probe on 470.256.02 passed both DMA-BUF plane offsets and
+pitches to a single EGL image. Both the GTX 1060 (tiled) and GTX 760
+(linear) imported composed P010 and sampled the first frame through
+`samplerExternalOES` without GL errors. The probe did not check RGB
+conversion accuracy. Both devices rejected composed P012 and P016 with
+`EGL_BAD_MATCH`.
+
+For the [four Firefox clips](va-playback.md#high-bit-depth-hevc-on-r470),
+`vaGetImage` into P010 and P012 matched FFmpeg software output byte for
+byte on each NVIDIA route (144 Main 10 and 132 Main 12 frames). P012
+is the VA image format even though the DMA-BUF export uses P016.
 
 ## FFmpeg 8.1.4 surface negotiation
 
