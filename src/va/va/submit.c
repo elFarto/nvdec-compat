@@ -480,7 +480,7 @@ VAStatus nv_va_submit_picture(nv_va_context* ctx, const nv_picture* pic) {
       }
       update_staged = true;
 
-      bool needs_copy = bindings.output == NV_OUTPUT_COPY || bindings.clean_output == NV_OUTPUT_COPY;
+      bool needs_copy = nv_output_uses_copy(bindings.output) || nv_output_uses_copy(bindings.clean_output);
       if (needs_copy && !copy_reserved) {
          if (!dec->copy) {
             status = VA_STATUS_ERROR_UNIMPLEMENTED;

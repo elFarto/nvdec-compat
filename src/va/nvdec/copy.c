@@ -375,15 +375,29 @@ int nv_copy_encode_regions(const rm_profile* profile, nv_cmd_writer* writer, con
          if (src_layout->plane_count != dst_layout->plane_count) {
             return -EINVAL;
          }
+         uint32_t all = (1u << src_format->plane_count) - 1;
+         uint32_t selected = region->planes ? region->planes : all;
+         if (selected & ~all) {
+            return -EINVAL;
+         }
+         uint32_t last = 0;
          for (uint32_t p = 0; p < src_format->plane_count; ++p) {
-            bool release = last_region && p + 1 == src_format->plane_count;
+            if (selected & (1u << p)) {
+               last = p;
+            }
+         }
+         for (uint32_t p = 0; p < src_format->plane_count; ++p) {
+            if (!(selected & (1u << p))) {
+               continue;
+            }
+            bool release = last_region && p == last;
             int rc = copy_plane_ex(profile, writer, src, &src_layout->planes[p], &src_format->planes[p], dst, &dst_layout->planes[p],
                                    &dst_format->planes[p], -1, rect, done_address, done_value, release);
             if (rc) {
                return rc;
             }
          }
-      } else if (src_layout->plane_count == 2 && dst_layout->plane_count == 3 && nv_format_is_444_semiplanar(src_layout->fourcc) &&
+      } else if (!region->planes && src_layout->plane_count == 2 && dst_layout->plane_count == 3 && nv_format_is_444_semiplanar(src_layout->fourcc) &&
                  nv_format_is_444_planar(dst_layout->fourcc) && src_format->planes[0].bytes_per_channel == dst_format->planes[0].bytes_per_channel &&
                  src_format->planes[1].bytes_per_channel == dst_format->planes[1].bytes_per_channel &&
                  src_format->planes[1].bytes_per_channel == src_format->planes[0].bytes_per_channel) {

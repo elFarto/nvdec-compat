@@ -7,6 +7,7 @@
 
 #include <classes/video/clc9b0.h>
 
+#include "copy.h"
 #include "layout.h"
 #include "video/vc1.h"
 
@@ -36,14 +37,21 @@ static int vc1_nvdec_plan(const nv_decoder* dec, const nv_picture* picture, cons
                           nv_decode_plan* plan) {
    const nv_picture_vc1* pic = (const nv_picture_vc1*)picture;
    const nvdec_display_param_s* map = &pic->setup.displayPara;
-   if (display_dst || (map->VC1MapUVFlag && !map->VC1MapYFlag)) {
+   bool uv_only = map->VC1MapUVFlag && !map->VC1MapYFlag;
+   if (display_dst || (uv_only && (!dec || !dec->dev || !dec->copy || !nv_copy_supports_semiplanar(&dec->dev->profile, dst)))) {
       return -ENOTSUP;
    }
-   if (!map->VC1MapYFlag) {
+   if (!map->VC1MapYFlag && !uv_only) {
       return nvdec_plan_nv12(dec, picture, dst, NULL, plan);
    }
-   /* ST 421 sections 6.2.15-16 scale display samples outside prediction. */
-   return nvdec_plan_display_nv12(dec, picture, dst, NULL, plan);
+   /* ST 421 sections 6.2.15-16 scale display samples outside prediction.
+    * NVDEC rejects chroma-only mapping, so enable both maps there and
+    * composite the clean luma plane over the mapped display output. */
+   int rc = nvdec_plan_display_nv12(dec, picture, dst, NULL, plan);
+   if (!rc && uv_only) {
+      plan->output = NV_OUTPUT_COMPOSITE;
+   }
+   return rc;
 }
 
 static int vc1_nvdec_open(nv_decoder* dec) {
@@ -106,6 +114,13 @@ static int vc1_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
    uint8_t* mem = input_buffer->cpu.ptr;
    nvdec_vc1_pic_s* p = input_buffer->cpu.ptr;
    *p = pic->setup;
+   bool uv_only = p->displayPara.VC1MapUVFlag && !p->displayPara.VC1MapYFlag;
+   if (uv_only) {
+      /* Work around the firmware's chroma-only completion failure. The
+       * mapped luma plane is discarded by the composite copy. */
+      p->displayPara.VC1MapYFlag = 1;
+      p->displayPara.MapYValue = 0;
+   }
    p->tileFormat = 1; /* KBL */
    p->gob_height = (uint8_t)(bindings->target.layout->gob_height - 1);
    p->scratch_pic_buffer_size = workspace.scratch_bytes;

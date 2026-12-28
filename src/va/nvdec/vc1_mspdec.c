@@ -53,20 +53,25 @@ static int vc1_mspdec_decode(nv_decoder *dec, const nv_picture *picture,
         return -EINVAL;
     }
 
-    /* R470 libnvcuvid 0x1da3c and 0x1dc78. The MSVLD bucket precedes
-     * three units of MSPDEC history per column. Keep co-located vectors
-     * across input growth for B pictures following the latest anchor. */
+    /* R470 libnvcuvid 0x1da3c and 0x1dc78. The MSVLD bucket and three
+     * units of MSPDEC history per column are one decoder-lifetime
+     * allocation; keep co-located vectors across input growth for B
+     * pictures following the latest anchor. */
     uint32_t coloc = mspdec_vc1_coloc_units(width, height);
     uint32_t ring_bytes = mspdec_ring_bytes(width, height);
-    uint32_t bucket = align_unit(offsetof(struct vc1_input, slices) +
-                                 (stream->count + 1) * sizeof *stream->offsets);
-    uint32_t ring = bucket + UNIT + 3 * width * UNIT;
+    uint32_t ring = align_unit(offsetof(struct vc1_input, slices) +
+                               (stream->count + 1) * sizeof *stream->offsets);
     uint32_t input = ring + ring_bytes;
     /* WMV3 arrives without the Advanced Profile start and end markers. */
     uint32_t prefix = p->profile == 1 ? sizeof p->prefixStartCode : 0;
     uint32_t trailer = prefix ? sizeof p->eos : 0;
     uint32_t bytes = prefix + stream->size + trailer;
-    uint64_t aux_bytes = (uint64_t)coloc * UNIT;
+    /* Both parser buffers hold state that survives across pictures,
+     * including the fields of an interlaced pair. Jobs own separate input
+     * workspaces, so keep them in the decoder-owned allocation. */
+    uint64_t bucket_aux = (uint64_t)coloc * UNIT;
+    uint64_t history_aux = bucket_aux + UNIT;
+    uint64_t aux_bytes = history_aux + (uint64_t)3 * width * UNIT;
     if (nv_decoder_aux_growth_blocked(dec, picture, aux_bytes)) {
         return -EINVAL;
     }
@@ -81,7 +86,7 @@ static int vc1_mspdec_decode(nv_decoder *dec, const nv_picture *picture,
     }
 
     struct vc1_input *data = workspace->cpu.ptr;
-    memset(data, 0, bucket);
+    memset(data, 0, ring);
     data->header = msvld_vc1_header(p);
     data->params = msvld_contiguous_stream(bytes);
     memcpy(data->slices, stream->offsets, (stream->count + 1) * sizeof *stream->offsets);
@@ -124,8 +129,8 @@ static int vc1_mspdec_decode(nv_decoder *dec, const nv_picture *picture,
         .vp = offsetof(struct vc1_input, vp),
         .inter = offsetof(struct vc1_input, inter),
         .status = offsetof(struct vc1_input, status),
-        .bucket = bucket + UNIT,
         .temp = dec->aux->gpu.va,
+        .bucket_address = dec->aux->gpu.va + history_aux,
     };
     mspdec_job job;
     rc = mspdec_begin(dec, bindings, &config, workspace, &job);
@@ -137,7 +142,7 @@ static int vc1_mspdec_decode(nv_decoder *dec, const nv_picture *picture,
     mspdec_address(&job.parse, MSVLD_VC1_INTER, base + config.inter);
     mspdec_address(&job.parse, MSVLD_VC1_RING, base + ring);
     mspdec_write(&job.parse, MSVLD_VC1_RING_BYTES, ring_bytes);
-    mspdec_address(&job.parse, MSVLD_VC1_BUCKET, base + bucket);
+    mspdec_address(&job.parse, MSVLD_VC1_BUCKET, dec->aux->gpu.va + bucket_aux);
     mspdec_write(&job.parse, MSVLD_VC1_BUCKET_BYTES, UNIT);
     mspdec_bind_pictures(&job.reconstruct, bindings->target.va, forward,
                           future.size ? future.va : forward);

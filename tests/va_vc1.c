@@ -4,6 +4,8 @@
 #include <string.h>
 #include <drm_fourcc.h>
 
+#include <classes/dma-copy/clcab5.h>
+
 #include "decode/vc1.h"
 #include "driver.h"
 #include "nvdec/vc1_nvdec.h"
@@ -132,6 +134,8 @@ static void check_wmv3(VAProfile profile, unsigned sequence)
     params.sequence_fields.bits.profile = sequence;
     params.sequence_fields.bits.max_b_frames = sequence;
     params.sequence_fields.bits.multires = sequence;
+    params.sequence_fields.bits.rangered = 1;
+    params.range_reduction_frame = 1;
     CHECK(!send_buffer(&ctx, VAPictureParameterBufferType, &params, sizeof params, 1));
 
     /* A start-code lookalike is still part of the raw packet. */
@@ -144,6 +148,7 @@ static void check_wmv3(VAProfile profile, unsigned sequence)
     const nv_bitstream *stream = &ctx.picture->stream;
     CHECK(pic->setup.profile == 1 && pic->setup.maxbframes == sequence);
     CHECK(pic->setup.multires == sequence && pic->setup.explicitEOSPresentFlag);
+    CHECK(pic->setup.rangered && pic->setup.rangeredfrm);
     const uint8_t prefix[] = { 0, 0, 1, 0x0d };
     const uint8_t eos[16] = { [2] = 1, [3] = 0x0a, [10] = 1, [11] = 0x0a };
     CHECK(!memcmp(pic->setup.prefixStartCode, prefix, sizeof prefix));
@@ -227,6 +232,19 @@ static void check_range_mapping(void)
     CHECK(plan.output == NV_OUTPUT_DIRECT && !plan.display.layout.fourcc);
     pic.setup.displayPara.VC1MapUVFlag = 1;
     CHECK(nv_vc1_nvdec_ops.plan(NULL, &pic.base, &dst, NULL, &plan) == -ENOTSUP);
+    rm_profile copy_profile = { .copy_class = BLACKWELL_DMA_COPY_B };
+    rm_device copy_dev = { .profile = copy_profile };
+    nv_decoder copy_dec = { .dev = &copy_dev, .copy = (nv_copy_context*)1 };
+    CHECK(!nv_vc1_nvdec_ops.plan(&copy_dec, &pic.base, &dst, NULL, &plan));
+    CHECK(plan.output == NV_OUTPUT_COMPOSITE &&
+          surface_spec_matches(&plan.display, &dst));
+    CHECK(!plan.reconstruction.placement.exportable);
+    copy_profile.copy_class = 0;
+    copy_dev.profile = copy_profile;
+    CHECK(nv_vc1_nvdec_ops.plan(&copy_dec, &pic.base, &dst, NULL, &plan) == -ENOTSUP);
+    copy_dec.copy = NULL;
+    copy_dev.profile = (rm_profile){ .copy_class = BLACKWELL_DMA_COPY_B };
+    CHECK(nv_vc1_nvdec_ops.plan(&copy_dec, &pic.base, &dst, NULL, &plan) == -ENOTSUP);
     pic.setup.displayPara.VC1MapYFlag = 1;
     CHECK(!nv_vc1_nvdec_ops.plan(NULL, &pic.base, &dst, NULL, &plan));
     CHECK(plan.output == NV_OUTPUT_DIRECT && surface_spec_matches(&plan.display, &dst));

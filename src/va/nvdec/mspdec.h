@@ -53,6 +53,7 @@ typedef struct mspdec_config {
    uint32_t application, codec, parse_control;
    uint32_t params, stream, comm, vp, inter, status, ring, bucket;
    uint64_t temp;
+   uint64_t bucket_address; /* optional absolute address; overrides base + bucket */
    uint32_t presentation_app, presentation_flags;
 } mspdec_config;
 

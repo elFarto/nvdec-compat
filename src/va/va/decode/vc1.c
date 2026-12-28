@@ -95,6 +95,7 @@ static VAStatus parameters(nv_va_context* ctx, const VAPictureParameterBufferVC1
        .quantizer = va->pic_quantizer_fields.bits.quantizer,
        .extended_mv = va->mv_fields.bits.extended_mv_flag,
        .extended_dmv = va->mv_fields.bits.extended_dmv_flag,
+       .rangeredfrm = va->range_reduction_frame,
        .overlap = seq.overlap,
        .vstransform = va->transform_fields.bits.variable_sized_transform_flag,
        .loopfilter = va->entrypoint_fields.bits.loopfilter,

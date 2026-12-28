@@ -56,11 +56,13 @@ def fields(source, tmp):
         raise ValueError('expected 30 field pairs')
     bottom = [bytes([f[0] ^ 4]) + f[1:] for f in frames]
     (tmp / 'bff.vc1').write_bytes(FRAME.join([header] + bottom))
+    (tmp / 'bff.expected').write_text('BT\n' * len(bottom))
 
     # ST 421 Tables 85-87. Reuse the opening I/P pair's first I field.
     # The common header is 9 bits followed by REFDIST (01) for I/P or
     # BFRACTION (000) for B/B. The second field has no common header.
-    intra = bits(frames[0].split(FIELD)[0])
+    original_frames = list(frames)
+    intra = bits(original_frames[0].split(FIELD)[0])
     if not intra.startswith('11001100001'):
         raise ValueError('unexpected I/P header')
     payload = intra[11:]
@@ -78,6 +80,21 @@ def fields(source, tmp):
     pulldown(frames, order, (2, 3, 0, 1), tmp / 'field-bi.expected')
     (tmp / 'field-bi.vc1').write_bytes(FRAME.join([header] + frames))
 
+    # Complete the FPTYPE coverage with I/I and P/I field pairs.
+    ii = list(original_frames)
+    first_i = '11' + '000' + intra[5:11] + payload
+    ii[0] = pack(first_i) + FIELD + pack(payload)
+    (tmp / 'field-ii.vc1').write_bytes(FRAME.join([header] + ii))
+    (tmp / 'field-ii.expected').write_text('TB\n' * len(ii))
+    pi = list(original_frames)
+    p_header = bits(original_frames[1].split(FIELD)[0])
+    if not p_header.startswith('110111'):
+        raise ValueError('unexpected P/P header')
+    first_pi = '11' + '010' + p_header[5:]
+    pi[1] = pack(first_pi) + FIELD + pack(payload)
+    (tmp / 'field-pi.vc1').write_bytes(FRAME.join([header] + pi))
+    (tmp / 'field-pi.expected').write_text('TB\n' * len(pi))
+
 
 def mixed(source, tmp):
     header, *frames = source.split(FRAME)
@@ -86,6 +103,22 @@ def mixed(source, tmp):
     intra = bits(frames[0])
     if len(frames) != 13 or not intra.startswith('10110'):
         raise ValueError('expected the original interlace frame I picture')
+    bottom = []
+    for frame in frames:
+        first = frame[0]
+        if first >> 6 == 3:
+            pos = 5
+        else:
+            header_bits = f'{first:08b}'
+            if not header_bits.startswith('10'):
+                raise ValueError('expected interlace picture')
+            pos = header_bits.index('0', 2) + 1
+        shift = 6 - pos
+        if (first >> shift) & 3 != 2:
+            raise ValueError('expected TFF without RFF')
+        bottom.append(bytes([first ^ (2 << shift)]) + frame[1:])
+    (tmp / 'mixed-bff.vc1').write_bytes(FRAME.join([header] + bottom))
+    (tmp / 'mixed-bff.expected').write_text('BT\n' * len(bottom))
     for i in (5, 12):
         if frames[i][0] >> 4 != 0b1010:
             raise ValueError('expected interlace frame B picture')

@@ -95,11 +95,11 @@ NVD_GPU=1 NV_TEST_VC1_UV_ONLY=1 \
 
 The same-GPU GTX 760 exports native block-linear NV12 with modifier
 `0x03000000004fe011`; other importers use `NV_TEST_LINEAR=1` for linear
-DMA-BUFs. The extra switch includes eight UV-only strengths on SA00050.
-Each importer matched 1,538 NV12 frames in display order, including 806
-mapped frames, and 108 display fields. The importers were the GTX 760,
-Intel HD 4600 and GTX 1060. The mapped references use the software
-reconstruction and the ST 421 transform described below.
+DMA-BUFs. Each importer matched 1,538 NV12 frames in display order,
+including 806 mapped frames (including the eight UV-only strengths on
+SA00050) and 108 display fields. The importers were the GTX 760, Intel HD
+4600 and GTX 1060. The mapped references use the software reconstruction
+and the ST 421 transform described below.
 
 ## VA-API on RTX 5070
 
@@ -117,9 +117,14 @@ backends submit asynchronously: each job owns its input workspace and pins
 the auxiliary allocation holding picture scratch, history and co-located
 motion data, while the NVDEC or MSPDEC reconstruction channel executes queued
 jobs in order. The host does not update those auxiliary buffers, so no worker
-is required. The full `tests/check-va-vc1.sh` suite passed with asynchronous
-submission on the RTX 5070; the Kepler asynchronous path still needs a GTX 760
-rerun.
+is required. R470 libnvcuvid allocates the 256-byte MSVLD bucket and the
+three-units-per-column MSPDEC history as one decoder-lifetime buffer, and
+both hold state that survives across pictures. The backend keeps them in the
+decoder-owned auxiliary allocation after the co-located data rather than in
+per-job input workspaces. Zeroing the MSVLD bucket between the two fields of
+an interlaced pair corrupted the woven output. The full
+`tests/check-va-vc1.sh` suite passed with asynchronous submission on the
+RTX 5070 and GTX 760, including range mapping and interlaced frames.
 
 ### Interlaced Advanced Profile
 
@@ -167,16 +172,23 @@ changes the starting parity of the next picture in display order (ST 421:2013
 §I.2.3). The generator maps those flags back to decode order before writing
 the stream.
 
-| Generated stream | BI coverage | Woven frames | Repeated fields | Display fields |
+| Generated stream | Coverage | Woven frames | Repeated fields | Display fields |
 | --- | --- | ---: | ---: | ---: |
 | field-bi.vc1 | Four B/BI, four BI/B and three BI/BI pairs | 30 | 15 | 75 |
 | frame-bi.vc1 | Two frame-coded BI pictures in a mixed sequence | 13 | 7 | 33 |
+| field-ii.vc1 | Opening field pair changed to FPTYPE I/I | 30 | 0 | 60 |
+| field-pi.vc1 | Second anchor pair changed to FPTYPE P/I | 30 | 0 | 60 |
+| mixed-bff.vc1 | Bottom-first copy of the mixed frame/field stream | 13 | 0 | 26 |
+| bff.vc1 | Bottom-first copy of SA10143 | 30 | 0 | 60 |
 
 For SA10143 the intra field body comes from the opening I/P pair.
 Tables 85–87 allow the same syntax for I and BI fields. Each replacement
 keeps the B pair's BFRACTION and changes FPTYPE. For ilaced_twomv, Table
 82 permits reusing the opening frame's I body with BI PTYPE. Neither
-replacement changes the anchor sequence.
+replacement changes the anchor sequence. Together SA10143, field-bi,
+field-ii and field-pi exercise all eight FPTYPE values: I/I, I/P, P/I,
+P/P, B/B, B/BI, BI/B and BI/BI. mixed-bff toggles TFF in both frame and
+field headers without changing picture bodies or references.
 
 The [cadence check](../tests/va_cadence.c) observes frames passed to
 FFmpeg's output encoder after filtering. It records interlace, field order
@@ -291,6 +303,14 @@ Unmapped pictures retain the original direct path. For a C1B5 linear destination
 allocates a separate block-linear display image and copies that image to
 presentation. GTX 1060 on R470 passed the mapped suite with both Intel HD 4600 and GTX 760 importers.
 
+For chroma-only mapping, NVDEC enables both display maps to avoid the
+firmware's chroma-only completion error. The planner allocates separate
+clean reconstruction and mapped display images. After decode, the copy
+engine copies the clean luma plane from the reconstruction and the mapped
+chroma plane from the display output into the presentation allocation.
+This requires a supported copy class; otherwise planning still returns
+unsupported. Kepler continues to apply the map in MSPPP directly.
+
 #### Chroma-only status investigation
 
 On the RTX 5070 with 620.85.02, a diagnostic build of rmtrace saved the
@@ -318,11 +338,14 @@ the output stride and field settings also failed. This isolates the
 problem to the chroma-only configuration on this stack. The status does
 not distinguish a firmware defect from a hardware limitation.
 
-The NVDEC backend rejects UV-only mapping during planning. `vaEndPicture`
-returns `VA_STATUS_ERROR_UNIMPLEMENTED` before submission. Kepler handles
-this mode in MSPPP. An earlier experiment exchanged the luma
-destinations to work around the error, which made prediction dependent
-on the presentation layout. The driver keeps reconstruction planes together.
+The NVDEC backend originally rejected UV-only mapping during planning
+because of this error. It now enables both firmware maps, keeps clean
+reconstruction separate from the mapped display image, and composites
+the clean luma plane with the mapped chroma plane through the copy
+engine. Kepler handles this mode natively in MSPPP. An earlier experiment
+exchanged the luma destinations to work around the error, which made
+prediction dependent on the presentation layout. The driver keeps
+reconstruction planes together.
 
 #### Range mapping regression
 
@@ -336,9 +359,10 @@ later implements mapping.
 
 | Source | Mapping cases | Matched frames per export mode |
 | --- | --- | ---: |
-| SA00050 | Y only at strengths 0–7, plus Y=3 and UV at strengths 0–7 | 480 |
-| SA10143 | Y=3 and UV=6, Y=0 and UV=4 | 60 |
-| ilaced_twomv | Y=3 and UV=6, Y=7 and UV=2 | 26 |
+| SA00050 | Y only at strengths 0–7, Y=3 with UV at strengths 0–7, and UV-only at strengths 0–7 | 720 |
+| SA10143 | Y at strengths 0–7 with UV=6, Y=3 with UV at strengths 0–5 and 7, Y=0 with UV=4, and UV-only at strengths 0 and 7 | 540 |
+| ilaced_twomv | Y=3 UV=6, Y=7 UV=2, and UV-only UV=7 | 39 |
+| Generated field and mixed streams | bff, field-bi, field-ii, field-pi, frame-bi and mixed-bff; includes UV-only on field-bi and frame-bi | 189 |
 
 ### Hardware regression
 
@@ -347,6 +371,7 @@ Run from the repository root with a configured Meson build directory.
 ```sh
 bash tests/check-va-vc1.sh build /dev/dri/renderD128
 NVD_SPLIT_PLANES=1 bash tests/check-va-vc1.sh build /dev/dri/renderD128
+bash tests/check-va-vc1-refs.sh build /dev/dri/renderD128
 ```
 
 The [test](../tests/check-va-vc1.sh) downloads and checksums missing FFmpeg
@@ -358,15 +383,41 @@ the script reports a metadata skip and still checks every pixel.
 FFmpeg decodes once in software and once through VA-API.
 The test imports both DMA-BUF layers into EGL and reads back the visible
 pixels in display order. Only the test performs readback. On the RTX 5070
-both modes matched all 1,298 NV12 frames exactly using modifier
-`0x0300000000606011`. This includes 889 Advanced Profile pictures
-(323 original regression frames and 566 mapped frames) and the following 409 WMV3 pictures.
+both modes matched all 2,293 NV12 frames exactly using modifier
+`0x0300000000606011`. This includes 1,884 Advanced Profile pictures
+(396 original and generated regression frames and 1,488 mapped frames)
+and the following 409 WMV3 pictures. The range sweep now includes
+chroma-only mapping through the NVDEC composite path, as well as
+interlaced I/I, P/I, BI and bottom-first combinations.
 
 | Source | Profile | Size | Displayed frames |
 | --- | --- | --- | ---: |
 | [sb-spl-q80.avi](https://samples.ffmpeg.org/V-codecs/WMV9/sb_wmv9_samples/sb-spl-q80.avi) | Simple | 640×480 | 192 |
 | [sb-main-q80.avi](https://samples.ffmpeg.org/V-codecs/WMV9/sb_wmv9_samples/sb-main-q80.avi) | Main | 640×480 | 192 |
 | [SMM0015.rcv](https://fate-suite.ffmpeg.org/vc1/SMM0015.rcv) | Main | 720×576 | 25 |
+
+### Independent reference comparisons
+
+Run `tests/check-va-vc1-refs.sh build /dev/dri/renderD128` when a VDPAU
+display or CUDA decode is available. It compares VA EGL readbacks with
+independent VDPAU and CUVID downloads without applying the software
+luma/chroma transform. On the RTX 5070 with driver 620.85.02:
+
+* VDPAU matched exactly all six Advanced Profile FATE originals, the
+  generated bff, field-bi, frame-bi, field-ii, field-pi and mixed-bff
+  streams, all sixteen progressive SA00050 luma and luma+chroma mapping
+  cases, and all 24 frames of SMM0005.
+* CUVID matched the same Advanced Profile originals and generated
+  combinations except field-bi, whose 11 B-pictures containing BI fields
+  differ as recorded above, and matched SMM0005. The three known
+  bloodyback BI mismatches and the Main Profile WMV discrepancies remain
+  separate from this comparison.
+* VDPAU did not match chroma-only or interlaced range-mapped output: its
+  download omits the chroma-only transform and loses one field (alternate
+  rows are zero) on 480i field pictures. CUVID enables scaled references
+  after the first mapped picture and diverges on subsequent frames.
+  Those modes therefore retain the software decode plus ST 421 display
+  transform reference used by the main suite.
 
 ### Additional Main Profile comparisons
 
@@ -510,8 +561,10 @@ The normal regression tests still use unmodified FFmpeg and exact comparisons.
 A separate FFmpeg CUDA/CUVID download matched the four original streams
 and 65 of 72 generated pictures. All seven BI pictures differed from
 software, which reconstructed the original I image as expected. The
-direct VA path matched software on those pictures too. The cause of
-the CUDA/CUVID difference remains undetermined.
+eleven field-bi pictures containing a BI field also differed from CUVID
+while matching software and VDPAU. The direct VA path matched software
+on all of those pictures too. The cause of the CUDA/CUVID difference
+remains undetermined.
 
 Fragmented slices remain unsupported. VA reports picture
 post-processing but lacks a separate sequence POSTPROCFLAG. Inferring the

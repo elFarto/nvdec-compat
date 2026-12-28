@@ -234,7 +234,7 @@ static void setup_reconstruct(const nv_decoder* dec, const mspdec_config* config
    mspdec_address(vp, MSPDEC_INTER, base + config->inter);
    mspdec_address(vp, MSPDEC_RING, base + config->ring);
    mspdec_address(vp, MSPDEC_TEMP, config->temp);
-   mspdec_address(vp, MSPDEC_BUCKET, base + config->bucket);
+   mspdec_address(vp, MSPDEC_BUCKET, config->bucket_address ? config->bucket_address : base + config->bucket);
    mspdec_address(vp, MSPDEC_COMM, base + config->comm);
    mspdec_address(vp, MSPDEC_STATUS, base + config->status);
 }

@@ -235,14 +235,16 @@ static int full_copy_rect(const nv_image_view* view, nv_rect* rect) {
    return 0;
 }
 
-static int build_copy_regions(const nv_bindings* bindings, nv_copy_region* regions, unsigned* count) {
+static int build_copy_regions(const nv_bindings* bindings, nv_copy_region* regions, unsigned* count, unsigned capacity) {
    *count = 0;
-   bool copy_display = bindings->output == NV_OUTPUT_COPY;
-   if (bindings->clean_output == NV_OUTPUT_COPY) {
+   if (nv_output_uses_copy(bindings->clean_output)) {
       nv_rect rect;
       int rc = full_copy_rect(&bindings->target, &rect);
       if (rc) {
          return rc;
+      }
+      if (*count == capacity) {
+         return -ENOSPC;
       }
       regions[(*count)++] = (nv_copy_region){
           .src = &bindings->target,
@@ -250,12 +252,47 @@ static int build_copy_regions(const nv_bindings* bindings, nv_copy_region* regio
           .rect = rect,
       };
    }
-   if (copy_display) {
+   if (bindings->output == NV_OUTPUT_COMPOSITE) {
+      nv_rect rect;
+      int rc = full_copy_rect(&bindings->target, &rect);
+      if (rc) {
+         return rc;
+      }
+      if (*count == capacity) {
+         return -ENOSPC;
+      }
+      /* VC-1 chroma-only range mapping: restore clean luma and keep mapped
+       * chroma from the display output. */
+      regions[(*count)++] = (nv_copy_region){
+          .src = &bindings->target,
+          .dst = &bindings->presentation,
+          .rect = rect,
+          .planes = 1,
+      };
+      if (bindings->display.size) {
+         rc = full_copy_rect(&bindings->display, &rect);
+         if (rc) {
+            return rc;
+         }
+         if (*count == capacity) {
+            return -ENOSPC;
+         }
+         regions[(*count)++] = (nv_copy_region){
+             .src = &bindings->display,
+             .dst = &bindings->presentation,
+             .rect = rect,
+             .planes = 2,
+         };
+      }
+   } else if (nv_output_uses_copy(bindings->output)) {
       const nv_image_view* source = bindings->display.size ? &bindings->display : &bindings->target;
       nv_rect rect;
       int rc = full_copy_rect(source, &rect);
       if (rc) {
          return rc;
+      }
+      if (*count == capacity) {
+         return -ENOSPC;
       }
       regions[(*count)++] = (nv_copy_region){
           .src = source,
@@ -268,14 +305,15 @@ static int build_copy_regions(const nv_bindings* bindings, nv_copy_region* regio
 
 static int nvdec_submit_impl(nv_decoder* dec, const nv_cmd_writer* writer, const nv_bindings* bindings, nv_job* job, bool host_gate) {
    uint32_t value = dec->sequence + 1;
-   bool needs_copy = bindings->output == NV_OUTPUT_COPY || bindings->clean_output == NV_OUTPUT_COPY;
-   nv_copy_region regions[2];
+   bool needs_copy = nv_output_uses_copy(bindings->output) || nv_output_uses_copy(bindings->clean_output);
+   nv_copy_region regions[3];
    unsigned region_count = 0;
    if (needs_copy) {
       if (!dec->copy) {
          return -ENOTSUP;
       }
-      int rc = build_copy_regions(bindings, regions, &region_count);
+      int rc = build_copy_regions(bindings, regions, &region_count,
+                                  sizeof regions / sizeof *regions);
       if (rc) {
          return rc;
       }
@@ -354,14 +392,14 @@ static int nvdec_submit_impl(nv_decoder* dec, const nv_cmd_writer* writer, const
    }
    if (!rc) {
       if (job->target_count > 1) {
-         const nv_fence* clean = bindings->clean_output == NV_OUTPUT_COPY ? &copy_done : &decoded;
-         const nv_fence* display = bindings->output == NV_OUTPUT_COPY ? &copy_done : &decoded;
+         const nv_fence* clean = nv_output_uses_copy(bindings->clean_output) ? &copy_done : &decoded;
+         const nv_fence* display = nv_output_uses_copy(bindings->output) ? &copy_done : &decoded;
          rc = nv_fence_copy(&job->target_fences[0], clean);
          if (!rc) {
             rc = nv_fence_copy(&job->target_fences[1], display);
          }
       } else {
-         const nv_fence* display = bindings->output == NV_OUTPUT_COPY ? &copy_done : &decoded;
+         const nv_fence* display = nv_output_uses_copy(bindings->output) ? &copy_done : &decoded;
          rc = nv_fence_copy(&job->target_fences[0], display);
       }
    }

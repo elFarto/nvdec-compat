@@ -14,7 +14,7 @@ A separate [284×160 native EGL sweep](nvdec-small-surfaces.md) tests shared lum
 | MPEG-1 Video | 8-bit 4:2:0 MPEG-1 | MPEG-1 from feature set C | Historical. Progressive I/P/B and native NV12 EGL import verified |
 | MPEG-2 Video | Simple and Main, 8-bit 4:2:0 | Simple and Main from C | Partial. Progressive I/P and I/P/B fixtures plus interlaced Main frame and field pictures through VA |
 | MPEG-4 Part 2 | Simple and Advanced Simple, 8-bit 4:2:0 | Simple, Advanced Simple and DivX 4/5 QMobile, Mobile, Home Theater and HD 1080p from C | Partial. VA-API Simple and Advanced Simple I/P/B, packed Xvid, quarter-pel, four-vector, AC prediction, rounding modes, matrices, partitioning and interlacing through EGL |
-| VC-1 | Simple, Main and Advanced, 8-bit 4:2:0. Include WMV3 and Advanced Profile framing in the test plan | Simple, Main and Advanced from C | Partial. VA-API verified progressive Simple/Main I/P and progressive and interlaced Advanced Profile through EGL. Main Profile P/B differences from FFmpeg 8.1.4 traced to software decoding |
+| VC-1 | Simple, Main and Advanced, 8-bit 4:2:0. Include WMV3 and Advanced Profile framing in the test plan | Simple, Main and Advanced from C | Partial. VA-API verified progressive Simple/Main I/P and progressive and interlaced Advanced Profile through EGL, all eight field-pair FPTYPE combinations, chroma-only and interlaced range mapping, and independent VDPAU/CUVID comparisons. Main Profile P/B differences from FFmpeg 8.1.4 traced to software decoding |
 | H.264 / AVC | Baseline, Main and High at 8-bit 4:2:0. Blackwell adds High 10 and High 4:2:2, with MBAFF excluded for those added profiles | Main, High, Constrained Baseline, Progressive High and Constrained High from C. Baseline and Extended have partial acceleration and documented syntax exclusions | Partial. 8-bit Constrained Baseline, Main and High I/P/B including PAFF and MBAFF verified through VA-API and native EGL; High 10 progressive 4:2:0 verified with P010 on Blackwell; progressive High 4:2:2 8/10-bit verified with NV16/P210 through direct VA-API export |
 | H.265 / HEVC | Main/Main 10/Main 12 at 4:2:0, 4:4:4 at 8/10/12 on supporting GPUs, and 4:2:2 on Blackwell. SDK profile table names Main 4:2:2 10/12 and excludes YUV400. Probe 8-bit 4:2:2 separately | Main/Main 10 from F, Main 12 from G, Main 4:4:4, Main 4:4:4 10 and Main 4:4:4 12 from J | Partial. Compat verifies progressive Main I/P through native NV12 EGL; VA-API verifies Main/Main10/Main12 4:2:0 I/P/B, multiple references, scaling lists, cropping, wide pictures and multi-slice through native NV12/P010/P012 EGL; 4:2:2 8/10/12-bit verified through NV16/P210/P212; 4:4:4 8/10/12-bit verified on Blackwell through native NV24/P410/P412 zero-copy block-linear output and planar 444P/Q416 output with exact plane checks |
 | VP8 | 8-bit 4:2:0 VP8 | No profile listed | Partial. Version 0 key/inter, segmentation, multi-partition, hidden references and VA-API decode through native NV12 EGL verified |
@@ -100,36 +100,36 @@ The [VA-API suite](mpeg4-nvdec.md#verification) passed 326 displayed frames per 
 The [GTX 760 VA-API backend](vc1-nvdec.md#va-api-on-gtx-760) passed all
 1,538 frames per EGL importer on 470.256.02 with the GTX 760, GTX 1060 and
 Intel HD 4600. MSPPP supports the 566 mapped frames above and another 240
-UV-only frames. NVDEC rejects UV-only mapping before submission.
+UV-only frames. NVDEC now supports UV-only mapping through a separate
+clean reconstruction and mapped display image composited by the copy
+engine.
 
 The [VA-API driver](vc1-nvdec.md#va-api-on-rtx-5070) on GB205 with
 620.85.02 passed 135 frames across four progressive Advanced Profile
 FATE streams and 72 frames in the generated B/BI stream, including
-direct B prediction across intervening BI pictures. Another 116 interlaced
-frames passed across two FATE streams, a bottom-first variant and two
-generated BI streams with pulldown. Another 566 mapped frames passed
-against software decoding with the ST 421 display transform.
-Three Simple/Main WMV3
-streams passed all 409 displayed I/P pictures. Both normal and split-plane
+direct B prediction across intervening BI pictures. Another 189 interlaced
+frames passed across two FATE streams, bottom-first and mixed variants,
+all eight field-pair FPTYPE combinations and two generated BI streams with
+pulldown. Another 1,488 mapped frames passed against software decoding
+with the ST 421 display transform, including chroma-only and interlaced
+mapping through the composite copy path. Three Simple/Main WMV3 streams
+passed all 409 displayed I/P pictures. Both normal and split-plane
 DMA-BUF exports matched software NV12 byte for byte through native EGL.
+Independent VDPAU and CUVID comparisons matched the supported Advanced
+Profile streams and SMM0005 as listed in the [VC-1 notes](vc1-nvdec.md#independent-reference-comparisons).
 The compatibility suite below uses a shorter, single-slice fixture.
 
 GP106 on 580.196.11 and GB205 on 615.78.08 matched VDPAU on all 12 progressive Advanced Profile pictures from FFmpeg FATE through native NV12 EGL sampling. Each run displayed one I, six coded P and five skipped pictures using two shared VRAM surfaces. [VC-1 implementation and verification](vc1-nvdec.md) The GK104 R470 split-engine path implements the compact MSVLD/MSPDEC descriptors from the [GTX 760 trace](nvdec-compat.md#gtx-760-trace-on-r470) and compares NV12 readback.
-
-The [GTX 760 VA-API backend](vc1-nvdec.md#va-api-on-gtx-760) passed all
-1,538 frames per EGL importer on 470.256.02 with the GTX 760, GTX 1060 and
-Intel HD 4600. MSPPP supports the 566 mapped frames above and another 240
-UV-only frames. NVDEC rejects UV-only mapping before submission.
 
 | Feature to cover | Support and fixture notes |
 | --- | --- |
 | Simple/Main WMV3 and Advanced Profile VC-1 | Advanced Profile elementary sequence and entry-point headers verified. VA-API verified WMV3 framing from AVI and RCV. [Main Profile conformance check](vc1-nvdec.md#main-profile-conformance-check) matched 6,679 frames against an experimental software build implementing the profile-specific rules |
 | I, P, B, BI and skipped pictures | I, coded P and skipped pictures verified with one past reference. VA-API verified 35 B and 7 BI pictures in display order. B pictures with coded residuals remain open |
-| Progressive, frame-interlace and field-interlace | [Native EGL](vc1-nvdec.md#interlaced-advanced-profile) verified progressive, 480i field pairs in both orders and 1080i mixed frame/field coding, including I/P, P/P and B/B pairs. [Interlaced BI and cadence](vc1-nvdec.md#interlaced-bi-and-repeat-fields) verified frame BI, B/BI, BI/B and BI/BI with 108 display fields including 22 repeats |
+| Progressive, frame-interlace and field-interlace | [Native EGL](vc1-nvdec.md#interlaced-advanced-profile) verified progressive, 480i field pairs in both orders and 1080i mixed frame/field coding. [Interlaced BI and cadence](vc1-nvdec.md#interlaced-bi-and-repeat-fields) verified frame BI, B/BI, BI/B, BI/BI, I/I and P/I with the full eight-value FPTYPE set, bottom-first field/frame variants and repeat fields, with cadence checks on all generated streams. VDPAU and CUVID comparisons pass except the recorded CUVID BI-field differences |
 | Motion precision and modes, multi-vector blocks, intensity compensation and reference distances | Cover quarter-sample, mixed and direct motion, past/future reference selection and per-field state |
 | Bitplanes and macroblock modes | Cover raw and coded skip/direct, motion mode, field, transform and AC prediction planes as applicable to the profile |
 | Quantization modes, transform sizes and coefficient tables | Cover picture and macroblock quantizer changes, variable transforms and alternate AC/DC tables |
-| Loop filter, overlap smoothing, range reduction and remapping, multiresolution | Exercise enable/disable and independent luma/chroma range mapping. Check resolution changes and skipped pictures that reuse old state |
+| Loop filter, overlap smoothing, range reduction and remapping, multiresolution | Independent luma-only, luma+chroma and chroma-only mapping verified on progressive and interlaced streams, including B/BI and repeat-field combinations. NVDEC chroma-only mapping composites clean luma with mapped chroma through the copy engine; Kepler uses MSPPP. Main Profile `rangeredfrm` is forwarded to the descriptor, but a dedicated range-reduction fixture, resolution changes and multiresolution cases remain open |
 
 [VC-1 firmware descriptor](../open-gpu-doc/classes/video/nvdec_drv.h#L1013) · [NVDECODE profile support](https://docs.nvidia.com/video-technologies/video-codec-sdk/13.1/nvdec-video-decoder-api-prog-guide/index.html#supported-codecs)
 
@@ -246,7 +246,7 @@ The project has no direct JPEG/MJPEG implementation or test. Establish which eng
 
 | Area | Current evidence and gap |
 | --- | --- |
-| Independent references | MPEG-2 uses FFmpeg software or optional VDPAU. AV1 uses dav1d and VP9 uses libvpx. For future codecs choose an independent decoder with matching depth, chroma sampling and output order |
+| Independent references | MPEG-2 uses FFmpeg software or optional VDPAU. AV1 uses dav1d and VP9 uses libvpx. VC-1 compares Advanced Profile and SMM0005 output with VDPAU and CUVID through EGL, and uses software plus an explicit ST 421 transform for chroma-only and interlaced mapped pictures where those decoders diverge. For future codecs choose an independent decoder with matching depth, chroma sampling and output order |
 | Native decode/reference layout and export | Progressive MPEG-2 shares uncompressed block-linear NV12 VRAM for decode, reference reads and EGL sampling in the preview. AV1 uses native NV12 and P010 EGL comparisons against dav1d. VP9 shares decode/reference VRAM with a GLES shader through an R8 linear DMA-BUF byte view at 8/10/12 bits. Native EGL sampling also passes with VP9 descriptor byte 0xeb set to 9 for NV12 and 2 for P010/P012. The [Vulkan VP9 trace](vp9-vulkan.md) verified as-is export for NV12, P010 and P012. Other codec/layout combinations need verification |
 | [Full application sample inventory](va-playback.md#generate-the-full-inventory) | FFmpeg 8.1.4 with DRM PRIME export on RTX 5070 / 620.85.02 completed 163 of 182 cases. Three H.264 High 4:2:2 inputs triggered SIGSEGV in FFmpeg before the playback runner required VA frames at the filter input. Five HEVC 4:2:2 and three high-depth HEVC 4:4:4 cases reported invalid surfaces. Eight VC-1 chroma-only range mappings returned unsupported. These tests check submission and playback. An experimental FFmpeg 8.1.4 build matched all 472 frames across the [three AVC](h264-nvdec.md#ffmpeg-814-high-422-playback) and [eight HEVC](hevc-nvdec.md#ffmpeg-814-surface-negotiation) cases with the driver unchanged. |
 | Firefox VA-API playback | Firefox 162 with the test profile loaded the driver and created hardware decoder contexts for H.264 High 8/10-bit, HEVC Main/Main10/Main12, VP8 8-bit, VP9 Profile 0 8-bit and Profile 2 10/12-bit, and AV1 Main 8/10-bit clips. For VP8, VP9, AV1 and HEVC, five sampled frames per 640×360 clip matched Firefox software playback within GPU/CPU conversion differences (worst channel delta 14, PSNR at least 34 dB). H.264 High 8/10-bit decoded and played through the end in manual playback without blank frames; automated paused seeks to the final frames could produce a blank capture in the test harness. P012 surfaces export as P016 so Firefox imports 12-bit VP9 and HEVC zero-copy. AV1 Professional 12-bit is not advertised and falls back to software. On GNOME Wayland with Mutter 50.6 / NVIDIA 620.85.02, leaving `gfx.color_management.hdr` at `false` uses WebRender's RGB path and avoids the `zwp_linux_buffer_params_v1` error 7 caused when direct NV12 composition asks NVIDIA EGL for `DRM_FORMAT_GR88`; VA-API decoding still reaches NVDEC. The distribution driver reproduces the same error, and Firefox's NVIDIA YUV direct-composition workaround is tracked in [Bug 2076178](https://bugzilla.mozilla.org/show_bug.cgi?id=2076178). The RDD sandbox permits the NVIDIA and DRM device nodes and loads and decodes with this driver when it is installed under `/usr/lib64/dri`; loading it from the build directory is denied with `SandboxBroker: denied op=open`, so local-build runs use `MOZ_DISABLE_RDD_SANDBOX=1`. |

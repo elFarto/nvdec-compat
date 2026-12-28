@@ -873,6 +873,25 @@ static int test_copy_image_view(void)
     CHECK(words[14] == 0 && words[15] == 0x20000000 + 384 * 192);
     CHECK(words[16] == 640 && words[17] == 384 && words[18] == 320 && words[19] == 90);
 
+    /* A plane mask copies only the selected component and still releases
+     * the completion semaphore after the last selected plane. */
+    src_layout = copy_test_layout(NV_IMAGE_BLOCK_LINEAR, 640, 360, 640, 384, 192, 640 * 384);
+    dst_layout = copy_test_layout(NV_IMAGE_LINEAR, 320, 180, 384, 192, 96, 384 * 192);
+    src.layout = &src_layout;
+    dst.layout = &dst_layout;
+    region.rect = rect;
+    region.planes = 1;
+    channel_writer_init(&writer, words, sizeof words / sizeof *words);
+    CHECK_RC(nv_copy_encode_regions(&pascal, &writer, &region, 1, 0x123456780ULL, 9, true));
+    CHECK(writer.count == 24);
+    CHECK(words[18] == pb_inc(4, NVC1B5_SET_SEMAPHORE_A, 3));
+    CHECK(words[19] == 1 && words[20] == 0x23456780u && words[21] == 9);
+    CHECK(DRF_VAL(C1B5, _LAUNCH_DMA, _SEMAPHORE_TYPE, words[23]) == 1);
+    region.planes = 4;
+    CHECK(nv_copy_encode_regions(&pascal, &writer, &region, 1, 0, 1, true) == -EINVAL);
+    region.planes = 0;
+    CHECK_RC(nv_copy_encode_regions(&pascal, &writer, &region, 1, 0, 1, true));
+
     /* Component remapping can write a constant zero without a source read. */
     channel_writer_init(&writer, words, sizeof words / sizeof *words);
     CHECK_RC(nv_copy_encode_memset(&pascal, &writer, 0x123456780ULL, 0x400, 0x234567840ULL, 7, true));
@@ -2581,6 +2600,13 @@ static int test_mspdec_batches(void)
     CHECK(batch_value(&tiled_job.present.writer, MSPPP_OUT_Y_BOTTOM) == 0x300000);
     CHECK(batch_value(&tiled_job.present.writer, MSPPP_OUT_UV_TOP) == 0x300700);
     CHECK(batch_value(&tiled_job.present.writer, MSPPP_OUT_UV_BOTTOM) == 0x300700);
+    CHECK(batch_value(&job.reconstruct.writer, MSPDEC_BUCKET) == 0x10005000 >> 8);
+
+    mspdec_config absolute_config = config;
+    absolute_config.bucket_address = 0x40000000;
+    mspdec_job absolute_job = {0};
+    CHECK_RC(mspdec_begin(&dec, &bindings, &absolute_config, &input, &absolute_job));
+    CHECK(batch_value(&absolute_job.reconstruct.writer, MSPDEC_BUCKET) == 0x40000000 >> 8);
     rm_semaphore_destroy(done);
     rm_va_space_destroy(dev.va_space);
     pthread_mutex_destroy(&dev.rm_lock);

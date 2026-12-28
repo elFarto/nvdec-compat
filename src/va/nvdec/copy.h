@@ -12,6 +12,7 @@ typedef struct nv_copy_region {
    const nv_image_view* src;
    const nv_image_view* dst;
    nv_rect rect;
+   uint32_t planes; /* bit mask of copied planes; zero selects all */
 } nv_copy_region;
 
 /* Device-owned DMA copy channel. Submissions are serialized on the channel;

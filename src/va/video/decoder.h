@@ -18,7 +18,12 @@ enum nv_output_op {
    NV_OUTPUT_DIRECT,
    NV_OUTPUT_MSPPP,
    NV_OUTPUT_COPY,
+   NV_OUTPUT_COMPOSITE,
 };
+
+static inline bool nv_output_uses_copy(enum nv_output_op output) {
+   return output == NV_OUTPUT_COPY || output == NV_OUTPUT_COMPOSITE;
+}
 
 typedef struct nv_decode_plan {
    nv_surface_alloc reconstruction;
