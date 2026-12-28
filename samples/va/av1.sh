@@ -37,3 +37,14 @@ if supports_profile VAProfileAV1Profile0 "${NV_TEST_HIGH_DEPTH:-}"; then
 else
     echo "Skipping AV1 10-bit extra fixture (hardware does not advertise VAProfileAV1Profile0)" >&2
 fi
+
+# Independent FFmpeg FATE streams supplement the generated encoder cases.
+av1_fate_url=https://fate-suite.ffmpeg.org/av1
+check_stream decode_model.ivf 240x100 24 \
+    956947f45c96ea1f944fc2aac646d9088a307e436b2afc0477b9ae627babc7cd "$av1_fate_url" nv12
+check_stream frames_refs_short_signaling.ivf 640x360 50 \
+    d9136e7e427a1ec1423823f1d8cee37ed0aa354d16bb6607feb5413436810918 "$av1_fate_url" nv12
+check_stream non_uniform_tiling.ivf 720x300 24 \
+    c2bf1ba280ea19373a3a001b86b5ea4dbd0eacfb92011917b74866cb49ec90a7 "$av1_fate_url" nv12
+check_stream seq_hdr_op_param_info.ivf 320x176 64 \
+    f2412e136f620c521633c9ca5037de86c68a2cad6b8c01932ca0e18a0df969f8 "$av1_fate_url" nv12

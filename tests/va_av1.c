@@ -428,6 +428,14 @@ static void check_inter(nv_driver* drv, VASurfaceID* ids) {
    p.wm[0].wmmat[0] = 123;
    p.wm[0].wmmat[2] = 1 << 16;
    p.wm[0].wmmat[5] = 1 << 16;
+   /* Reduced shear coefficients match the CUVID descriptor for a rotzoom model. */
+   p.wm[1].wmtype = VAAV1TransformationRotzoom;
+   p.wm[1].wmmat[0] = 403456;
+   p.wm[1].wmmat[1] = -125952;
+   p.wm[1].wmmat[2] = 65324;
+   p.wm[1].wmmat[3] = -46;
+   p.wm[1].wmmat[4] = 46;
+   p.wm[1].wmmat[5] = 65324;
    CHECK(send_buffer(&ctx, VAPictureParameterBufferType, &p, sizeof p, 1) == VA_STATUS_SUCCESS);
    nv_picture_av1* hw = (nv_picture_av1*)ctx.picture;
    for (unsigned i = 0; i < 4; ++i) {
@@ -438,6 +446,9 @@ static void check_inter(nv_driver* drv, VASurfaceID* ids) {
    CHECK(memcmp(hw->ref_frame_idx, active, sizeof active) == 0);
    CHECK(hw->setup.ref_frame[0].wmtype == VAAV1TransformationTranslation);
    CHECK(hw->global_model[0][0] == 123 && hw->global_model[0][2] == (1u << 16));
+   CHECK(hw->setup.ref_frame[1].wmtype == VAAV1TransformationRotzoom);
+   CHECK(hw->global_model[1][2] == 65324 && hw->global_model[1][3] == (uint32_t)-46);
+   CHECK(hw->global_model[1][6] == 0xffc0ff40u && hw->global_model[1][7] == 0xff400040u);
    destroy_picture(&ctx);
 
    /* Missing active reference. */

@@ -113,3 +113,19 @@ verify_headers av1-sframes-8bit \
     'max_frame_width_minus_1[[:space:]]+[01]+ = 639' \
     'max_frame_height_minus_1[[:space:]]+[01]+ = 359' \
     'frame_type[[:space:]]+11 = 3'
+
+# Disable order hints and restrict the reference set across a long inter GOP.
+aom av1-reduced-refs-8bit 384x216 32 yuv420p nv12 \
+    -threads 2 -g 32 -cpu-used 6 -crf 32 \
+    -aom-params 'enable-order-hint=0:max-reference-frames=3'
+verify_headers av1-reduced-refs-8bit \
+    'enable_order_hint[[:space:]]+0 = 0' \
+    'frame_type[[:space:]]+01 = 1'
+
+# Four independently signalled tile groups in a single row.
+aom av1-four-columns-10bit 1024x320 8 yuv420p10le p010le \
+    -threads 4 -g 8 -cpu-used 6 -crf 32 \
+    -aom-params 'tile-columns=2:tile-rows=0:num-tile-groups=4'
+verify_headers av1-four-columns-10bit \
+    'tg_start[[:space:]]+11 = 3' \
+    'tg_end[[:space:]]+00 = 0'

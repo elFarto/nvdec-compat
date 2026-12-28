@@ -4,6 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 build=$(realpath "${1:-build}")
 node=${2:-/dev/dri/renderD128}
+samples=${3:-"$build/av1-samples"}
 meson compile -C "$build" va va-mpeg2-egl
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
@@ -60,6 +61,17 @@ verify_fixture av1-restoration 640x360 24 nv12
 verify_fixture av1-superres 640x360 24 nv12
 verify_fixture av1-grain 640x360 24 nv12
 verify_fixture av1-grain-10bit 640x360 24 p010
+
+verify_fixture av1-128sb-8bit 640x360 12 nv12
+verify_fixture av1-128sb-10bit 320x180 8 p010
+verify_fixture av1-tiles-nonuniform-8bit 640x448 8 nv12
+verify_fixture av1-restoration-10bit 640x360 16 p010
+verify_fixture av1-qm-deltaq-8bit 640x360 12 nv12
+verify_fixture av1-lossless-8bit 320x180 4 nv12
+verify_fixture av1-cdf-disabled-8bit 320x180 12 nv12
+verify_fixture av1-sframes-8bit 640x360 24 nv12
+verify_fixture av1-reduced-refs-8bit 384x216 32 nv12
+verify_fixture av1-four-columns-10bit 1024x320 8 p010
 
 source samples/va/common.sh
 source samples/va/av1.sh

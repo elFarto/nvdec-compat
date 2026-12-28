@@ -25,6 +25,42 @@ typedef struct av1_picture {
    av1_tile tiles[NV_AV1_MAX_TILES];
 } av1_picture;
 
+static int64_t round_signed(int64_t value, unsigned shift) {
+   int64_t magnitude = value < 0 ? -value : value;
+   int64_t rounded = (magnitude + (INT64_C(1) << (shift - 1))) >> shift;
+   return value < 0 ? -rounded : rounded;
+}
+
+static uint16_t shear_component(int64_t value) {
+   if (value < INT16_MIN) value = INT16_MIN;
+   if (value > INT16_MAX) value = INT16_MAX;
+   return (uint16_t)(round_signed(value, 6) * 64);
+}
+
+/* AV1 sections 7.11.3.6-7.11.3.7. NVDEC consumes the four reduced shear
+ * coefficients after the six matrix elements in each global model record. */
+static bool global_shear(const int32_t matrix[8], uint32_t model[8]) {
+   const int unity = 1 << 16;
+   int64_t a = matrix[2], b = matrix[3], c = matrix[4], d = matrix[5];
+   /* The four linear parameters have 12 magnitude bits at 15-bit precision. */
+   if (a < unity - 8192 || a > unity + 8192 || d < unity - 8192 || d > unity + 8192 ||
+       b < -8192 || b > 8192 || c < -8192 || c > 8192) {
+      return false;
+   }
+   unsigned exponent = a < unity ? 15 : 16;
+   unsigned index = (unsigned)round_signed(a - (1 << exponent), exponent - 8);
+   unsigned denominator = 256 + index;
+   int factor = ((1 << 22) + denominator / 2) / denominator;
+   unsigned shift = exponent + 14;
+   uint16_t alpha = shear_component(a - unity);
+   uint16_t beta = shear_component(b);
+   uint16_t gamma = shear_component(round_signed(c * unity * factor, shift));
+   uint16_t delta = shear_component(d - unity - round_signed(b * c * factor, shift));
+   model[6] = alpha | ((uint32_t)beta << 16);
+   model[7] = gamma | ((uint32_t)delta << 16);
+   return true;
+}
+
 static VAStatus surface_attributes(const nv_decode_codec_caps* caps, VASurfaceAttrib* attrs, unsigned* count) {
    VASurfaceAttrib supported[4];
    unsigned required = 0;
@@ -417,6 +453,10 @@ static VAStatus parameters(nv_va_context* ctx, const VADecPictureParameterBuffer
       if (!intra) {
          for (unsigned j = 0; j < 6; ++j) {
             model[j] = (uint32_t)va->wm[i].wmmat[j];
+         }
+         if (va->wm[i].wmtype >= VAAV1TransformationCount ||
+             (va->wm[i].wmtype >= VAAV1TransformationRotzoom && !global_shear(va->wm[i].wmmat, model))) {
+            return VA_STATUS_ERROR_INVALID_PARAMETER;
          }
          desc.ref_frame[i].wmtype = va->wm[i].wmtype;
       }
