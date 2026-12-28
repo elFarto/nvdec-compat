@@ -79,7 +79,11 @@ static VAStatus parameters(nv_va_context *ctx, const VAPictureParameterBufferMPE
                 supported = true;
             }
         }
-        if (!supported || type > MPEG4_P || vol.interlaced || vol.quarter_sample) {
+        /* Baseline H.263 has no advanced prediction or PB frames. Other
+         * MPEG-4-only fields are ignored: clients may leave VOL fields
+         * unset or stale because short headers carry no VOL. */
+        if (!supported || type > MPEG4_P || vol.chroma_format != 1 ||
+            vol.interlaced || vol.quarter_sample || !vol.obmc_disable) {
             return VA_STATUS_ERROR_UNIMPLEMENTED;
         }
         resolution = 256;

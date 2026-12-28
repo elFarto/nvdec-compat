@@ -24,6 +24,75 @@ static unsigned read_bits(const uint8_t *data, unsigned *pos, unsigned count)
     return value;
 }
 
+typedef struct bit_writer {
+    uint8_t data[128];
+    unsigned pos;
+} bit_writer;
+
+static void write_bits(bit_writer *w, unsigned count, unsigned value)
+{
+    for (unsigned i = count; i-- > 0;) {
+        unsigned bit = w->pos++;
+        if (value >> i & 1) {
+            w->data[bit / 8] |= 1u << (7 - bit % 8);
+        }
+    }
+}
+
+/* One macroblock with one H.263 AC escape. Levels outside the signed byte
+ * range replace the level byte with -128 followed by 5+6 extension bits. */
+static unsigned make_h263_escape(int level, uint8_t out[32])
+{
+    bit_writer w = {0};
+    write_bits(&w, 1, 1);      /* MCBPC: intra, cbpc = 0 */
+    write_bits(&w, 5, 0x2);    /* CBPY: luma block 0 coded */
+    write_bits(&w, 8, 136);    /* DC, block 0 */
+    write_bits(&w, 7, 0x3);    /* escape 0000011 */
+    write_bits(&w, 1, 1);      /* last */
+    write_bits(&w, 6, 0);      /* run */
+    write_bits(&w, 8, 0x80);   /* signed level marker -128 */
+    int high = level / 32;
+    int low = level - high * 32;
+    if (low < 0) {
+        low += 32;
+        --high;
+    }
+    write_bits(&w, 5, low);
+    write_bits(&w, 6, high & 63);
+    for (unsigned i = 1; i < 6; ++i) {
+        write_bits(&w, 8, 136);
+    }
+    write_bits(&w, 1, 0);
+    while (w.pos % 8) {
+        write_bits(&w, 1, 1);
+    }
+    memcpy(out, w.data, w.pos / 8);
+    return w.pos / 8;
+}
+
+static bool contains_bits(const uint8_t *data, unsigned bits, const uint8_t *needle,
+                          unsigned needle_bits)
+{
+    if (needle_bits > bits) {
+        return false;
+    }
+    for (unsigned start = 0; start + needle_bits <= bits; ++start) {
+        bool match = true;
+        for (unsigned i = 0; i < needle_bits; ++i) {
+            unsigned a = (data[(start + i) / 8] >> (7 - (start + i) % 8)) & 1;
+            unsigned b = (needle[i / 8] >> (7 - i % 8)) & 1;
+            if (a != b) {
+                match = false;
+                break;
+            }
+        }
+        if (match) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static void check_alignment(unsigned offset, unsigned resolution, unsigned time_bits)
 {
     const nv_va_codec_ops *ops = &nv_va_mpeg4_ops;
@@ -153,9 +222,117 @@ static void check_packets(void)
     check_packet(reversible, sizeof reversible, true, false, escaped, sizeof escaped);
 }
 
+static void check_h263_escape(void)
+{
+    static const int levels[] = {128, -129, 300, -1024, 1023};
+    for (unsigned n = 0; n < sizeof levels / sizeof *levels; ++n) {
+        int level = levels[n];
+        /* The marker byte is replaced by the extension high/low bits, so the
+         * output is slightly shorter. Build expected escaped level output. */
+        uint8_t input[32];
+        unsigned input_bytes = make_h263_escape(level, input);
+        nv_picture_mpeg4 pic = { .base.coded = {16, 16}, .setup.ptype = MPEG4_I,
+                                 .setup.vop_fcode_forward = 1 };
+        nv_bitstream *stream = &pic.base.stream;
+        stream->data = malloc(input_bytes);
+        CHECK(stream->data);
+        memcpy(stream->data, input, input_bytes);
+        for (unsigned size = 0; size < input_bytes; ++size) {
+            stream->size = size;
+            CHECK(nv_va_mpeg4_repack(&pic, 0, 4, false, true) ==
+                  VA_STATUS_ERROR_INVALID_PARAMETER);
+            CHECK(!memcmp(stream->data, input, input_bytes));
+        }
+        stream->size = input_bytes;
+        CHECK(nv_va_mpeg4_repack(&pic, 0, 4, false, true) == VA_STATUS_SUCCESS);
+        bit_writer expected = {0};
+        write_bits(&expected, 9, 15); /* escape mode 3 prefix */
+        write_bits(&expected, 1, 1);  /* last */
+        write_bits(&expected, 6, 0);  /* run */
+        write_bits(&expected, 1, 1);  /* level marker */
+        write_bits(&expected, 12, (unsigned)level);
+        write_bits(&expected, 1, 1);  /* sign/marker */
+        CHECK(contains_bits(stream->data, stream->size * 8, expected.data, expected.pos));
+        free(stream->data);
+    }
+}
+
+static void check_h263_parameters(void)
+{
+    const nv_va_codec_ops *ops = &nv_va_mpeg4_ops;
+    nv_surface target = { .width = 352, .height = 288, .fourcc = DRM_FORMAT_NV12 };
+    for (unsigned variant = 0; variant < 7; ++variant) {
+        nv_va_context ctx = { .width = 352, .height = 288, .picture = calloc(1, ops->picture_size) };
+        ctx.state = calloc(1, ops->state_size);
+        CHECK(ctx.picture && ctx.state);
+        ctx.picture->target = &target;
+        CHECK(ops->begin(&ctx) == VA_STATUS_SUCCESS);
+        VAPictureParameterBufferMPEG4 params = {
+            .vop_width = variant == 0 ? 176 : 352,
+            .vop_height = variant == 0 ? 144 : 288,
+            .quant_precision = 5,
+            .vol_fields.bits = {
+                .short_video_header = 1, .chroma_format = 1, .obmc_disable = 1,
+            },
+            .vop_fields.bits.vop_coding_type = MPEG4_I,
+        };
+        switch (variant) {
+        case 1: params.vol_fields.bits.obmc_disable = 0; break;
+        case 2: params.vol_fields.bits.chroma_format = 0; break;
+        case 3: params.vol_fields.bits.interlaced = 1; break;
+        case 4: params.vol_fields.bits.quarter_sample = 1; break;
+        case 5:
+            params.vop_width = 320;
+            params.vop_height = 240;
+            break;
+        case 6:
+            params.vol_fields.bits.quant_type = 1;
+            params.vol_fields.bits.data_partitioned = 1;
+            params.vol_fields.bits.reversible_vlc = 1;
+            params.vol_fields.bits.sprite_enable = 1;
+            break;
+        }
+        nv_va_buffer param = { .type = VAPictureParameterBufferType, .count = 1,
+                               .size = sizeof params, .data = &params };
+        VAStatus status = ops->process_buffer(&ctx, &param);
+        if (!variant || variant == 6) {
+            CHECK(status == VA_STATUS_SUCCESS);
+            const nvdec_mpeg4_pic_s *setup = &((nv_picture_mpeg4 *)ctx.picture)->setup;
+            CHECK(setup->FrameWidth == (variant ? 352 : 176));
+            CHECK(setup->FrameHeight == (variant ? 288 : 144));
+            CHECK(setup->vop_time_increment_bitcount == 8);
+            CHECK(!setup->quant_type && !setup->resync_marker_disable);
+        } else {
+            CHECK(status == VA_STATUS_ERROR_UNIMPLEMENTED);
+        }
+        ops->release(&ctx, false);
+        free(ctx.picture);
+        free(ctx.state);
+    }
+    nv_va_context ctx = { .width = 352, .height = 288, .picture = calloc(1, ops->picture_size) };
+    ctx.state = calloc(1, ops->state_size);
+    CHECK(ctx.picture && ctx.state);
+    ctx.picture->target = &target;
+    CHECK(ops->begin(&ctx) == VA_STATUS_SUCCESS);
+    VAPictureParameterBufferMPEG4 params = {
+        .vop_width = 352, .vop_height = 288, .quant_precision = 5,
+        .vol_fields.bits = { .short_video_header = 1, .chroma_format = 1, .obmc_disable = 1 },
+        .vop_fields.bits.vop_coding_type = MPEG4_B,
+        .vop_fcode_forward = 1, .vop_fcode_backward = 1, .TRB = 1, .TRD = 2,
+    };
+    nv_va_buffer param = { .type = VAPictureParameterBufferType, .count = 1,
+                           .size = sizeof params, .data = &params };
+    CHECK(ops->process_buffer(&ctx, &param) == VA_STATUS_ERROR_UNIMPLEMENTED);
+    ops->release(&ctx, false);
+    free(ctx.picture);
+    free(ctx.state);
+}
+
 int main(void)
 {
     check_packets();
+    check_h263_escape();
+    check_h263_parameters();
     for (unsigned i = 0; i < 8; ++i) {
         check_alignment(i, 1, 1);
         check_alignment(i, 30, 5);

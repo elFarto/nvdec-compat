@@ -66,7 +66,31 @@ The [packet repacker](../src/va/va/decode/mpeg4_packet.c) runs on the CPU only f
 
 * For partitioned I/P pictures the frontend records the bit ranges for each macroblock in the first two partitions. It merges motion, coded block patterns, quantizer changes and DC values with the corresponding texture data. It rebuilds stuffing at resynchronization boundaries. B pictures use the ordinary path.
 * For reversible VLC the frontend reads run, level, sign and last flags, including the reverse escape marker, and writes MPEG-4 escape mode 3. This supports forward decoding of intact packets. The [fixture generator](../tests/gen-mpeg4-rvlc.py) exercises intra and inter tables, non-final coefficients and escapes.
-* For short headers the frontend accepts the five standard H.263 Baseline sizes. It translates absolute DC to predicted DC, converts AC codewords and turns group-of-block headers into video packet headers. Raw short-header submissions on the 5070 returned status 8 and a flat image. The translated packets use the standard MPEG-4 firmware path.
+* For short headers the frontend accepts the five standard H.263 Baseline sizes. It translates absolute DC to predicted DC, converts AC codewords and turns group-of-block headers into video packet headers. Raw short-header submissions on the 5070 returned status 8 and a flat image. The translated packets use the standard MPEG-4 firmware path. H.263 escape levels outside the signed byte range (the `-128` marker followed by 5 low bits and a signed 6-bit high part) are converted to MPEG-4 escape mode 3 as well. H.263 Baseline has no advanced prediction or PB frames; the frontend rejects `obmc_disable = 0`, B pictures and unsupported sizes.
+
+### Prediction modes, rounding and damaged streams
+
+The [MPEG-4/H.263 generator](../samples/va/mpeg4.py) and [tools check](../tests/check-va-mpeg4-tools.sh) cover individual prediction tools, both MPEG-4 rounding modes, high-quantizer H.263 rounding and damaged packets. The generator verifies the syntax it creates by parsing VOL/VOP fields and by reading FFmpeg's debug picture and macroblock counts. The tools check compares the decoded VA planes through EGL and exercises damaged packets with separate decodes.
+
+| Fixture | Parsed syntax exercised |
+|---|---|
+| `acpred` | I/P/B stream with 278 AC-predicted macroblocks |
+| `fourmv` | I/P/B stream with 229 four-vector macroblocks |
+| `qpel` | Quarter-pel VOL header on every picture |
+| `combined` | AC prediction (301 macroblocks), four-vector prediction (210 macroblocks) and quarter-pel in one stream |
+| `partitioned-tools` | Data-partitioned VOL with AC prediction, four-vector prediction and quarter-pel; the encoder also requests MPEG quantization and resync packets |
+| `round0`, `round1` | The same 16-picture quarter-pel stream with all P-VOP `vop_rounding_type` bits rewritten to 0 or 1; their software-decoded images differ by up to 5 sample levels |
+| `field-tools-tff`, `field-tools-bff` | 16 interlaced pictures with AC prediction (336/366 macroblocks), four-vector prediction (138/182 macroblocks), quarter-pel, interlaced DCT and field motion estimation in both field orders |
+| `h263-q9`, `h263-q12`, `h263-q20`, `h263-q31` | Twelve 352×288 H.263 Baseline I/P pictures at each quantizer |
+| `h263-q20-gob` | The same QP 20 stream with group-of-block headers |
+| `h263-escape` | A 128×96 I picture with extended 11-bit H.263 escape levels 128, -129 and 135 |
+
+On the RTX 5070 (620.85.02), all five progressive fixtures (80 frames), both rounding streams (32 frames) and the escape stream (1 frame) matched software decoding within 3 sample levels. The two interlaced tool streams (32 frames) matched CUVID exactly in both field orders; FFmpeg software differs on their field-predicted B pictures, as described below. All five high-quantizer H.263 streams (60 frames) matched software with peak deltas 4, 4, 4, 5 and 4 respectively. H.263 uses a fixed DC scale of 8 while MPEG-4 selects a scale from 1 to 46 by quantizer, so higher-QP DC values cannot always land exactly on the MPEG-4 reconstruction grid. The round-off is at most half a scale step before IDCT rounding. The tools check allows 5 sample levels for these H.263 fixtures.
+
+Damaged-stream checks run separately from the pixel comparisons:
+
+* Corrupting a non-reference B-VOP or truncating the final VOP of an ordinary 352×288 MPEG-4 stream still produces all 12 frames. The driver leaves firmware error concealment enabled; the damaged display frame differs from FFmpeg software (peak deltas 231 and 225) while the other 11 frames remain within 3 sample levels.
+* Truncating or corrupting a packet in a short-header H.263 stream, a data-partitioned stream or the reversible-VLC stream is rejected by the CPU repacker with `VA_STATUS_ERROR_INVALID_PARAMETER`. FFmpeg drops that packet and continues with 11 valid frames. The same truncation is checked at every byte prefix in [the unit test](../tests/va_mpeg4.c), which also verifies that the original compressed input remains unchanged on failure.
 
 ### Verification
 
@@ -74,6 +98,7 @@ Run the [EGL check](../tests/check-va-mpeg4.sh) after generating the compat samp
 
 ```sh
 tests/check-va-mpeg4.sh build /dev/dri/renderD128
+tests/check-va-mpeg4-tools.sh build /dev/dri/renderD128
 # Optional exact comparison of two more field-predicted B streams on a single NVIDIA GPU
 NV_TEST_MPEG4_FIELD_B=cuvid tests/check-va-mpeg4.sh build /dev/dri/renderD128
 ```
@@ -101,5 +126,6 @@ The remuxes test FourCC handling. The Xvid test checks for two VOPs in one AVI p
 
 * With both field motion estimation and B pictures enabled, the 5070 matched CUVID exactly on 32 additional displayed frames. FFmpeg software differs on some B pictures on all three cards. Use `NV_TEST_MPEG4_FIELD_B=software` to reproduce the first failure. On a separate 640×360 testsrc2 stream with `-flags +ildct+ilme -top 1 -bf 2`, single-thread software had a peak delta of 54 against CUVID. Automatic threading raised it to 216. The source of the residual difference is unresolved. VA supplies one TRB/TRD pair. The driver also uses it for field prediction, which has only been tested with unit timestamp increments.
 * A GMC-enabled VOL can contain ordinary I/P/B pictures. Actual sprite VOPs are rejected. A libxvid pan (`testsrc2=size=960x360:rate=25,crop=640:360:8*n:0`, 25 frames, `-gmc 1 -bf 0 -q:v 3`) produced 11 S pictures. On the first S picture, CUVID differed from software by up to 228. No trajectory binding was identified.
-* H.263 uses a fixed DC scale of 8. Above QP 4, MPEG-4 uses different scales and converting the DC values can introduce rounding. On the 5070, QP 9, 12 and 20 reached a peak delta of 4 against software, exceeding the suite limit of 3.
-* Partitioned streams require progressive pictures with intra DC VLC threshold index zero and no header extension in resync packets. OBMC, multiple independently submitted video packets and legacy DivX 3 remain unsupported.
+* H.263 uses a fixed DC scale of 8. Above QP 4, MPEG-4 uses different scales and converting the DC values can introduce rounding. On the 5070, QP 9, 12 and 20 reached a peak delta of 4 and QP 31 reached 5 against software, above the main suite limit of 3. The tools check allows 5 for those fixtures and verifies that QP 20 with or without GOB headers has the same bounded error.
+* The VA-API `VAPictureParameterBufferMPEG4` has no field for H.263 advanced prediction, unrestricted motion vectors or PB frames, and FFmpeg's VA wrapper reports `obmc_disable = 1` for short-header streams. Those optional H.263 modes remain unsupported. OBMC, GMC/S-VOPs, multiple independently submitted video packets and legacy DivX 3 remain unsupported; VA does not convey the descriptor's vendor-specific DivX flags.
+* Partitioned streams require progressive pictures with intra DC VLC threshold index zero and no header extension in resync packets. Truncated or malformed short-header, partitioned and RVLC packets are rejected before submission rather than partially concealed by firmware.

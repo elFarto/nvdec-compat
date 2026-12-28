@@ -94,7 +94,14 @@ static bool texture(nv_bitreader* r, writer* w, bool intra, bool reversible, boo
             run = nv_bitreader_read(r, 6);
             level = (int8_t)nv_bitreader_read(r, 8);
             if (level == -128) {
-               return false;
+               /* H.263 escape levels outside the signed byte range use
+                * five low bits and a signed six-bit high part. */
+               unsigned low = nv_bitreader_read(r, 5);
+               int high = (int)nv_bitreader_read(r, 6);
+               if (high & 32) {
+                  high -= 64;
+               }
+               level = high * 32 + (int)low;
             }
          } else {
             if (!nv_bitreader_read(r, 1)) {
@@ -346,12 +353,12 @@ static bool short_packet(nv_bitreader* r, writer* w, unsigned width, unsigned he
          unsigned rows = height > 36 ? 4 : height > 18 ? 2 : 1;
          while (!r->failed && !nv_bitreader_read(r, 1)) {
          }
-         if (nv_bitreader_read(r, 5) * rows != row) {
+         if (r->failed || nv_bitreader_read(r, 5) * rows != row) {
             return false;
          }
          nv_bitreader_read(r, 2); /* GFID */
          q = nv_bitreader_read(r, 5);
-         if (!q) {
+         if (r->failed || !q) {
             return false;
          }
          stuffing(w);
@@ -430,7 +437,11 @@ VAStatus nv_va_mpeg4_repack(nv_picture_mpeg4* pic, unsigned header_bits, unsigne
    }
    /* Short VLCs can expand to 30-bit escapes. Limit both allocation
     * and output length even if the client supplies a corrupt packet. */
-   size_t bytes = stream->size * (h263 || reversible ? 12 : 1) + 2 * width * height + 16;
+   unsigned factor = h263 || reversible ? 12 : 1;
+   if (stream->size > (64u * 1024 * 1024) / factor) {
+      return VA_STATUS_ERROR_INVALID_PARAMETER;
+   }
+   size_t bytes = stream->size * factor + 2 * width * height + 16;
    if (bytes > 64 * 1024 * 1024) {
       return VA_STATUS_ERROR_INVALID_PARAMETER;
    }
