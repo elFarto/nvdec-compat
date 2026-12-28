@@ -38,8 +38,8 @@ The in-tree [C9B0 method definitions](../open-gpu-doc/classes/video/clc9b0.h) an
 | I/P pictures and past reference retention | Verified by `mpeg2-ip.ts`, 36 frames |
 | B pictures, both prediction directions, reference reordering and final drain | Verified by `mpeg1-ipb.ts` and `mpeg2-ipb.ts`, 36 frames each. Targeted broken-link and leading B-picture cases remain open |
 | Sequence and picture extensions, picture dimensions, slice boundaries and default matrices | Implemented for the tested progressive path. Add slice placement and malformed/truncated slice fixtures |
-| Custom intra and non-intra matrices, picture-level matrix updates | Implemented for shared luma/chroma matrices. Dedicated fixture missing. Distinct chroma matrices are rejected |
-| Motion-vector `f_code`, alternate scan, intra VLC, nonlinear quantizer scale, intra DC precision, frame/field DCT and dual-prime motion | Firmware controls. Verify each applicable variant explicitly, including field tools with interlaced streams |
+| Custom intra and non-intra matrices, picture-level matrix updates | [Progressive VA fixtures](mpeg2-nvdec.md#progressive-va-coding-tools) matched VDPAU on GB205, GP106 and GK104, including a midstream update. Distinct chroma matrices are rejected |
+| Motion-vector `f_code`, alternate scan, intra VLC, nonlinear quantizer scale, intra DC precision, frame/field DCT and dual-prime motion | Alternate scan, intra VLC, nonlinear scale and 9/10-bit intra DC precision matched VDPAU on all three GPUs, separately and combined. Targeted motion-vector limits and field tools remain open |
 | Field pictures, interlaced frame pictures, top/bottom field order, repeat-first-field and pulldown | Missing in current suite. Reader rejects non-progressive pictures and repeated fields. Historical layout experiments do not verify an interlaced decode/display path |
 | MPEG-2 4:2:2 and profiles beyond Simple/Main | Unknown for target hardware and outside published scope above |
 

@@ -17,7 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 SAMPLES = Path(__file__).resolve().parents[2] / 'samples/compat'
 VIDEO = re.compile(r'(mpeg2|mpeg4|h263|vc1|wmv3|h264|hevc|vp8|vp9|av1)-[\w-]+'
-                   r'\.(ts|m4v|vc1|h264|hevc|ivf|mp4|webm|avi|3gp|rcv)')
+                   r'\.(ts|m2v|m4v|vc1|h264|hevc|ivf|mp4|webm|avi|3gp|rcv)')
 SUBMISSION = re.compile(r'vaEndPicture context 0x[\da-f]+ -> 0 \(decode (\d+), DRM (\d+)\)')
 
 # VAProfile values from va.h. Keep the name for the skip diagnostic.

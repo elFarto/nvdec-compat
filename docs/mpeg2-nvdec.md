@@ -96,6 +96,40 @@ ffmpeg -nostdin -i samples/smptebars_mpeg2.ts -map 0:v:0 -an \
 
 The same VDPAU capture and `cmp` procedure passed for all 36 frames of that stream, including 23 B-pictures.
 
+## Progressive VA coding tools
+
+Run `tests/check-va-mpeg2-tools.sh build/backend /dev/dri/renderD128` with
+a working NVIDIA VDPAU display. Use `NVD_GPU` to select the decoder and
+adjust the render node for the target GPU. The script generates fresh
+streams and VDPAU references, then compares the exported Y and UV planes
+through EGL in display order, including the final delayed pictures.
+
+[The generator](../samples/va/mpeg2.py) produces nine 640×360 progressive
+Main Profile I/P/B streams of 12 frames each. The Meson `playback-samples`
+target also publishes them as `mpeg2-va-*.m2v` for FFmpeg and GStreamer.
+
+| Stream | Syntax exercised |
+|---|---|
+| `intra-matrix`, `inter-matrix` | Separate sequence header tests with asymmetric intra and non-intra tables |
+| `matrix-update` | A quant matrix extension replaces both tables on the fifth picture in decode order (P). Later pictures inherit the update |
+| `alternate-scan` | Alternate scan with progressive frame prediction |
+| `intra-vlc`, `nonlinear` | Alternate intra VLC table and nonlinear quantiser scale in isolation |
+| `dc9`, `dc10` | 9- and 10-bit intra DC precision in 8-bit video |
+| `combined` | Both custom tables, alternate scan, intra VLC, nonlinear scale and 10-bit DC precision |
+
+FFmpeg's `-alternate_scan` also selected interlaced syntax. The generator
+instead changes the scan flag in each progressive picture coding extension.
+This changes the reconstructed pixels, so VDPAU decodes the modified
+stream for comparison. FFmpeg `trace_headers` confirmed the picture flags
+and matrix loads. The two hosts produced byte-identical streams with
+FFmpeg 8.1.4 and 9.0.3.
+
+All 108 frames per GPU matched VDPAU exactly on the RTX 5070 (620.85.02),
+GTX 1060 and GTX 760 (both 470.256.02), each using its own NVIDIA display
+and native tiled export. These comparisons cover the VA frontend and
+both hardware backends. VDPAU uses the same underlying hardware, so
+this does not establish independent decoder conformance.
+
 ## Transport stream and reference handling
 
 The TS parser selects the first video PES PID, checks continuity, and strips transport headers, adaptation fields, and PES headers. It uses MPEG-2 start codes to parse sequence headers, picture coding extensions, quantization matrix updates, and slices. The decoder populates NVIDIA's `nvdec_mpeg2_pic_s` directly from the local `nvdec_drv.h` and uses compile-time checks for the captured firmware ABI. The prototype supports 640×360 progressive 4:2:0 frame pictures in a 188-byte-packet TS. It rejects field pictures, repeat-first-field output, and other dimensions.

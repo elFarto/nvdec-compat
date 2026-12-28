@@ -44,6 +44,10 @@ for codec in vc1 h264 hevc vp8 vp9 av1 mpeg4; do
         sh samples/genav1-edge.sh
     fi
 done
+codec=mpeg2
+mkdir "$stage/mpeg2"
+python3 samples/va/mpeg2.py "$stage/mpeg2"
+for clip in "$stage/mpeg2/"*.m2v; do compare "$clip"; done
 sh samples/gencodec-test.sh "$build/codec-test"
 mkdir -p "$build/va-samples"
 mv "$stage/videos/"* "$build/va-samples/"
