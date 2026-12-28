@@ -299,7 +299,32 @@ def pulldown(directory):
     (directory / 'repeat-progressive.m2v').write_bytes(data)
 
 
+def profile_levels(directory):
+    # H.262 Tables 8-8 and 8-12. Exercise the height and sample-rate
+    # limits separately where the maximum height requires a lower rate.
+    for profile, level, size, rate, maxrate, vbv in [
+        ('simple', 8, '720x576', 25, '15M', 1835008),
+        ('simple', 8, '720x480', 30, '15M', 1835008),
+        ('main', 10, '352x288', 30, '4M', 475136),
+        ('main', 8, '720x576', 25, '15M', 1835008),
+        ('main', 8, '720x480', 30, '15M', 1835008),
+        ('main', 6, '1440x1152', 25, '60M', 7340032),
+        ('main', 4, '1920x1152', 25, '80M', 9781248),
+        ('main', 4, '1920x1080', 30, '80M', 9781248),
+    ]:
+        name = f'profile-{profile}-level{level}-{size}.m2v'
+        subprocess.run([
+            'ffmpeg', '-nostdin', '-y', '-v', 'error', '-xerror', '-f', 'lavfi',
+            '-i', f'testsrc2=size={size}:rate={rate}', '-frames:v', '12',
+            '-c:v', 'mpeg2video', '-threads', '1', '-profile:v', profile,
+            '-level:v', str(level), '-pix_fmt', 'yuv420p', '-g', '12',
+            '-bf', '0' if profile == 'simple' else '2', '-b:v', maxrate,
+            '-maxrate', maxrate, '-bufsize', str(vbv), '-f', 'mpeg2video',
+            str(directory / name)], check=True)
+
+
 def main(directory):
+    profile_levels(directory)
     pulldown(directory)
     field_streams(directory)
     intra = ['-intra_matrix', ','.join(str(8 + 3 * (i // 8) + i % 8) for i in range(64))]

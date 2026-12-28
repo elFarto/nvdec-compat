@@ -502,3 +502,21 @@ For pushbuffer capture, run the same mpv command under GDB, using `set environme
 | `$base+0x40925` | Slot `*(unsigned int *)($rbp-0x1d0)`. Descriptor/slice CPU slot base `*(char **)($r15+0x40) + slot * *(unsigned int *)($r15+0x68)`. Add the dword offsets at `$r15+0x54` and `$r15+0x5c` respectively. Bitstream CPU pointer `*(char **)($r15+0x90) + slot * *(unsigned int *)($r15+0xa0)`. |
 
 In the ioctl log, join the GPU and CPU mappings by RM memory handle. The 64-byte `RM_MAP_MEMORY_DMA` reply contains the returned GPU VA at byte `0x30`. `RM_MAP_MEMORY` followed by `mmap` identifies the CPU mapping. `rmtrace` records these ioctls, while the breakpoints capture the actual stores' inputs. The debugger and VDPAU are only measurement tools. The RM device fds, mappings, and packets above are the interfaces a direct implementation needs.
+
+## Recovery at a closed GOP
+
+Run the following from the repository root to generate the damaged streams
+and check same-context recovery. The final two arguments select the NVIDIA
+minor and a directory for generated streams and per-case logs.
+
+```sh
+python3 tests/check-va-mpeg2-recovery.py build/backend /dev/dri/renderD128 0 build/mpeg2-recovery
+```
+
+The checker removes a slice, leaves an empty slice, truncates a slice
+payload, or interrupts a GOP mid-slice before appending a clean closed
+GOP. FFmpeg downloaded NV12 from the selected VA context on the RTX 5070,
+GTX 1060 and GTX 760. For each fault, all eight frames of the final GOP
+matched a clean decode on the same GPU by checksum. A separate mid-slice
+EOF case terminated on every card and preserved the eight complete prefix
+frames. Comparisons exclude the damaged GOP, whose concealment can vary.

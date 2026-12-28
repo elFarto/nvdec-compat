@@ -34,7 +34,7 @@ The in-tree [C9B0 method definitions](../open-gpu-doc/classes/video/clc9b0.h) an
 | Feature to cover | Current direct coverage |
 | --- | --- |
 | MPEG-1 sequence/picture syntax, MPEG-1 motion-vector precision, full-pel flags and MPEG-1 inverse quantization | All 36 progressive I/P/B pictures matched VDPAU through native NV12 EGL on GP106 (580.196.11) and GB205 (615.78.08). The parser forwards full-pel flags. A fixture with those flags set remains open |
-| MPEG-2 Simple and Main at profile/level boundaries | Partial. Main progressive and interlaced frame pictures at one size. Add explicit Simple and level-boundary fixtures |
+| MPEG-2 Simple and Main at profile/level boundaries | RTX 5070, GTX 1060 and GTX 760 each matched VDPAU on all 96 frames across eight progressive clips. Simple at Main Level covers 720×576/25 and 720×480/30. Main spans Low, Main, High-1440 and High levels through 1920×1152/25. Libva traces confirmed Simple and Main VLD selection on all three GPUs |
 | I/P pictures and past reference retention | Verified by `mpeg2-ip.ts`, 36 frames |
 | B pictures, both prediction directions, reference reordering and final drain | Verified by `mpeg1-ipb.ts` and `mpeg2-ipb.ts`, 36 frames each. Targeted broken-link and leading B-picture cases remain open |
 | Sequence and picture extensions, picture dimensions, slice boundaries and default matrices | Implemented for the tested progressive path. Add slice placement and malformed/truncated slice fixtures |

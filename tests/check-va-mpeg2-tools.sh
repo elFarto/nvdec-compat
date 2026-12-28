@@ -18,19 +18,24 @@ fi
 python3 samples/va/mpeg2.py "$tmp"
 for input in "$tmp/"*.m2v; do
     echo "${input##*/}"
+    height=360
     width=640
     if [[ $input == */frame-wrap1280-* ]]; then
         width=1280
+    fi
+    if [[ ${input##*/} =~ ^profile-.*-([0-9]+)x([0-9]+)\.m2v$ ]]; then
+        width=${BASH_REMATCH[1]}
+        height=${BASH_REMATCH[2]}
     fi
     reference=$input
     if [[ -f $input.ref ]]; then
         reference=$input.ref
     fi
     ffmpeg -nostdin -v error -xerror -y -hwaccel vdpau -hwaccel_output_format vdpau \
-        -i "$reference" -vf hwdownload,format=nv12,crop=$width:360:0:0 -fps_mode passthrough -f rawvideo "$tmp/ref.nv12"
+        -i "$reference" -vf hwdownload,format=nv12,crop=$width:$height:0:0 -fps_mode passthrough -f rawvideo "$tmp/ref.nv12"
     : > "$tmp/va.fields"
     output=$(LIBVA_DRIVER_NAME=nvidia LIBVA_DRIVERS_PATH="$build" \
-        NV_TEST_DRM="$node" NV_TEST_REFERENCE="$tmp/ref.nv12" NV_TEST_VIDEO="${width}x360x12" \
+        NV_TEST_DRM="$node" NV_TEST_REFERENCE="$tmp/ref.nv12" NV_TEST_VIDEO="${width}x${height}x12" \
         NV_TEST_CADENCE="$tmp/va.fields" NV_TEST_CADENCE_DETAIL=1 LD_PRELOAD="$build/libva-mpeg2-egl.so${cadence:+:$cadence}" \
         ffmpeg -nostdin -v error -xerror -filter_threads 1 \
         -init_hw_device "drm=out:$node" -filter_hw_device out \
