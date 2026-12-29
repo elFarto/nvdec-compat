@@ -8,6 +8,7 @@
 #include "driver.h"
 #include "nvdec/layout.h"
 #include "nvdec/vp9_nvdec.h"
+#include "nvdec/vp9_sequence.h"
 #include "submit.h"
 #include "video/vp9.h"
 
@@ -287,7 +288,46 @@ static void check_foreign_references(nv_driver* drv) {
    }
 }
 
+static void check_sequence_claim(void) {
+   vp9_sequence* sequence = calloc(1, sizeof *sequence);
+   CHECK(sequence);
+   atomic_init(&sequence->base.refs, 1);
+   atomic_init(&sequence->available, false);
+   sequence->det.last_width = 384;
+   sequence->det.last_height = 216;
+   sequence->slots[0] = 12;
+   sequence->slots[1] = sequence->slots[2] = 9;
+   nv_surface last = {.writer_job = 12, .history = &sequence->base};
+   nv_surface key = {.writer_job = 9};
+   nv_decode_history_set(&key.history, last.history);
+   nv_picture_vp9 pic = {
+       .base.refs = {&last, &key, &key},
+       .ref_idx = {0, 1, 2},
+       .setup = {.width = 640, .height = 360},
+   };
+   CHECK(!vp9_sequence_claim(&pic)); /* producer still owns the sequence */
+   atomic_store(&sequence->available, true);
+   key.writer_job = 8;
+   CHECK(!vp9_sequence_claim(&pic)); /* stale generation */
+   key.writer_job = 9;
+   nv_surface unrelated = {.writer_job = 9};
+   pic.base.refs[2] = &unrelated;
+   CHECK(!vp9_sequence_claim(&pic));
+   pic.base.refs[2] = &key;
+   pic.setup.width = 384;
+   pic.setup.height = 216;
+   CHECK(!vp9_sequence_claim(&pic)); /* would need the old workspace */
+   pic.setup.width = 640;
+   pic.setup.height = 360;
+   CHECK(vp9_sequence_claim(&pic) == sequence);
+   CHECK(!vp9_sequence_claim(&pic)); /* no second consumer */
+   nv_decode_history_set(&last.history, NULL);
+   CHECK(atomic_load(&sequence->base.refs) == 1);
+   nv_decode_history_set(&key.history, NULL);
+}
+
 int main(void) {
+   check_sequence_claim();
    check_reference_layouts();
    static const uint32_t formats[] = {DRM_FORMAT_NV12, DRM_FORMAT_P010, DRM_FORMAT_P012};
    rm_device dev = {0};

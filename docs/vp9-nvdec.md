@@ -405,11 +405,27 @@ from another context on the same device. The parsed error-resilient
 flag selects the existing probability and segmentation reset paths.
 Submission rejects pending or failed foreign writes and reserves the
 reconstruction for reading until the consuming job retires. The writer
-can remain alive or have already been destroyed. No decoder history is
-transferred. Non-error-resilient inter pictures still require references
-from their own context.
+can remain alive or have already been destroyed. This reset path needs no history transfer.
 
-Both Profile 0 fixtures matched libvpx on both displayed frames on the
+For non-error-resilient inter pictures a fresh decoder can continue one
+drained sequence on a coded size change. The sequence retains all four
+probability contexts, loop-filter deltas, segmentation data and previous
+picture flags. The new decoder clears its own GPU workspace on resize.
+The producer releases the sequence only after successful retirement and
+final probability adaptation. Each selected reference must belong to the
+same sequence and match the last writer job recorded for its VP9 slot.
+A second consumer cannot claim a live sequence. Same-size handoff would
+also require GPU map migration. A fresh intra-only picture with no
+reference anchor must reset all probability contexts.
+
+Two Profile 0 tests resize from 128×72 to a hidden 124×68 inter picture
+and back. One refreshes LAST and the other refreshes no slot. Both
+displayed frames in each matched libvpx through native NV12 EGL on the
+RTX 5070 with driver 620.85.02. In the no-refresh test, omitting the
+hidden picture changed the second libvpx display despite identical
+reference pixels.
+
+Both error-resilient Profile 0 fixtures matched libvpx on both displayed frames on the
 RTX 5070 with ordinary FFmpeg context recreation, including split-plane
 EGL export. Direct FFmpeg NV12 downloads without the interposer also
 matched libvpx byte for byte in both directions. The hardware suite

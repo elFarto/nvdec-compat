@@ -150,6 +150,8 @@ static int add_pending_dependencies(nv_job* job, const nv_picture* pic) {
 }
 
 static void record_writer(nv_surface* target, const nv_va_context* ctx, const nv_picture* pic) {
+   nv_decode_history_set(&target->history, ctx->decoder.history);
+   target->writer_job = 0;
    target->writer_id = ctx->id;
    target->writer_codec = ctx->decoder.ops->codec;
    target->writer_sequence = ctx->decoder.sequence;
@@ -164,6 +166,7 @@ static void publish_pending(nv_job* job, nv_va_context* ctx, const nv_picture* p
       record_writer(target, ctx, pic);
       target->error = (nv_surface_error){0};
       target->content = NV_CONTENT_PENDING;
+      target->writer_job = job->id;
       target->pending_job = job->id;
       target->generation = job->target_generations[i];
       const nv_fence* decode_fence = nv_fence_valid(&job->decode_fence) ? &job->decode_fence : nv_job_target_fence(job, i);

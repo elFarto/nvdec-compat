@@ -1,4 +1,4 @@
-"""Build a two-display Profile 0 IVF with a hidden intra-only LAST reference."""
+"""Build a two-display Profile 0 IVF with a hidden resized picture."""
 import re
 import struct
 import subprocess
@@ -44,6 +44,30 @@ def build(source, reference, dest):
     width, height = struct.unpack_from("<HH", ivf, 12)
     explicit = f"000{width-1:016b}{height-1:016b}"
     shown = pack(header[:28] + explicit + header[29:], payload)
+    write_pair(dest, ivf, key, hidden, shown)
+
+
+def history(source, refresh, dest):
+    ivf, (key, first, second) = packets(source, 3)
+    assert struct.unpack_from("<HH", ivf, 12) == (128, 72)
+
+    def inter(frame, width, height, hidden):
+        header, payload = frame
+        # Non-resilient inter, LAST slot 0 supplies the size. Preserve the
+        # 8x8 grid and entropy payload while spelling out the new dimensions.
+        assert header[:10] == "1000011000" and header[10:21] == "00000001000"
+        assert header[30] == "1"
+        explicit = f"000{width-1:016b}{height-1:016b}"
+        header = header[:30] + explicit + header[31:]
+        if hidden:
+            # Clear show_frame, insert intra_only=0, optionally refresh LAST.
+            header = header[:6] + "000" + header[8:10] + f"{int(refresh):08b}" + header[18:]
+        return pack(header, payload)
+
+    write_pair(dest, ivf, key, inter(first, 124, 68, True), inter(second, 128, 72, False))
+
+
+def write_pair(dest, ivf, key, hidden, shown):
     # Group both pictures into one display packet using a VP9 superframe index.
     size_bytes = (max(len(hidden), len(shown)).bit_length() + 7) // 8
     marker = bytes([0xc1 | ((size_bytes - 1) << 3)])
@@ -56,4 +80,7 @@ def build(source, reference, dest):
 
 
 if __name__ == "__main__":
-    build(*sys.argv[1:])
+    if sys.argv[1] == "--history":
+        history(*sys.argv[2:])
+    else:
+        build(*sys.argv[1:])

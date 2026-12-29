@@ -62,6 +62,16 @@ python3 samples/va/vp9-reference.py "$tmp/hidden-384x216.ivf" "$tmp/visible-640x
 verify_stream "$tmp/larger-last.ivf" 384x216 2 nv12 nv12
 NV_TEST_VP9_SINGLE_CONTEXT=1 verify_stream "$tmp/larger-last.ivf" 384x216 2 nv12 nv12
 
+# A hidden inter picture updates context 0 even when no slot is refreshed.
+ffmpeg -nostdin -v error -f lavfi -i testsrc2=size=128x72:rate=30 -frames:v 6 \
+    -c:v libvpx-vp9 -colorspace bt470bg -threads 1 -frame-parallel 0 -auto-alt-ref 0 \
+    -lag-in-frames 0 -g 60 -f ivf "$tmp/history.ivf"
+for refresh in 0 1; do
+    input="$tmp/history-$refresh.ivf"
+    python3 samples/va/vp9-reference.py --history "$tmp/history.ivf" "$refresh" "$input"
+    verify_stream "$input" 128x72 2 nv12 nv12
+done
+
 # Split-plane export keeps the same native planes in separate DMA-BUF objects.
 ffmpeg -nostdin -v error -xerror -c:v libvpx-vp9 -i samples/compat/vp9-inter.ivf \
     -map 0:v:0 -pix_fmt nv12 -fps_mode passthrough -f rawvideo -y "$tmp/ref-split.nv12"

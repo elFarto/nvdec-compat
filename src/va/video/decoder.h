@@ -63,8 +63,8 @@ typedef struct nv_decoder_ops {
    int (*plan)(const nv_decoder* dec, const nv_picture* pic, const nv_surface_alloc* presentation, const nv_surface_alloc* display_presentation,
                nv_decode_plan* out);
    bool variable_reference_size;
-   /* Opt in only for pictures that can use a completed reconstruction
-    * without the producing context's codec state. */
+   /* Opt in to completed foreign reconstructions. The backend verifies
+    * any required codec history before submitting commands. */
    bool (*allow_foreign_references)(const nv_picture* pic);
    bool (*reference_compatible)(nv_dimensions coded, const nv_surface_alloc* target, nv_dimensions ref_coded, const nv_surface_alloc* ref);
    /* Build and queue commands. Must not wait. */
@@ -94,6 +94,7 @@ typedef struct nv_decoder_guard {
 } nv_decoder_guard;
 
 struct nv_decoder {
+   nv_decode_history* history;
    const nv_decoder_ops* ops;
    bool opened;
    void* private_data; /* backend state, owned between open and close */

@@ -251,6 +251,8 @@ static void finish_slot(nv_surface_storage** slot, nv_surface_storage* next, boo
 void nv_surface_finish_locked(nv_surface_update* update, bool commit) {
    nv_surface* surface = update->surface;
    if (commit && surface->decode != update->decode) {
+      nv_decode_history_set(&surface->history, NULL);
+      surface->writer_job = 0;
       surface->writer_id = 0;
    }
    finish_slot(&surface->decode, update->decode, commit);

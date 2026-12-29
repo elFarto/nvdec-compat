@@ -92,6 +92,14 @@ enum nv_content {
    NV_CONTENT_FAILED,
 };
 
+/* CPU-only codec history shared by surface generations. The backend embeds
+ * this header first. History must never retain a decoder or GPU resources. */
+typedef struct nv_decode_history {
+   atomic_uint refs;
+} nv_decode_history;
+
+void nv_decode_history_set(nv_decode_history** slot, nv_decode_history* history);
+
 typedef struct nv_surface {
    rm_device* dev;
    uint32_t width;
@@ -107,6 +115,8 @@ typedef struct nv_surface {
    uint64_t generation;
    uint64_t pending_job; /* job ID of the latest accepted write, 0 if retired */
    enum nv_content content;
+   nv_decode_history* history;
+   uint64_t writer_job;
    uint32_t writer_id;
    enum nv_decode_codec writer_codec; /* valid with a nonzero writer_id */
    uint32_t coded_width, coded_height; /* last reconstruction */

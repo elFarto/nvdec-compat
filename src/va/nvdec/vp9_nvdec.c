@@ -13,6 +13,7 @@
 #include "layout.h"
 #include "nvdec.h"
 #include "vp9_probs.h"
+#include "vp9_sequence.h"
 #include "video/job_worker.h"
 #include "video/vp9.h"
 
@@ -36,10 +37,6 @@ _Static_assert(sizeof(nvdec_vp9_pic_s) == 0x100, "VP9 descriptor ABI");
 _Static_assert(offsetof(nvdec_vp9_pic_s, v1) == 0xec, "VP9 extension offset");
 _Static_assert(SETUP_RESERVE >= sizeof(nvdec_vp9_pic_s) && SETUP_RESERVE > 0x108 + 4, "VP9 setup extension");
 
-enum vp9_constants {
-   VP9_CONTEXTS = 4,
-};
-
 typedef struct vp9_tile_geometry {
    uint16_t width_sb, height_sb;
 } vp9_tile_geometry;
@@ -54,26 +51,12 @@ typedef struct vp9_input {
    uint64_t setup, tiles, probs, counts, status, compressed, stream, total;
 } vp9_input;
 
-typedef struct vp9_det_state {
-   bool have_last, last_key, last_show;
-   unsigned last_width, last_height;
-   bool seg_absolute;
-   uint8_t seg_tree[7], seg_pred[3];
-   uint8_t seg_enable[8][4];
-   int16_t seg_data[8][4];
-   int8_t lf_ref[4], lf_mode[2];
-   bool seg_index, mv_index;
-   bool workspace_valid;
-   unsigned ws_width, ws_height, ws_fmax;
-   uint64_t ws_bytes;
-} vp9_det_state;
-
 typedef struct vp9_nvdec_job vp9_nvdec_job;
 
 typedef struct vp9_state {
-   nvdec_vp9EntropyProbs_t contexts[VP9_CONTEXTS];
+   vp9_sequence* sequence;
+   uint32_t retired, adapted;
    nvdec_vp9EntropyProbs_t initial;
-   vp9_det_state det;
    nv_copy_context worker_copy;
    nv_job_worker worker;
 } vp9_state;
@@ -141,35 +124,23 @@ static const vp9_det_state* vp9_visible_det(const nv_decoder* dec) {
    }
    nv_job* tail = nv_decoder_state_tail(dec);
    const vp9_state* state = dec->private_data;
-   return tail && tail->next_state ? (const vp9_det_state*)tail->next_state : &state->det;
+   return tail && tail->next_state ? (const vp9_det_state*)tail->next_state : &state->sequence->det;
 }
 
 static bool vp9_allow_foreign_references(const nv_picture* picture) {
    const nv_picture_vp9* pic = (const nv_picture_vp9*)picture;
-   return !pic->key_frame && !pic->intra_only && pic->error_resilient;
+   return !pic->key_frame && !pic->intra_only && (pic->error_resilient || (picture->refs[0] && picture->refs[0]->history));
 }
 
 static bool vp9_picture_independent(const nv_picture_vp9* pic) {
    return pic->key_frame || pic->intra_only || pic->error_resilient;
 }
 
-static bool vp9_aux_clear_plan(const nv_decoder* dec, const nv_picture_vp9* pic, const vp9_workspace* ws, bool grow,
+static void vp9_aux_clear_plan(const vp9_det_state* state, const nv_picture_vp9* pic, const vp9_workspace* ws, bool grow,
                                bool* layout_changed, bool* clear_seg) {
-   const vp9_det_state* state = vp9_visible_det(dec);
-   if (!state) {
-      return false;
-   }
-   bool layout = grow || !state->workspace_valid || state->ws_width != pic->setup.width || state->ws_height != pic->setup.height ||
-                 state->ws_fmax != ws->fmax;
-   bool seg = vp9_picture_independent(pic) || !state->have_last || pic->setup.width != state->last_width ||
-              pic->setup.height != state->last_height;
-   if (layout_changed) {
-      *layout_changed = layout;
-   }
-   if (clear_seg) {
-      *clear_seg = seg;
-   }
-   return layout || seg;
+   *layout_changed = grow || !state->workspace_valid || state->ws_width != ws->width || state->ws_height != ws->height ||
+                     state->ws_fmax != ws->fmax;
+   *clear_seg = vp9_picture_independent(pic) || !state->have_last || ws->width != state->last_width || ws->height != state->last_height;
 }
 
 static bool vp9_aux_grow_needed(const nv_decoder* dec, const vp9_workspace* ws) {
@@ -181,24 +152,34 @@ static int vp9_nvdec_open(nv_decoder* dec) {
    if (!state) {
       return -ENOMEM;
    }
+   state->sequence = calloc(1, sizeof *state->sequence);
+   if (!state->sequence) {
+      free(state);
+      return -ENOMEM;
+   }
+   atomic_init(&state->sequence->base.refs, 1);
+   atomic_init(&state->sequence->available, false);
    vp9_reset_probabilities(&state->initial);
    for (unsigned i = 0; i < VP9_CONTEXTS; ++i) {
-      state->contexts[i] = state->initial;
+      state->sequence->contexts[i] = state->initial;
    }
-   state->det.lf_ref[0] = 1;
-   state->det.lf_ref[2] = -1;
-   state->det.lf_ref[3] = -1;
+   state->sequence->det.lf_ref[0] = 1;
+   state->sequence->det.lf_ref[2] = -1;
+   state->sequence->det.lf_ref[3] = -1;
    int rc = nv_copy_init(&state->worker_copy, dec->dev);
    if (rc) {
+      free(state->sequence);
       free(state);
       return rc;
    }
    rc = nvdec_open(dec, NVC9B0_SET_APPLICATION_ID_ID_VP9);
    if (rc) {
       nv_copy_close(&state->worker_copy);
+      free(state->sequence);
       free(state);
       return rc;
    }
+   dec->history = &state->sequence->base;
    dec->private_data = state;
    return nv_job_worker_init(&state->worker, &vp9_worker_ops, state, dec->done, NVDEC_HOST_GATE);
 }
@@ -208,6 +189,7 @@ static void vp9_nvdec_close(nv_decoder* dec) {
    if (state) {
       vp9_worker_stop(dec);
       nv_job_worker_destroy(&state->worker);
+      nv_decode_history_set(&dec->history, NULL);
       free(state);
       dec->private_data = NULL;
    }
@@ -271,6 +253,7 @@ typedef struct vp9_nvdec_job {
    uint32_t compressed_bytes;
    unsigned context_idx, reset_index;
    bool key, intra_only, show_frame;
+   uint8_t refresh_slots;
    bool refresh_frame_context, frame_parallel_decoding;
    bool seg_enabled;
    bool reset_all, reset_one;
@@ -283,24 +266,24 @@ static uint8_t* vp9_job_input(nv_job* job) {
 static void vp9_worker_adapt(vp9_state* state, vp9_nvdec_job* item, const uint8_t* mem) {
    if (item->reset_all) {
       for (unsigned i = 0; i < VP9_CONTEXTS; ++i) {
-         state->contexts[i] = state->initial;
+         state->sequence->contexts[i] = state->initial;
       }
    } else if (item->reset_one) {
-      state->contexts[item->reset_index] = state->initial;
+      state->sequence->contexts[item->reset_index] = state->initial;
    }
    if (!item->refresh_frame_context) {
       return;
    }
    if (item->frame_parallel_decoding) {
-      state->contexts[item->context_idx].a = item->working.a;
+      state->sequence->contexts[item->context_idx].a = item->working.a;
       return;
    }
-   nvdec_vp9EntropyProbs_t adapted = state->contexts[item->context_idx];
+   nvdec_vp9EntropyProbs_t adapted = state->sequence->contexts[item->context_idx];
    vp9_adapt_probabilities(&adapted, (const void*)(mem + item->counts_offset), &item->desc);
    if (item->key || item->intra_only) {
       memcpy(&adapted.a, &item->working.a, offsetof(nvdec_vp9AdaptiveEntropyProbs_t, probCoeffs));
    }
-   state->contexts[item->context_idx] = adapted;
+   state->sequence->contexts[item->context_idx] = adapted;
 }
 
 static int vp9_worker_clear(vp9_state* state, vp9_nvdec_job* item) {
@@ -334,7 +317,7 @@ static int vp9_worker_prepare(void* context, nv_job* job) {
       return -ECANCELED;
    }
    nvdec_vp9EntropyProbs_t contexts[VP9_CONTEXTS];
-   memcpy(contexts, state->contexts, sizeof contexts);
+   memcpy(contexts, state->sequence->contexts, sizeof contexts);
    if (item->reset_all) {
       for (unsigned i = 0; i < VP9_CONTEXTS; ++i) {
          contexts[i] = state->initial;
@@ -365,7 +348,11 @@ static int vp9_worker_finish(void* context, nv_job* job, int prepare_error) {
    vp9_nvdec_job* item = job ? job->backend : NULL;
    int wait_rc = nv_job_worker_wait(&state->worker, &job->decode_fence);
    if (wait_rc == -ECANCELED) {
-      return -ECANCELED;
+      /* A normal drain can stop the worker just after the last fence. */
+      wait_rc = nv_fence_wait(&job->decode_fence, 0);
+      if (wait_rc) {
+         return -ECANCELED;
+      }
    }
    if (wait_rc == 0 && !prepare_error && item) {
       uint8_t* mem = vp9_job_input(job);
@@ -376,6 +363,9 @@ static int vp9_worker_finish(void* context, nv_job* job, int prepare_error) {
          };
          if (nvdec_check_status(&check) == 0) {
             vp9_worker_adapt(state, item, mem);
+            if (item->key || state->adapted + 1 == item->item.gate_value) {
+               state->adapted = item->item.gate_value;
+            }
          }
       }
    }
@@ -411,11 +401,20 @@ static void vp9_nvdec_job_queued(nv_decoder* dec, nv_job* job) {
    if (!state || !state_job) {
       return;
    }
+   for (unsigned i = 0; i < 8; ++i) {
+      if (state_job->refresh_slots & (1u << i)) {
+         state->sequence->slots[i] = job->id;
+      }
+   }
    nv_job_worker_queued(&state->worker, &state_job->item, job);
 }
 
 static void vp9_nvdec_drain_worker(nv_decoder* dec) {
+   vp9_state* state = dec->private_data;
    vp9_worker_stop(dec);
+   if (state && !dec->failed && dec->sequence && state->retired == dec->sequence && state->adapted == dec->sequence) {
+      atomic_store(&state->sequence->available, true);
+   }
 }
 
 static int vp9_nvdec_retire(nv_decoder* dec, nv_job* job) {
@@ -443,7 +442,10 @@ static int vp9_nvdec_retire(nv_decoder* dec, nv_job* job) {
    if (!state) {
       return -EINVAL;
    }
-   state->det = state_job->det;
+   state->sequence->det = state_job->det;
+   if (state_job->key || state->retired + 1 == state_job->item.gate_value) {
+      state->retired = state_job->item.gate_value;
+   }
    return 0;
 }
 
@@ -476,7 +478,8 @@ static int vp9_bind_image(const nv_image_view* view, uint32_t fourcc, unsigned b
    return 0;
 }
 
-static int vp9_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv_bindings* bindings, nv_job* job) {
+static int vp9_submit(nv_decoder* dec, const nv_picture* picture, const nv_bindings* bindings, nv_job* job,
+                      const vp9_det_state* visible) {
    vp9_state* state = dec->private_data;
    const nv_picture_vp9* pic = (const nv_picture_vp9*)picture;
    const nv_bitstream* stream = &picture->stream;
@@ -502,6 +505,9 @@ static int vp9_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
       if (intra) {
          refs[i] = target;
       } else {
+         if (!picture->refs[i] || pic->ref_idx[i] >= 8) {
+            return -EINVAL;
+         }
          bind_rc = vp9_bind_image(&bindings->refs[i], fourcc, bytes_per_sample, &refs[i]);
          if (bind_rc) {
             return bind_rc;
@@ -509,7 +515,6 @@ static int vp9_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
       }
    }
 
-   const vp9_det_state* visible = vp9_visible_det(dec);
    nv_job* tail = nv_decoder_state_tail(dec);
 
    vp9_workspace ws;
@@ -523,7 +528,7 @@ static int vp9_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
    }
    nv_decoder_aux_pin(dec, job);
    bool layout_changed = false, clear_seg = false;
-   (void)vp9_aux_clear_plan(dec, pic, &ws, grow, &layout_changed, &clear_seg);
+   vp9_aux_clear_plan(visible, pic, &ws, grow, &layout_changed, &clear_seg);
    uint64_t aux_va = dec->aux->gpu.va;
    uint64_t clear_address = 0, clear_bytes = 0;
    if (layout_changed) {
@@ -739,6 +744,7 @@ static int vp9_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
    state_job->clear_bytes = clear_bytes;
    state_job->compressed_bytes = pic->first_partition_size;
    state_job->context_idx = context_idx;
+   state_job->refresh_slots = key ? 0xff : pic->refresh_frame_flags;
    state_job->key = key;
    state_job->intra_only = pic->intra_only;
    state_job->show_frame = pic->show_frame;
@@ -758,6 +764,72 @@ static int vp9_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
    rc = nvdec_submit_with_host_gate(dec, &writer, bindings, job);
    if (!rc) {
       nv_decoder_state_tail_set(dec, job);
+   }
+   return rc;
+}
+
+static bool vp9_slots_match(const vp9_sequence* sequence, const nv_picture_vp9* pic) {
+   for (unsigned i = 0; i < 3; ++i) {
+      const nv_surface* ref = pic->base.refs[i];
+      if (!ref || !ref->writer_job || pic->ref_idx[i] >= 8 || sequence->slots[pic->ref_idx[i]] != ref->writer_job) {
+         return false;
+      }
+   }
+   return true;
+}
+
+vp9_sequence* vp9_sequence_claim(const nv_picture_vp9* pic) {
+   const nv_surface* last = pic->base.refs[0];
+   vp9_sequence* sequence = last ? (vp9_sequence*)last->history : NULL;
+   if (!sequence || !pic->base.refs[1] || !pic->base.refs[2] || pic->base.refs[1]->history != &sequence->base ||
+       pic->base.refs[2]->history != &sequence->base || !atomic_exchange(&sequence->available, false)) {
+      return NULL;
+   }
+   /* Same-size continuation would also need the producer's GPU MV and
+    * segmentation maps. A resize already invalidates both. */
+   if (!vp9_slots_match(sequence, pic) ||
+       (sequence->det.last_width == pic->setup.width && sequence->det.last_height == pic->setup.height)) {
+      atomic_store(&sequence->available, true);
+      return NULL;
+   }
+   return sequence;
+}
+
+static int vp9_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv_bindings* bindings, nv_job* job) {
+   vp9_state* state = dec->private_data;
+   const nv_picture_vp9* pic = (const nv_picture_vp9*)picture;
+   if (!state || (!dec->sequence && pic->intra_only && !pic->key_frame && !pic->error_resilient && pic->reset_frame_context != 3)) {
+      return -EINVAL;
+   }
+   bool independent = vp9_picture_independent(pic);
+   if (dec->sequence && !independent && !vp9_slots_match(state->sequence, pic)) {
+      return -EINVAL;
+   }
+   if (independent || dec->sequence) {
+      int rc = vp9_submit(dec, picture, bindings, job, vp9_visible_det(dec));
+      if (!rc && pic->error_resilient && !pic->key_frame && !pic->intra_only) {
+         /* A reset can start with foreign pixels. Remember the selected
+          * slots before job_queued applies this picture's refresh mask. */
+         for (unsigned i = 0; i < 3; ++i) {
+            state->sequence->slots[pic->ref_idx[i]] = picture->refs[i]->writer_job;
+         }
+      }
+      return rc;
+   }
+
+   /* A hidden picture may have adapted entropy without refreshing any
+    * reference slot. Use the sequence after its final worker has drained. */
+   vp9_sequence* sequence = vp9_sequence_claim(pic);
+   if (!sequence) {
+      return -EINVAL;
+   }
+   int rc = vp9_submit(dec, picture, bindings, job, &sequence->det);
+   if (!rc) {
+      /* The worker sees this pointer only after job_queued. */
+      nv_decode_history_set(&dec->history, &sequence->base);
+      state->sequence = sequence;
+   } else if (!job->gpu_queued && !dec->failed) {
+      atomic_store(&sequence->available, true);
    }
    return rc;
 }

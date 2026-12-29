@@ -376,7 +376,22 @@ void surface_unref(nv_surface* surface) {
    surface_storage_unref(surface->decode);
    surface_storage_unref(surface->display);
    surface_storage_unref(surface->presentation);
+   nv_decode_history_set(&surface->history, NULL);
    free(surface->modifiers);
    pthread_mutex_destroy(&surface->lock);
    free(surface);
+}
+
+void nv_decode_history_set(nv_decode_history** slot, nv_decode_history* history) {
+   nv_decode_history* old = *slot;
+   if (old == history) {
+      return;
+   }
+   if (history) {
+      atomic_fetch_add_explicit(&history->refs, 1, memory_order_relaxed);
+   }
+   *slot = history;
+   if (old && atomic_fetch_sub_explicit(&old->refs, 1, memory_order_acq_rel) == 1) {
+      free(old);
+   }
 }
