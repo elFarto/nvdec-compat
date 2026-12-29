@@ -37,6 +37,7 @@ typedef struct nv_image_view {
    uint64_t va;
    uint64_t size;
    const nv_layout* layout;
+   nv_dimensions coded; /* Picture bindings only, independent of allocation padding. */
 } nv_image_view;
 
 typedef struct nv_rect {

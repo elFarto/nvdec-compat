@@ -470,13 +470,11 @@ static int vp9_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
    uint64_t refs[3] = {bindings->target.va, bindings->target.va, bindings->target.va};
    if (!intra) {
       for (unsigned i = 0; i < 3; ++i) {
-         if (!bindings->refs[i].size || !bindings->refs[i].va) {
+         const nv_image_view* ref = &bindings->refs[i];
+         if (!ref->size || !ref->va || !ref->coded.width || !ref->coded.height || ref->coded.width > UINT16_MAX || ref->coded.height > UINT16_MAX) {
             return -EINVAL;
          }
-         refs[i] = bindings->refs[i].va;
-      }
-      if (!pic->ref_width[0] || !pic->ref_width[1] || !pic->ref_width[2] || !pic->ref_height[0] || !pic->ref_height[1] || !pic->ref_height[2]) {
-         return -EINVAL;
+         refs[i] = ref->va;
       }
    }
 
@@ -562,12 +560,12 @@ static int vp9_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
    desc.comp_fixed_ref = 0;
    desc.comp_var_ref[0] = desc.comp_var_ref[1] = 0;
    if (!intra) {
-      desc.ref0_width = pic->ref_width[0];
-      desc.ref0_height = pic->ref_height[0];
-      desc.ref1_width = pic->ref_width[1];
-      desc.ref1_height = pic->ref_height[1];
-      desc.ref2_width = pic->ref_width[2];
-      desc.ref2_height = pic->ref_height[2];
+      desc.ref0_width = (uint16_t)bindings->refs[0].coded.width;
+      desc.ref0_height = (uint16_t)bindings->refs[0].coded.height;
+      desc.ref1_width = (uint16_t)bindings->refs[1].coded.width;
+      desc.ref1_height = (uint16_t)bindings->refs[1].coded.height;
+      desc.ref2_width = (uint16_t)bindings->refs[2].coded.width;
+      desc.ref2_height = (uint16_t)bindings->refs[2].coded.height;
       unsigned short stride = (unsigned short)(y->pitch / bytes_per_sample);
       desc.ref0_stride[0] = desc.ref0_stride[1] = stride;
       desc.ref1_stride[0] = desc.ref1_stride[1] = stride;

@@ -55,7 +55,6 @@ typedef struct av1_state_entry {
    uint32_t last_used;
    uint16_t order_hint;
    uint16_t ref_hints[NV_AV1_REFS_PER_FRAME];
-   uint16_t upscaled_width, upscaled_height;
    unsigned coded_mi_cols, coded_mi_rows;
    uint64_t mv_size, seg_size;
 } av1_state_entry;
@@ -479,12 +478,14 @@ static int av1_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
             return -EINVAL;
          }
          const nv_surface* surface = picture->refs[slot];
-         if (!surface || !bindings->refs[slot].size || !bindings->refs[slot].va ||
-             av1_view_layout(&bindings->refs[slot], fourcc, bytes_per_sample, &ref_strides[i], &ref_uv_offsets[i])) {
+         const nv_image_view* view = &bindings->refs[slot];
+         if (!surface || !view->size || !view->va || !view->coded.width || !view->coded.height ||
+             view->coded.width > UINT16_MAX || view->coded.height > UINT16_MAX ||
+             av1_view_layout(view, fourcc, bytes_per_sample, &ref_strides[i], &ref_uv_offsets[i])) {
             return -EINVAL;
          }
          av1_state_entry* entry = state_find(&next, surface->writer_sequence);
-         if (!entry || !entry->upscaled_width || !entry->upscaled_height) {
+         if (!entry) {
             return -EINVAL;
          }
          active[i] = entry;
@@ -643,14 +644,15 @@ static int av1_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
          int ref_to_cur = relative_distance(ref->order_hint, pic->order_hint, bits);
          /* Reference surfaces store their upscaled size. Predict from that
           * size into the current coded size before upscaling this frame. */
-         uint64_t x_fp = ((uint64_t)ref->upscaled_width * REF_SCALE_ONE + coded_width / 2) / coded_width;
-         uint64_t y_fp = ((uint64_t)ref->upscaled_height * REF_SCALE_ONE + height / 2) / height;
+         const nv_dimensions size = bindings->refs[pic->ref_frame_idx[i]].coded;
+         uint64_t x_fp = ((uint64_t)size.width * REF_SCALE_ONE + coded_width / 2) / coded_width;
+         uint64_t y_fp = ((uint64_t)size.height * REF_SCALE_ONE + height / 2) / height;
          if (!x_fp || !y_fp || x_fp > INT16_MAX || y_fp > INT16_MAX) {
             return -EINVAL;
          }
          desc.ref_frame[i].info = desc.current_frame;
-         desc.ref_frame[i].info.width = ref->upscaled_width;
-         desc.ref_frame[i].info.height = ref->upscaled_height;
+         desc.ref_frame[i].info.width = (uint16_t)size.width;
+         desc.ref_frame[i].info.height = (uint16_t)size.height;
          desc.ref_frame[i].info.stride[0] = desc.ref_frame[i].info.stride[1] = ref_strides[i];
          desc.ref_frame[i].sf = (scale_factors_reference_s){(short)x_fp, (short)y_fp};
          desc.ref_scaling_enable |= x_fp != REF_SCALE_ONE || y_fp != REF_SCALE_ONE;
@@ -857,8 +859,6 @@ static int av1_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
        .sequence = target_sequence,
        .last_used = ++next.use_counter,
        .order_hint = pic->order_hint,
-       .upscaled_width = (uint16_t)upscaled_width,
-       .upscaled_height = (uint16_t)height,
        .coded_mi_cols = current_mi_cols,
        .coded_mi_rows = current_mi_rows,
        .mv_size = al.mv_size,

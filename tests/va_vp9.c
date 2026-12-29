@@ -253,10 +253,8 @@ int main(void) {
    bad.reference_frames[1] = ids[1];
    bad.reference_frames[2] = ids[2];
    CHECK(send_buffer(&ctx, VAPictureParameterBufferType, &bad, sizeof bad, 1) == VA_STATUS_SUCCESS);
-   nv_picture_vp9* hw = (nv_picture_vp9*)ctx.picture;
    CHECK(ctx.picture->refs[VP9_REF_LAST] && ctx.picture->refs[VP9_REF_GOLDEN] && ctx.picture->refs[VP9_REF_ALTREF]);
    CHECK(ctx.picture->refs[VP9_REF_LAST] != ctx.picture->refs[VP9_REF_ALTREF]);
-   CHECK(hw->ref_width[0] == 640 && hw->ref_height[0] == 360);
    release_picture(ctx.picture);
 
    /* Slice validation and a mismatched uncompressed header. */

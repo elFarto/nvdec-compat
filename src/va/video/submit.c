@@ -1,10 +1,11 @@
 #include "submit.h"
 
-static nv_image_view image_view(const nv_surface_storage* storage) {
+static nv_image_view image_view(const nv_surface_storage* storage, nv_dimensions coded) {
    return (nv_image_view){
        .va = storage->objects[0].gpu.va,
        .size = storage->spec.layout.allocation_size,
        .layout = &storage->spec.layout,
+       .coded = coded,
    };
 }
 
@@ -32,18 +33,19 @@ int nv_prepare_picture_locked(const nv_presentation_policy* policy, const nv_dec
    *bindings = (nv_bindings){
        .output = plan.output,
        .clean_output = plan.clean_output,
-       .target = image_view(update->target.decode),
-       .presentation = image_view(visible->presentation),
+       .target = image_view(update->target.decode, pic->coded),
+       .presentation = image_view(visible->presentation, pic->coded),
    };
    if (visible->display) {
-      bindings->display = image_view(visible->display);
+      bindings->display = image_view(visible->display, pic->coded);
    }
    if (pic->display_target) {
-      bindings->clean_presentation = image_view(update->target.presentation);
+      bindings->clean_presentation = image_view(update->target.presentation, pic->coded);
    }
    for (unsigned i = 0; i < NV_MAX_REFERENCES; ++i) {
-      if (pic->refs[i]) {
-         bindings->refs[i] = image_view(pic->refs[i]->decode);
+      const nv_surface* ref = pic->refs[i];
+      if (ref) {
+         bindings->refs[i] = image_view(ref->decode, (nv_dimensions){ref->coded_width, ref->coded_height});
       }
    }
    return 0;

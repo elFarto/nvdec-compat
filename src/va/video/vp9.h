@@ -29,7 +29,6 @@ typedef struct nv_picture_vp9 {
    uint8_t lf_ref_update[4], lf_mode_update[2];
    int8_t lf_ref_delta[4], lf_mode_delta[2];
    uint32_t header_size, first_partition_size, tile_offset, frame_size;
-   uint16_t ref_width[3], ref_height[3];
 } nv_picture_vp9;
 
 #endif

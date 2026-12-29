@@ -133,8 +133,6 @@ static VAStatus parameters(nv_va_context* ctx, const VADecPictureParameterBuffer
       }
       for (unsigned i = 0; i < 3; ++i) {
          pic->base.refs[i] = refs[i];
-         pic->ref_width[i] = (uint16_t)(refs[i]->coded_width ? refs[i]->coded_width : width);
-         pic->ref_height[i] = (uint16_t)(refs[i]->coded_height ? refs[i]->coded_height : height);
       }
    }
    adapter->params = *va;

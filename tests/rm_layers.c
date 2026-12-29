@@ -1713,6 +1713,11 @@ static int test_decode_plans(void)
     CHECK(picture_plan.output == NV_OUTPUT_COPY);
     CHECK(picture_plan.target.reconstruction.layout.height == mixed_desc.height);
     CHECK(nv_layout_same_geometry(&picture_plan.target.reconstruction.layout, &mixed_presentation->spec.layout));
+    CHECK_RC(prepare_and_commit(&policy, &dec, &pic, &bindings));
+    CHECK(bindings.target.coded.width == pic.coded.width && bindings.target.coded.height == pic.coded.height);
+    CHECK(bindings.presentation.coded.width == pic.coded.width && bindings.presentation.coded.height == pic.coded.height);
+    CHECK(bindings.refs[0].coded.width == mixed_ref.coded_width && bindings.refs[0].coded.height == mixed_ref.coded_height);
+    CHECK(!bindings.refs[1].coded.width && !bindings.refs[1].coded.height);
     pic.refs[0] = NULL;
     pthread_mutex_unlock(&pic.target->lock);
     surface_unref(pic.target);
