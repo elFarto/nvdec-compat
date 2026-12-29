@@ -532,22 +532,8 @@ int main(int argc, char **argv)
     if (rc)
         return fail("rm_open", rc);
 
-    rm_capabilities caps = {0};
-    rc = rm_gpu_query_capabilities(dev, &caps);
-    if (rc) {
-        rm_close(dev);
-        return fail("query capabilities", rc);
-    }
-    bool have_msppp = false, have_ppp = false;
-    for (uint32_t i = 0; i < caps.class_count; ++i)
-        if (caps.classes[i] == GF100_MSPPP)
-            have_msppp = true;
-    for (uint32_t i = 0; i < caps.engine_count; ++i)
-        if (caps.engines[i] == ENGINE_PPP)
-            have_ppp = true;
-    printf("class 0x90b3 %s, engine 0x20 (PPP) %s\n",
-           have_msppp ? "present" : "MISSING", have_ppp ? "present" : "MISSING");
-    if (!have_msppp || !have_ppp) {
+    if (dev->profile.presentation_class != GF100_MSPPP || dev->profile.presentation_engine != ENGINE_PPP) {
+        fprintf(stderr, "MSPPP class 0x90b3 unavailable on PPP\n");
         rm_close(dev);
         return 1;
     }

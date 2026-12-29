@@ -543,7 +543,6 @@ static void set_test_profiles(nv_driver *drv, uint32_t max_width,
 static void test_pool(rm_device *dev)
 {
     nv_va_surface_pool pool = {0};
-    dev->profile.kind = RM_PROFILE_PASCAL;
     dev->profile.decoder = 0xc2b0;
     dev->card.gpu_id = 1;
     nv_drm_device_info info = {
@@ -666,7 +665,6 @@ static void test_pool(rm_device *dev)
 static void test_policy_usage(rm_device *dev)
 {
     nv_va_surface_pool pool = {0};
-    dev->profile.kind = RM_PROFILE_PASCAL;
     dev->profile.decoder = 0xc2b0;
     dev->profile.reconstruction_class = 0;
     dev->card.gpu_id = 1;
@@ -757,22 +755,21 @@ static void test_nv12_presentation(rm_device *dev)
     nv_presentation_policy policy;
     nv_surface_alloc spec;
     const struct {
-        enum rm_profile_kind profile;
+        bool split_decoder;
         nv_presentation_mode mode;
         enum rm_memory_kind memory;
         bool tiled;
     } cases[] = {
-        { RM_PROFILE_KEPLER, NV_PRESENTATION_SAME_GPU, RM_MEMORY_KIND_LOCAL, true },
-        { RM_PROFILE_KEPLER, NV_PRESENTATION_OTHER_NVIDIA, RM_MEMORY_KIND_SYSTEM, true },
-        { RM_PROFILE_KEPLER, NV_PRESENTATION_FOREIGN, RM_MEMORY_KIND_SHARED, false },
-        { RM_PROFILE_PASCAL, NV_PRESENTATION_SAME_GPU, RM_MEMORY_KIND_LOCAL, true },
-        { RM_PROFILE_PASCAL, NV_PRESENTATION_OTHER_NVIDIA, RM_MEMORY_KIND_SYSTEM, true },
-        { RM_PROFILE_PASCAL, NV_PRESENTATION_FOREIGN, RM_MEMORY_KIND_SHARED, false },
+        { true, NV_PRESENTATION_SAME_GPU, RM_MEMORY_KIND_LOCAL, true },
+        { true, NV_PRESENTATION_OTHER_NVIDIA, RM_MEMORY_KIND_SYSTEM, true },
+        { true, NV_PRESENTATION_FOREIGN, RM_MEMORY_KIND_SHARED, false },
+        { false, NV_PRESENTATION_SAME_GPU, RM_MEMORY_KIND_LOCAL, true },
+        { false, NV_PRESENTATION_OTHER_NVIDIA, RM_MEMORY_KIND_SYSTEM, true },
+        { false, NV_PRESENTATION_FOREIGN, RM_MEMORY_KIND_SHARED, false },
     };
     for (unsigned i = 0; i < sizeof cases / sizeof *cases; ++i) {
-        dev->profile.kind = cases[i].profile;
-        dev->profile.reconstruction_class = cases[i].profile == RM_PROFILE_KEPLER ? GK104_MSPDEC : 0;
-        dev->profile.presentation_class = cases[i].profile == RM_PROFILE_KEPLER ? GF100_MSPPP : 0;
+        dev->profile.reconstruction_class = cases[i].split_decoder ? GK104_MSPDEC : 0;
+        dev->profile.presentation_class = cases[i].split_decoder ? GF100_MSPPP : 0;
         nv_presentation_mode mode = cases[i].mode;
         info.gpu_id = mode == NV_PRESENTATION_SAME_GPU ? 1 : 2;
         nv_presentation_init(&policy, dev, mode,
@@ -824,12 +821,10 @@ static void test_nv12_presentation(rm_device *dev)
     }
 
     info.gpu_id = 1;
-    dev->profile.kind = RM_PROFILE_KEPLER;
     dev->profile.reconstruction_class = GK104_MSPDEC;
     dev->profile.presentation_class = 0;
     nv_presentation_init(&policy, dev, NV_PRESENTATION_SAME_GPU, &info, false);
     CHECK(policy.default_modifier == DRM_FORMAT_MOD_LINEAR);
-    dev->profile.kind = RM_PROFILE_PASCAL;
     dev->profile.reconstruction_class = 0;
     dev->profile.copy_class = 0;
     nv_presentation_init(&policy, dev, NV_PRESENTATION_FOREIGN, NULL, false);

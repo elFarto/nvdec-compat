@@ -79,10 +79,6 @@ _Static_assert(DRF_DEF(A0B5, _LAUNCH_DMA, _REMAP_ENABLE, _TRUE) == DRF_DEF(C1B5,
                        DRF_DEF(CAB5, _LAUNCH_DMA, _MULTI_LINE_ENABLE, _FALSE),
                "copy launch fields");
 
-bool nv_copy_class_supported(uint32_t copy_class) {
-   return copy_class == KEPLER_DMA_COPY_A || copy_class == PASCAL_DMA_COPY_B || copy_class == BLACKWELL_DMA_COPY_B;
-}
-
 bool nv_copy_supports_semiplanar(const rm_profile* profile, const nv_surface_alloc* dst) {
    if (!profile || !dst || !nv_copy_class_supported(profile->copy_class) || !nv_format_is_yuv_semiplanar(dst->layout.fourcc) ||
        (dst->placement.kind != RM_MEMORY_KIND_LOCAL && dst->placement.kind != RM_MEMORY_KIND_SYSTEM && dst->placement.kind != RM_MEMORY_KIND_SHARED)) {

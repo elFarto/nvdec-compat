@@ -325,7 +325,11 @@ To test and trace only `/dev/nvidia1`, use the following command.
 ```
 
 `report.txt` contains the GPU names, PCI addresses, RM device instances,
-supported RM classes and driver/build versions from `rmtrace-info`. The tracer matches CUDA devices by
+architecture IDs and driver/build versions from `rmtrace-info`. Run
+`./build/rmtrace-info --minor 0` to inspect the global RM class list, classes
+advertised by each engine and raw NVDEC capability bytes. The
+`NV50_MEMORY_VIRTUAL` line reports class advertisement only. The tool does
+not attempt a virtual allocation or mapping. The tracer matches CUDA devices by
 PCI address and checks the GPU behind the captured decoder commands. It
 respects `CUDA_VISIBLE_DEVICES`. A hidden, ambiguous or mismatched GPU makes
 the batch `INCOMPLETE`. Check `capture.txt` and `cuda-devices.txt` in the

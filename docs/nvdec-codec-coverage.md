@@ -7,6 +7,10 @@ This inventory covers the Linux desktop decode paths and records the state of th
 The verification baseline is GeForce RTX 5070 (GB205), Linux driver 615.78.08, decoder class CFB0, NVDEC0. Generated decode fixtures use 640×360 display output. The VC-1 FATE fixture uses 320×240. Generated fixture names match the [sample generator](../samples/gencompat.sh) and the VA check scripts under `tests/`. For precision and DRM layout, see the [surface matrix](nvdec-surfaces.md).
 A separate [284×160 native EGL sweep](nvdec-small-surfaces.md) tests shared luma and chroma modifiers across all nine implemented codecs, including the 80-row chroma boundary and an outstanding VP9 10-bit inter-frame mismatch.
 
+[Engine selection](rm-portability.md#engine-selection-at-startup) matches
+classes per engine. VA profile advertising also checks the selected decoder
+instance’s capabilities, backend support and output formats.
+
 ## Codec and profile inventory
 
 | Codec | NVDEC / NVDECODE published scope | NVIDIA VDPAU 615.78.08 profile scope | Direct status |

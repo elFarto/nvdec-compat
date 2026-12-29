@@ -15,28 +15,6 @@
 #include "log.h"
 #include "submit.h"
 
-static const char* profile_name(enum rm_profile_kind kind) {
-   switch (kind) {
-      case RM_PROFILE_KEPLER:
-         return "kepler";
-      case RM_PROFILE_PASCAL:
-         return "pascal";
-      case RM_PROFILE_VOLTA:
-         return "volta";
-      case RM_PROFILE_TURING:
-         return "turing";
-      case RM_PROFILE_AMPERE:
-         return "ampere";
-      case RM_PROFILE_HOPPER:
-         return "hopper";
-      case RM_PROFILE_BLACKWELL:
-         return "blackwell";
-      case RM_PROFILE_NONE:
-      default:
-         return "none";
-   }
-}
-
 static void log_gpu_selection_error(int rc, const char* nvd_gpu, const nv_drm_device_info* drm_info) {
    if (nvd_gpu) {
       switch (rc) {
@@ -206,8 +184,12 @@ int nv_driver_open(VADriverContextP ctx, nv_driver** out) {
       return rc;
    }
 
-   NV_LOG(NV_LOG_INFO, "opened gpu_id 0x%x: profile %s, decoder 0x%x, VP%u, driver %u; presentation %s",
-          selection.card->gpu_id, profile_name(rm->profile.kind), rm->profile.decoder, decode_caps.version, rm->driver.major,
+   NV_LOG(NV_LOG_DEBUG, "arch %#x implementation %#x FIFO %#x USERMODE %#x, engine/class: decode %#x/%#x copy %#x/%#x reconstruction %#x/%#x presentation %#x/%#x",
+          rm->profile.architecture, rm->profile.implementation, rm->profile.fifo, rm->profile.usermode,
+          rm->profile.engine, rm->profile.decoder, rm->profile.copy_engine, rm->profile.copy_class, rm->profile.reconstruction_engine,
+          rm->profile.reconstruction_class, rm->profile.presentation_engine, rm->profile.presentation_class);
+   NV_LOG(NV_LOG_INFO, "opened gpu_id 0x%x: FIFO %#x, decoder 0x%x, VP%u, driver %u; presentation %s",
+          selection.card->gpu_id, rm->profile.fifo, rm->profile.decoder, decode_caps.version, rm->driver.major,
           nv_presentation_mode_name(selection.presentation));
    if (rm->unified_memory) {
       NV_LOG(NV_LOG_INFO, "unified memory GPU: local allocations use system memory%s", rm->fully_coherent ? " (fully coherent)" : "");

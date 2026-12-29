@@ -413,28 +413,32 @@ from the table above or the separate R470 path. Other branches remain
 inventory-only for direct submission; the tracer can still capture another
 client's calls.
 
-[Profile selection](../src/va/rm/profile.c) handles GK104 on R470 separately.
-On modern profiles it checks for NVDEC0 and takes the first complete row
-below. GPU model and chip IDs are informational.
+### Engine selection at startup
 
-| FIFO | USERMODE | Decoder | Submission | Codec suite |
-| --- | --- | --- | --- | --- |
-| CA6F | C661 required | CFB0 | Token | Full |
-| C56F | C361 required | C7B0 | Token | Full |
-| C06F | None required | C2B0 | GPPut | Common |
+[RM discovery](../src/va/rm/profile.c) reads the device class list for
+[FIFO and USERMODE selection](../src/va/rm/backend.c). It enumerates the
+engines and queries `NV2080_CTRL_CMD_GPU_GET_ENGINE_CLASSLIST` for each one.
+Architecture and implementation IDs appear in debug logs only.
 
-The historical common suite covered MPEG-2, MPEG-4 Part 2, H.264, HEVC,
-VC-1 and 8-bit VP9. The full suite added VP8, AV1 and high-bit-depth VP9.
-The C06F path also enabled the optional copy test when C1B5 and COPY0 were
-present. In the current driver, profile format lists and decoding backends
-filter the advertised VA profiles from hardware capabilities.
+The [backend class tables](../src/va/nvdec/classes.c) give the preference
+order for decoder and copy classes independently. For each class the driver
+chooses the lowest matching instance. The selected decoder instance supplies
+both the NVDEC capability bytes and the engine allocation parameter. A failed
+engine class query leaves that engine unavailable. Copy is optional.
 
-To add a branch, compare the ABI layouts below and update
-`rm_channel_abi_for_branch`. To add a hardware path, verify its FIFO,
-USERMODE, decoder methods and picture descriptors against a trace before
-adding a row to `profile_paths`. Test each independently in `tests/rm_layers.c`.
-A matching profile allows testing. Only the hardware runs listed in the
-[README](../README.md#gpu-support) count as verified.
+Engine type `0x13` is both BSP and NVDEC0. Class `95B1` requires a separate
+VP engine with `95B2`. The VA backend also needs PPP with `90B3` for display.
+The following bindings were observed with `rmtrace-info` and the driver.
+
+| GPU | Driver | FIFO | Decode | Reconstruction | Presentation | Copy |
+|---|---|---|---|---|---|---|
+| GTX 760 | 470.256.02 | A06F | BSP 95B1 | VP 95B2 | PPP 90B3 | COPY1 A0B5 |
+| GTX 1060 | 470.256.02 | C06F | NVDEC0 C2B0 | — | — | COPY0 C1B5 |
+| RTX 5070 | 620.85.02 | CA6F | NVDEC0 CFB0 | — | — | COPY0 CAB5 |
+
+To add a class, verify its methods and descriptor against a trace and extend
+the corresponding table. Exercise mixed class sets in `tests/rm_layers.c`
+and check the displayed pixels on hardware before claiming codec coverage.
 
 ### VA-API profile coverage
 

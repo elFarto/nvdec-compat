@@ -31,20 +31,7 @@ bool nvdec_probe_nv12(const rm_profile* profile, bool cross_gpu) {
    if (!rm_profile_supports_fourcc(profile, DRM_FORMAT_NV12) || profile->reconstruction_class || (cross_gpu && !nv_copy_class_supported(profile->copy_class))) {
       return false;
    }
-   switch (profile->decoder) {
-      case NVC1B0_VIDEO_DECODER:
-      case NVC2B0_VIDEO_DECODER:
-      case NVC3B0_VIDEO_DECODER:
-      case NVC4B0_VIDEO_DECODER:
-      case NVC6B0_VIDEO_DECODER:
-      case NVC7B0_VIDEO_DECODER:
-      case NVC9B0_VIDEO_DECODER:
-      case NVB8B0_VIDEO_DECODER:
-      case NVCFB0_VIDEO_DECODER:
-         return true;
-      default:
-         return false;
-   }
+   return nvdec_class_supported(profile->decoder);
 }
 
 static bool direct_references_compatible(const nv_decoder* dec, const nv_picture* pic, const nv_surface_alloc* dst) {

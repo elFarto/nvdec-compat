@@ -3,6 +3,7 @@
 #include "h264_nvdec.h"
 #include "layout.h"
 #include "nvdec.h"
+#include "rm/video_classes.h"
 
 #include <drm_fourcc.h>
 #include <errno.h>
@@ -564,7 +565,7 @@ static int h264_new_decode(nv_decoder* dec, const nv_picture* picture, const nv_
 
 static bool h264_new_probe(const rm_profile* profile, bool cross_gpu)
 {
-   return profile && profile->kind == RM_PROFILE_BLACKWELL && nvdec_probe_nv12(profile, cross_gpu);
+   return profile && profile->decoder == NVCFB0_VIDEO_DECODER && nvdec_probe_nv12(profile, cross_gpu);
 }
 
 const nv_decoder_ops nv_h264_new_nvdec_ops = {

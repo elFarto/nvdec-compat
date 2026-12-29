@@ -34,7 +34,8 @@ typedef struct rm_channel_ops {
    uint32_t reconstruction_watchdog;
 } rm_channel_ops;
 
-const rm_channel_ops* rm_channel_ops_select(enum rm_profile_kind kind);
+bool rm_channel_select(const rm_capabilities* caps, rm_profile* out);
+const rm_channel_ops* rm_channel_ops_select(uint32_t fifo);
 
 typedef struct nv_channel_desc {
    uint32_t engine_type; /* 0: select from the device profile */

@@ -99,7 +99,11 @@ int main(void)
         .architecture = 0xe0, .implementation = 4,
         .classes = { KEPLER_CHANNEL_GPFIFO_A, GK104_MSVLD, GK104_MSPDEC, GF100_MSPPP },
         .class_count = 4,
-        .engines = { NV2080_ENGINE_TYPE_BSP, NV2080_ENGINE_TYPE_VP, NV2080_ENGINE_TYPE_PPP },
+        .engines = {
+            { NV2080_ENGINE_TYPE_BSP, 1, { GK104_MSVLD } },
+            { NV2080_ENGINE_TYPE_VP, 1, { GK104_MSPDEC } },
+            { NV2080_ENGINE_TYPE_PPP, 1, { GF100_MSPPP } },
+        },
         .engine_count = 2,
     };
     CHECK(rm_profile_select(&kepler, &dev.profile) == 0);
@@ -109,6 +113,7 @@ int main(void)
     kepler.engine_count = 3;
     CHECK(rm_profile_select(&kepler, &dev.profile) == 0);
     CHECK(dev.profile.presentation_class == GF100_MSPPP);
+    CHECK(dev.profile.presentation_engine == NV2080_ENGINE_TYPE_PPP);
     CHECK(nv_va_profiles_resolve(&profiles, &dev.profile, &caps, true) == 0);
     CHECK(profiles.count == 11);
     CHECK(has_profile(&profiles, VAProfileH263Baseline));
@@ -362,7 +367,6 @@ int main(void)
     }
 
     /* 4:2:2 profiles require the Blackwell chroma capability. */
-    dev.profile.kind = RM_PROFILE_BLACKWELL;
     dev.profile.video.chroma_422 = true;
     CHECK(nv_va_profiles_resolve(&profiles, &dev.profile, &caps, false) == 0);
     CHECK(profiles.count == 22);
@@ -515,9 +519,9 @@ int main(void)
         rm_profile profile = {0};
         gpu_caps.classes[gpu_caps.class_count++] = PASCAL_CHANNEL_GPFIFO_A;
         gpu_caps.classes[gpu_caps.class_count++] = NVC2B0_VIDEO_DECODER;
-        gpu_caps.engines[gpu_caps.engine_count++] = NV2080_ENGINE_TYPE_NVDEC0;
+        gpu_caps.engines[gpu_caps.engine_count++] = (rm_engine_caps){ NV2080_ENGINE_TYPE_NVDEC0, 1, { NVC2B0_VIDEO_DECODER } };
         CHECK(rm_profile_select(&gpu_caps, &profile) == 0);
-        CHECK(profile.kind == RM_PROFILE_PASCAL);
+        CHECK(profile.fifo == PASCAL_CHANNEL_GPFIFO_A);
         CHECK(profile.decoder == NVC2B0_VIDEO_DECODER);
         CHECK(profile.video_version == 8);
         CHECK(rm_decode_caps_resolve(profile.video_version, NULL, 0, &caps) == 0);

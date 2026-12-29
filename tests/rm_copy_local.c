@@ -50,26 +50,6 @@ enum {
         }                                                                  \
     } while (0)
 
-static bool has_class(const rm_capabilities *caps, uint32_t cls)
-{
-    for (uint32_t i = 0; i < caps->class_count; ++i) {
-        if (caps->classes[i] == cls) {
-            return true;
-        }
-    }
-    return false;
-}
-
-static bool has_engine(const rm_capabilities *caps, uint32_t engine)
-{
-    for (uint32_t i = 0; i < caps->engine_count; ++i) {
-        if (caps->engines[i] == engine) {
-            return true;
-        }
-    }
-    return false;
-}
-
 static int submit_copy(nv_channel *ch, uint32_t copy_class, uint64_t src,
                        uint64_t dst, uint64_t done, uint32_t value)
 {
@@ -123,7 +103,6 @@ int main(void)
     rm_inventory inventory = {0};
     nv_gpu_selection selection = {0};
     rm_device *dev = NULL;
-    rm_capabilities caps = {0};
     nv_channel *channel = NULL;
     rm_semaphore *done = NULL;
     rm_memory *source = NULL, *system_target = NULL, *local_target = NULL;
@@ -135,7 +114,6 @@ int main(void)
     CHECK(inventory.count > 0);
     CHECK_RC(nv_gpu_select(&inventory, NULL, getenv("NVD_GPU"), &selection));
     CHECK_RC(rm_open(&dev, &inventory, selection.card));
-    CHECK_RC(rm_gpu_query_capabilities(dev, &caps));
 
     uint32_t copy_class = dev->profile.copy_class;
     uint32_t copy_engine = dev->profile.copy_engine;
@@ -146,13 +124,8 @@ int main(void)
         copy_name = "C1B5";
     } else if (copy_class == BLACKWELL_DMA_COPY_B) {
         copy_name = "CAB5";
-    } else if (has_class(&caps, BLACKWELL_DMA_COPY_B) &&
-               has_engine(&caps, NV2080_ENGINE_TYPE_COPY0)) {
-        copy_class = BLACKWELL_DMA_COPY_B;
-        copy_engine = NV2080_ENGINE_TYPE_COPY0;
-        copy_name = "CAB5";
     }
-    if (!copy_class || !copy_engine) {
+    if (!copy_name || !copy_engine) {
         printf("skipped: no supported DMA copy class on this GPU\n");
         rc = 0;
         goto out;

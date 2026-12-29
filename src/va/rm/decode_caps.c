@@ -2,6 +2,7 @@
 
 #include <errno.h>
 
+#include <class/cl2080.h>
 #include <ctrl/ctrl0080/ctrl0080nvdec.h>
 
 #include "../../common/nvdec_caps.h"
@@ -206,14 +207,14 @@ int rm_decode_caps_query(rm_device* dev, nv_decode_caps* out) {
    }
 
    NV0080_CTRL_NVDEC_GET_CAPS_PARAMS_V2 caps = {
-       .instanceId = 0,
+       .instanceId = NV2080_ENGINE_TYPE_NVDEC_IDX(dev->profile.engine),
    };
    int rc = rm_control(dev, dev->device, NV0080_CTRL_CMD_NVDEC_GET_CAPS_V2, &caps, sizeof caps);
    if (rc) {
       NV0080_CTRL_NVDEC_GET_CAPS_PARAMS legacy = {
           .capsTblSize = NV0080_CTRL_NVDEC_CAPS_TBL_SIZE,
           .capsTbl = (NvP64)caps.capsTbl,
-          .instanceId = 0,
+          .instanceId = NV2080_ENGINE_TYPE_NVDEC_IDX(dev->profile.engine),
       };
       rc = rm_control(dev, dev->device, NV0080_CTRL_CMD_NVDEC_GET_CAPS, &legacy, sizeof legacy);
       if (rc) {

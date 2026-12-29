@@ -39,9 +39,6 @@ void nv_presentation_init(nv_presentation_policy* policy, const rm_device* dev, 
    bool other_nvidia = consumer && mode == NV_PRESENTATION_OTHER_NVIDIA && consumer->gpu_id != dev->card.gpu_id;
    bool native = (same_gpu || other_nvidia) && profile->decoder &&
                  (!profile->reconstruction_class || profile->presentation_class == GF100_MSPPP);
-   if (profile->kind == RM_PROFILE_KEPLER && profile->presentation_class != GF100_MSPPP) {
-      native = false;
-   }
    if (native) {
       policy->default_modifier =
           DRM_FORMAT_MOD_NVIDIA_BLOCK_LINEAR_2D(0, consumer->sector_layout, consumer->page_kind_generation, consumer->generic_page_kind, 1);

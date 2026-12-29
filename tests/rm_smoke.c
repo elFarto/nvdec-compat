@@ -9,48 +9,23 @@
 #include "rm/profile.h"
 #include "rm/transport.h"
 
-static const char *profile_kind_name(enum rm_profile_kind kind)
-{
-    switch (kind) {
-    case RM_PROFILE_KEPLER:
-        return "Kepler";
-    case RM_PROFILE_PASCAL:
-        return "Pascal";
-    case RM_PROFILE_VOLTA:
-        return "Volta";
-    case RM_PROFILE_TURING:
-        return "Turing";
-    case RM_PROFILE_AMPERE:
-        return "Ampere";
-    case RM_PROFILE_HOPPER:
-        return "Hopper";
-    case RM_PROFILE_BLACKWELL:
-        return "Blackwell";
-    case RM_PROFILE_NONE:
-    default:
-        return "none";
-    }
-}
-
 static void print_profile(const rm_device *dev)
 {
     const rm_profile *profile = &dev->profile;
     printf("  driver: %u (%s)\n", dev->driver.major, dev->driver.string);
-    printf("  profile: %s, fifo=%#x usermode=%#x decoder=%#x engine=%u\n",
-           profile_kind_name(profile->kind), profile->fifo, profile->usermode,
+    printf("  arch=%#x implementation=%#x fifo=%#x usermode=%#x decoder=%#x engine=%u\n",
+           profile->architecture, profile->implementation, profile->fifo, profile->usermode,
            profile->decoder, profile->engine);
     printf("  copy=%#x reconstruction=%#x virtual_ranges=%s\n",
            profile->copy_class, profile->reconstruction_class,
            profile->virtual_ranges ? "yes" : "no");
-    printf("  video_version=%u video: native_nv12=%u vp9_ext=%u intra_top=%u "
-           "scratch_4dc=%u wide_addr=%u extended=%u vp9_parser=%u\n",
+    printf("  video_version=%u video: native_nv12=%u intra_top=%u "
+           "scratch_4dc=%u wide_addr=%u extended=%u\n",
            (uint32_t)profile->video_version, (uint32_t)profile->video.native_nv12,
-           (uint32_t)profile->video.vp9_extension,
            (uint32_t)profile->video.intra_top,
            (uint32_t)profile->video.scratch_4dc,
            (uint32_t)profile->video.wide_addresses,
-           (uint32_t)profile->video.extended_setup,
-           (uint32_t)profile->video.vp9_firmware_parser);
+           (uint32_t)profile->video.extended_setup);
     printf("  backend: abi=%s channel=%s\n",
            dev->backend.abi ? dev->backend.abi->name : "none",
            dev->backend.channel ? dev->backend.channel->name : "none");

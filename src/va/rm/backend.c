@@ -3,6 +3,16 @@
 #include <errno.h>
 #include <stddef.h>
 
+#include <class/cla06f.h>
+#include <class/clc06f.h>
+#include <class/clc36f.h>
+#include <class/clc361.h>
+#include <class/clc46f.h>
+#include <class/clc56f.h>
+#include <class/clc661.h>
+#include <class/clc86f.h>
+#include <class/clca6f.h>
+
 #include "channel.h"
 #include "profile.h"
 #include "transport.h"
@@ -32,8 +42,8 @@ static const rm_channel_ops pascal = {
     .host_semaphore = NV_SEM_METHOD_C06F,
 };
 
-static const rm_channel_ops volta = {
-    .name = "Volta",
+static const rm_channel_ops doorbell = {
+    .name = "doorbell",
     .doorbell = true,
     .use_virtual_range = true,
     .virtual_range_bytes = PUSHBUFFER_VIRTUAL_BYTES,
@@ -41,61 +51,48 @@ static const rm_channel_ops volta = {
     .host_semaphore = NV_SEM_METHOD_CA6F,
 };
 
-static const rm_channel_ops turing = {
-    .name = "Turing",
-    .doorbell = true,
-    .use_virtual_range = true,
-    .virtual_range_bytes = PUSHBUFFER_VIRTUAL_BYTES,
-    .virtual_range_alignment = PUSHBUFFER_VIRTUAL_ALIGNMENT,
-    .host_semaphore = NV_SEM_METHOD_CA6F,
+/* Preference order for GPUs exposing several compatible FIFO classes. */
+static const struct {
+   uint32_t fifo, usermode;
+   const rm_channel_ops* ops;
+} channels[] = {
+    {BLACKWELL_CHANNEL_GPFIFO_B, HOPPER_USERMODE_A, &doorbell},
+    {HOPPER_CHANNEL_GPFIFO_A, HOPPER_USERMODE_A, &doorbell},
+    {AMPERE_CHANNEL_GPFIFO_A, VOLTA_USERMODE_A, &doorbell},
+    {TURING_CHANNEL_GPFIFO_A, VOLTA_USERMODE_A, &doorbell},
+    {VOLTA_CHANNEL_GPFIFO_A, VOLTA_USERMODE_A, &doorbell},
+    {PASCAL_CHANNEL_GPFIFO_A, 0, &pascal},
+    {KEPLER_CHANNEL_GPFIFO_A, 0, &kepler},
 };
 
-static const rm_channel_ops ampere = {
-    .name = "Ampere",
-    .doorbell = true,
-    .use_virtual_range = true,
-    .virtual_range_bytes = PUSHBUFFER_VIRTUAL_BYTES,
-    .virtual_range_alignment = PUSHBUFFER_VIRTUAL_ALIGNMENT,
-    .host_semaphore = NV_SEM_METHOD_CA6F,
-};
-
-static const rm_channel_ops hopper = {
-    .name = "Hopper",
-    .doorbell = true,
-    .use_virtual_range = true,
-    .virtual_range_bytes = PUSHBUFFER_VIRTUAL_BYTES,
-    .virtual_range_alignment = PUSHBUFFER_VIRTUAL_ALIGNMENT,
-    .host_semaphore = NV_SEM_METHOD_CA6F,
-};
-
-static const rm_channel_ops blackwell = {
-    .name = "Blackwell",
-    .doorbell = true,
-    .use_virtual_range = true,
-    .virtual_range_bytes = PUSHBUFFER_VIRTUAL_BYTES,
-    .virtual_range_alignment = PUSHBUFFER_VIRTUAL_ALIGNMENT,
-    .host_semaphore = NV_SEM_METHOD_CA6F,
-};
-
-const rm_channel_ops* rm_channel_ops_select(enum rm_profile_kind kind) {
-   switch (kind) {
-      case RM_PROFILE_KEPLER:
-         return &kepler;
-      case RM_PROFILE_PASCAL:
-         return &pascal;
-      case RM_PROFILE_VOLTA:
-         return &volta;
-      case RM_PROFILE_TURING:
-         return &turing;
-      case RM_PROFILE_AMPERE:
-         return &ampere;
-      case RM_PROFILE_HOPPER:
-         return &hopper;
-      case RM_PROFILE_BLACKWELL:
-         return &blackwell;
-      default:
-         return NULL;
+const rm_channel_ops* rm_channel_ops_select(uint32_t fifo) {
+   for (size_t i = 0; i < sizeof channels / sizeof *channels; ++i) {
+      if (channels[i].fifo == fifo) {
+         return channels[i].ops;
+      }
    }
+   return NULL;
+}
+
+static bool gpu_has_class(const rm_capabilities* caps, uint32_t cls) {
+   for (uint32_t i = 0; i < caps->class_count; ++i) {
+      if (caps->classes[i] == cls) {
+         return true;
+      }
+   }
+   return false;
+}
+
+bool rm_channel_select(const rm_capabilities* caps, rm_profile* out) {
+   for (size_t i = 0; i < sizeof channels / sizeof *channels; ++i) {
+      if (gpu_has_class(caps, channels[i].fifo) && (!channels[i].usermode || gpu_has_class(caps, channels[i].usermode))) {
+         out->fifo = channels[i].fifo;
+         out->usermode = channels[i].usermode;
+         out->virtual_ranges = channels[i].ops->use_virtual_range;
+         return true;
+      }
+   }
+   return false;
 }
 
 int rm_backend_select(uint32_t branch, const rm_profile* profile, rm_backend* out) {
@@ -106,7 +103,7 @@ int rm_backend_select(uint32_t branch, const rm_profile* profile, rm_backend* ou
    if (!abi) {
       return -ENOTSUP;
    }
-   const rm_channel_ops* channel = rm_channel_ops_select(profile->kind);
+   const rm_channel_ops* channel = rm_channel_ops_select(profile->fifo);
    if (!channel) {
       return -ENOTSUP;
    }

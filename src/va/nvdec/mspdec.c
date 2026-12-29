@@ -90,10 +90,10 @@ int mspdec_open(nv_decoder* dec) {
    rm_device* dev = dec->dev;
    int rc = mspdec_open_engine(&dec->channel, dev, dev->profile.engine, dev->profile.decoder);
    if (!rc) {
-      rc = mspdec_open_engine(&dec->reconstruct, dev, NV2080_ENGINE_TYPE_VP, dev->profile.reconstruction_class);
+      rc = mspdec_open_engine(&dec->reconstruct, dev, dev->profile.reconstruction_engine, dev->profile.reconstruction_class);
    }
    if (!rc) {
-      rc = mspdec_open_engine(&dec->present, dev, NV2080_ENGINE_TYPE_PPP, dev->profile.presentation_class);
+      rc = mspdec_open_engine(&dec->present, dev, dev->profile.presentation_engine, dev->profile.presentation_class);
    }
    if (!rc) {
       rc = rm_semaphore_create(&dec->done, dev, MSPDEC_PRESENTED + 1);

@@ -621,7 +621,7 @@ static int vp9_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
    }
    (void)tile_count;
    memcpy(mem + in.compressed, stream->data + pic->header_size, pic->first_partition_size);
-   uint32_t extension = profile->video.extended_setup ? (width + 127) / 128 + 1 : profile->video.vp9_extension;
+   uint32_t extension = profile->video.extended_setup ? (width + 127) / 128 + 1 : 0;
    memcpy(mem + in.setup + 0x108, &extension, sizeof extension);
    size_t copied = stream->size - pic->tile_offset;
    memcpy(mem + in.stream, stream->data + pic->tile_offset, copied);

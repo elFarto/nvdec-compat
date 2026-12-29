@@ -317,9 +317,9 @@ static void add_class(rm_capabilities *caps, uint32_t cls)
     caps->classes[caps->class_count++] = cls;
 }
 
-static void add_engine(rm_capabilities *caps, uint32_t engine)
+static void add_engine(rm_capabilities *caps, uint32_t engine, uint32_t cls)
 {
-    caps->engines[caps->engine_count++] = engine;
+    caps->engines[caps->engine_count++] = (rm_engine_caps){ .type = engine, .class_count = 1, .classes = { cls } };
 }
 
 static void ampere_caps(rm_capabilities *caps)
@@ -329,7 +329,7 @@ static void ampere_caps(rm_capabilities *caps)
     add_class(caps, AMPERE_CHANNEL_GPFIFO_A);
     add_class(caps, VOLTA_USERMODE_A);
     add_class(caps, NVC9B0_VIDEO_DECODER);
-    add_engine(caps, NV2080_ENGINE_TYPE_NVDEC0);
+    add_engine(caps, NV2080_ENGINE_TYPE_NVDEC0, NVC9B0_VIDEO_DECODER);
 }
 
 static void blackwell_caps(rm_capabilities *caps)
@@ -340,8 +340,8 @@ static void blackwell_caps(rm_capabilities *caps)
     add_class(caps, HOPPER_USERMODE_A);
     add_class(caps, NVCFB0_VIDEO_DECODER);
     add_class(caps, BLACKWELL_DMA_COPY_B);
-    add_engine(caps, NV2080_ENGINE_TYPE_NVDEC0);
-    add_engine(caps, NV2080_ENGINE_TYPE_COPY0);
+    add_engine(caps, NV2080_ENGINE_TYPE_NVDEC0, NVCFB0_VIDEO_DECODER);
+    add_engine(caps, NV2080_ENGINE_TYPE_COPY0, BLACKWELL_DMA_COPY_B);
 }
 
 static void hopper_caps(rm_capabilities *caps)
@@ -351,7 +351,7 @@ static void hopper_caps(rm_capabilities *caps)
     add_class(caps, HOPPER_CHANNEL_GPFIFO_A);
     add_class(caps, HOPPER_USERMODE_A);
     add_class(caps, NVB8B0_VIDEO_DECODER);
-    add_engine(caps, NV2080_ENGINE_TYPE_NVDEC0);
+    add_engine(caps, NV2080_ENGINE_TYPE_NVDEC0, NVB8B0_VIDEO_DECODER);
 }
 
 static void turing_caps(rm_capabilities *caps)
@@ -361,7 +361,7 @@ static void turing_caps(rm_capabilities *caps)
     add_class(caps, TURING_CHANNEL_GPFIFO_A);
     add_class(caps, VOLTA_USERMODE_A);
     add_class(caps, NVC4B0_VIDEO_DECODER);
-    add_engine(caps, NV2080_ENGINE_TYPE_NVDEC0);
+    add_engine(caps, NV2080_ENGINE_TYPE_NVDEC0, NVC4B0_VIDEO_DECODER);
 }
 
 static void volta_caps(rm_capabilities *caps)
@@ -371,7 +371,7 @@ static void volta_caps(rm_capabilities *caps)
     add_class(caps, VOLTA_CHANNEL_GPFIFO_A);
     add_class(caps, VOLTA_USERMODE_A);
     add_class(caps, NVC3B0_VIDEO_DECODER);
-    add_engine(caps, NV2080_ENGINE_TYPE_NVDEC0);
+    add_engine(caps, NV2080_ENGINE_TYPE_NVDEC0, NVC3B0_VIDEO_DECODER);
 }
 
 static void pascal_c1b0_caps(rm_capabilities *caps)
@@ -380,7 +380,7 @@ static void pascal_c1b0_caps(rm_capabilities *caps)
     caps->architecture = 0x130;
     add_class(caps, PASCAL_CHANNEL_GPFIFO_A);
     add_class(caps, NVC1B0_VIDEO_DECODER);
-    add_engine(caps, NV2080_ENGINE_TYPE_NVDEC0);
+    add_engine(caps, NV2080_ENGINE_TYPE_NVDEC0, NVC1B0_VIDEO_DECODER);
 }
 
 static void pascal_caps(rm_capabilities *caps)
@@ -390,8 +390,8 @@ static void pascal_caps(rm_capabilities *caps)
     add_class(caps, PASCAL_CHANNEL_GPFIFO_A);
     add_class(caps, NVC2B0_VIDEO_DECODER);
     add_class(caps, PASCAL_DMA_COPY_B);
-    add_engine(caps, NV2080_ENGINE_TYPE_NVDEC0);
-    add_engine(caps, NV2080_ENGINE_TYPE_COPY0);
+    add_engine(caps, NV2080_ENGINE_TYPE_NVDEC0, NVC2B0_VIDEO_DECODER);
+    add_engine(caps, NV2080_ENGINE_TYPE_COPY0, PASCAL_DMA_COPY_B);
 }
 
 static void kepler_caps(rm_capabilities *caps)
@@ -403,11 +403,11 @@ static void kepler_caps(rm_capabilities *caps)
     add_class(caps, GK104_MSVLD);
     add_class(caps, GK104_MSPDEC);
     add_class(caps, KEPLER_DMA_COPY_A);
-    add_engine(caps, NV2080_ENGINE_TYPE_BSP);
-    add_engine(caps, NV2080_ENGINE_TYPE_VP);
+    add_engine(caps, NV2080_ENGINE_TYPE_BSP, GK104_MSVLD);
+    add_engine(caps, NV2080_ENGINE_TYPE_VP, GK104_MSPDEC);
     /* GK104 reports COPY1/COPY2, not COPY0. */
-    add_engine(caps, NV2080_ENGINE_TYPE_COPY1);
-    add_engine(caps, NV2080_ENGINE_TYPE_COPY2);
+    add_engine(caps, NV2080_ENGINE_TYPE_COPY1, KEPLER_DMA_COPY_A);
+    add_engine(caps, NV2080_ENGINE_TYPE_COPY2, KEPLER_DMA_COPY_A);
 }
 
 static void fake_device_init(rm_device *dev, const rm_profile *profile)
@@ -530,7 +530,7 @@ static int test_profile_and_backend(void)
 
     blackwell_caps(&caps);
     CHECK_RC(rm_profile_select(&caps, &profile));
-    CHECK(profile.kind == RM_PROFILE_BLACKWELL);
+    CHECK(profile.fifo == BLACKWELL_CHANNEL_GPFIFO_B);
     CHECK(profile.decoder == NVCFB0_VIDEO_DECODER);
     CHECK(profile.copy_class == BLACKWELL_DMA_COPY_B);
     CHECK(profile.copy_engine == NV2080_ENGINE_TYPE_COPY0);
@@ -549,36 +549,36 @@ static int test_profile_and_backend(void)
 
     ampere_caps(&caps);
     CHECK_RC(rm_profile_select(&caps, &profile));
-    CHECK(profile.kind == RM_PROFILE_AMPERE);
+    CHECK(profile.fifo == AMPERE_CHANNEL_GPFIFO_A);
     CHECK(profile.decoder == NVC9B0_VIDEO_DECODER);
     CHECK(profile.copy_class == 0);
     CHECK(!profile.video.chroma_422);
     CHECK(!profile.video.chroma_444);
     CHECK(profile.surface_fourcc_count == 10);
     CHECK_RC(rm_profile_select(&caps, &profile));
-    CHECK(profile.kind == RM_PROFILE_AMPERE);
+    CHECK(profile.fifo == AMPERE_CHANNEL_GPFIFO_A);
 
     hopper_caps(&caps);
     CHECK_RC(rm_profile_select(&caps, &profile));
-    CHECK(profile.kind == RM_PROFILE_HOPPER);
+    CHECK(profile.fifo == HOPPER_CHANNEL_GPFIFO_A);
     CHECK(profile.decoder == NVB8B0_VIDEO_DECODER);
     CHECK(profile.fifo == HOPPER_CHANNEL_GPFIFO_A);
 
     turing_caps(&caps);
     CHECK_RC(rm_profile_select(&caps, &profile));
-    CHECK(profile.kind == RM_PROFILE_TURING);
+    CHECK(profile.fifo == TURING_CHANNEL_GPFIFO_A);
     CHECK(profile.decoder == NVC4B0_VIDEO_DECODER);
     CHECK(profile.video_version == 9);
 
     volta_caps(&caps);
     CHECK_RC(rm_profile_select(&caps, &profile));
-    CHECK(profile.kind == RM_PROFILE_VOLTA);
+    CHECK(profile.fifo == VOLTA_CHANNEL_GPFIFO_A);
     CHECK(profile.decoder == NVC3B0_VIDEO_DECODER);
     CHECK(profile.video_version == 9);
 
     pascal_c1b0_caps(&caps);
     CHECK_RC(rm_profile_select(&caps, &profile));
-    CHECK(profile.kind == RM_PROFILE_PASCAL);
+    CHECK(profile.fifo == PASCAL_CHANNEL_GPFIFO_A);
     CHECK(profile.decoder == NVC1B0_VIDEO_DECODER);
 
     caps = (rm_capabilities){0};
@@ -586,13 +586,13 @@ static int test_profile_and_backend(void)
     add_class(&caps, AMPERE_CHANNEL_GPFIFO_A);
     add_class(&caps, VOLTA_USERMODE_A);
     add_class(&caps, NVC7B0_VIDEO_DECODER);
-    add_engine(&caps, NV2080_ENGINE_TYPE_NVDEC0);
+    add_engine(&caps, NV2080_ENGINE_TYPE_NVDEC0, NVC7B0_VIDEO_DECODER);
     CHECK_RC(rm_profile_select(&caps, &profile));
     CHECK(profile.decoder == NVC7B0_VIDEO_DECODER);
 
     pascal_caps(&caps);
     CHECK_RC(rm_profile_select(&caps, &profile));
-    CHECK(profile.kind == RM_PROFILE_PASCAL);
+    CHECK(profile.fifo == PASCAL_CHANNEL_GPFIFO_A);
     CHECK(profile.decoder == NVC2B0_VIDEO_DECODER);
     CHECK(profile.copy_class == PASCAL_DMA_COPY_B);
     CHECK(profile.copy_engine == NV2080_ENGINE_TYPE_COPY0);
@@ -605,19 +605,48 @@ static int test_profile_and_backend(void)
     CHECK(nv_copy_class_supported(KEPLER_DMA_COPY_A));
     kepler_caps(&caps);
     CHECK_RC(rm_profile_select(&caps, &profile));
-    CHECK(profile.kind == RM_PROFILE_KEPLER);
     CHECK(profile.fifo == KEPLER_CHANNEL_GPFIFO_A);
     CHECK(profile.decoder == GK104_MSVLD);
     CHECK(profile.reconstruction_class == GK104_MSPDEC);
+    CHECK(profile.reconstruction_engine == NV2080_ENGINE_TYPE_VP);
     CHECK(profile.copy_class == KEPLER_DMA_COPY_A);
     CHECK(profile.copy_engine == NV2080_ENGINE_TYPE_COPY1);
     CHECK(!profile.virtual_ranges);
     CHECK(profile.max_surface_width == 4096);
     /* The copy class is optional for the Kepler decode profile. */
-    caps.class_count--;
+    caps.engine_count = 2;
     CHECK_RC(rm_profile_select(&caps, &profile));
     CHECK(profile.copy_class == 0 && profile.copy_engine == 0);
     caps.implementation = 3;
+    CHECK_RC(rm_profile_select(&caps, &profile));
+    caps.engines[1].classes[0] = GK104_MSVLD;
+    CHECK(rm_profile_select(&caps, &profile) == -ENOTSUP);
+
+    /* A global class or a class on the wrong engine cannot satisfy a match. */
+    ampere_caps(&caps);
+    caps.architecture = 0xffff;
+    caps.engines[0].type = NV2080_ENGINE_TYPE_NVDEC2;
+    add_engine(&caps, NV2080_ENGINE_TYPE_COPY0, NVCFB0_VIDEO_DECODER);
+    add_engine(&caps, NV2080_ENGINE_TYPE_COPY7, PASCAL_DMA_COPY_B);
+    add_engine(&caps, NV2080_ENGINE_TYPE_COPY4, PASCAL_DMA_COPY_B);
+    caps.engines[3].classes[1] = BLACKWELL_DMA_COPY_B;
+    caps.engines[3].class_count = 2;
+    CHECK_RC(rm_profile_select(&caps, &profile));
+    CHECK(profile.architecture == 0xffff);
+    CHECK(profile.engine == NV2080_ENGINE_TYPE_NVDEC2 && profile.decoder == NVC9B0_VIDEO_DECODER);
+    CHECK(profile.copy_engine == NV2080_ENGINE_TYPE_COPY4 && profile.copy_class == BLACKWELL_DMA_COPY_B);
+    caps.engines[3].class_count = 1;
+    CHECK_RC(rm_profile_select(&caps, &profile));
+    CHECK(profile.copy_engine == NV2080_ENGINE_TYPE_COPY4 && profile.copy_class == PASCAL_DMA_COPY_B);
+    /* FIFO preference is independent of the video class and requires USERMODE. */
+    add_class(&caps, BLACKWELL_CHANNEL_GPFIFO_B);
+    CHECK_RC(rm_profile_select(&caps, &profile));
+    CHECK(profile.fifo == AMPERE_CHANNEL_GPFIFO_A);
+    add_class(&caps, HOPPER_USERMODE_A);
+    CHECK_RC(rm_profile_select(&caps, &profile));
+    CHECK(profile.fifo == BLACKWELL_CHANNEL_GPFIFO_B && profile.decoder == NVC9B0_VIDEO_DECODER);
+    CHECK(!profile.video.extended_setup);
+    caps.engines[0].classes[0] = PASCAL_DMA_COPY_B;
     CHECK(rm_profile_select(&caps, &profile) == -ENOTSUP);
 
     ampere_caps(&caps);
@@ -633,32 +662,32 @@ static int test_profile_and_backend(void)
     CHECK(rm_abi_select(610) == abi610 && rm_abi_select(615) == abi610);
 
     const rm_channel_ops *ops;
-    ops = rm_channel_ops_select(RM_PROFILE_KEPLER);
+    ops = rm_channel_ops_select(KEPLER_CHANNEL_GPFIFO_A);
     CHECK(ops && !ops->doorbell && !ops->use_virtual_range &&
           ops->host_semaphore == NV_SEM_METHOD_C06F &&
           ops->decoder_watchdog == 0x13ffffff &&
           ops->reconstruction_watchdog == 0x0effffff);
-    ops = rm_channel_ops_select(RM_PROFILE_PASCAL);
+    ops = rm_channel_ops_select(PASCAL_CHANNEL_GPFIFO_A);
     CHECK(ops && !ops->doorbell && ops->use_virtual_range &&
           ops->host_semaphore == NV_SEM_METHOD_C06F &&
           ops->virtual_range_bytes == 0x1500 &&
           ops->virtual_range_alignment == 0x2000);
-    ops = rm_channel_ops_select(RM_PROFILE_VOLTA);
+    ops = rm_channel_ops_select(VOLTA_CHANNEL_GPFIFO_A);
     CHECK(ops && ops->doorbell && ops->use_virtual_range &&
           ops->host_semaphore == NV_SEM_METHOD_CA6F);
-    ops = rm_channel_ops_select(RM_PROFILE_TURING);
+    ops = rm_channel_ops_select(TURING_CHANNEL_GPFIFO_A);
     CHECK(ops && ops->doorbell && ops->use_virtual_range &&
           ops->host_semaphore == NV_SEM_METHOD_CA6F);
-    ops = rm_channel_ops_select(RM_PROFILE_AMPERE);
+    ops = rm_channel_ops_select(AMPERE_CHANNEL_GPFIFO_A);
     CHECK(ops && ops->doorbell && ops->use_virtual_range &&
           ops->host_semaphore == NV_SEM_METHOD_CA6F);
-    ops = rm_channel_ops_select(RM_PROFILE_HOPPER);
+    ops = rm_channel_ops_select(HOPPER_CHANNEL_GPFIFO_A);
     CHECK(ops && ops->doorbell && ops->use_virtual_range &&
           ops->host_semaphore == NV_SEM_METHOD_CA6F);
-    ops = rm_channel_ops_select(RM_PROFILE_BLACKWELL);
+    ops = rm_channel_ops_select(BLACKWELL_CHANNEL_GPFIFO_B);
     CHECK(ops && ops->doorbell && ops->use_virtual_range &&
           ops->host_semaphore == NV_SEM_METHOD_CA6F);
-    CHECK(rm_channel_ops_select(RM_PROFILE_NONE) == NULL);
+    CHECK(rm_channel_ops_select(0) == NULL);
 
     blackwell_caps(&caps);
     CHECK_RC(rm_profile_select(&caps, &profile));
@@ -1885,7 +1914,7 @@ static int test_decode_plans(void)
 
     /* A padded presentation stays published across private layout changes. */
     kepler_caps(&caps);
-    add_engine(&caps, NV2080_ENGINE_TYPE_PPP);
+    add_engine(&caps, NV2080_ENGINE_TYPE_PPP, GF100_MSPPP);
     add_class(&caps, GF100_MSPPP);
     CHECK_RC(rm_profile_select(&caps, &dev.profile));
     dec.ops = nv_decoder_select(NV_DECODE_CODEC_MPEG2, &dev.profile, false);
@@ -2332,7 +2361,7 @@ static int test_decoder_cancel(void)
     CHECK_RC(rm_profile_select(&caps, &profile));
     rm_device dev = {0};
     fake_device_init(&dev, &profile);
-    dev.backend.channel = rm_channel_ops_select(RM_PROFILE_AMPERE);
+    dev.backend.channel = rm_channel_ops_select(AMPERE_CHANNEL_GPFIFO_A);
     CHECK_RC(rm_va_space_create(&dev, &dev.va_space));
     CHECK_RC(rm_error_context_create(&dev, &dev.error));
     nv_channel_desc desc = { .engine_type = NV2080_ENGINE_TYPE_NVDEC0 };
@@ -2393,7 +2422,7 @@ static int test_channel(void)
     CHECK_RC(rm_profile_select(&caps, &profile));
     rm_device dev = {0};
     fake_device_init(&dev, &profile);
-    dev.backend.channel = rm_channel_ops_select(RM_PROFILE_AMPERE);
+    dev.backend.channel = rm_channel_ops_select(AMPERE_CHANNEL_GPFIFO_A);
     CHECK(dev.backend.channel != NULL);
     CHECK_RC(rm_va_space_create(&dev, &dev.va_space));
     CHECK_RC(rm_error_context_create(&dev, &dev.error));
@@ -2497,7 +2526,7 @@ static int test_channel(void)
     dev = (rm_device){0};
     fake_device_init(&dev, &profile);
     dev.driver.major = 580;
-    dev.backend.channel = rm_channel_ops_select(RM_PROFILE_PASCAL);
+    dev.backend.channel = rm_channel_ops_select(PASCAL_CHANNEL_GPFIFO_A);
     CHECK(dev.backend.channel != NULL);
     CHECK_RC(rm_va_space_create(&dev, &dev.va_space));
     CHECK_RC(rm_error_context_create(&dev, &dev.error));
@@ -2527,7 +2556,7 @@ static int test_channel_ring(void)
     CHECK_RC(rm_profile_select(&caps, &profile));
     rm_device dev = {0};
     fake_device_init(&dev, &profile);
-    dev.backend.channel = rm_channel_ops_select(RM_PROFILE_AMPERE);
+    dev.backend.channel = rm_channel_ops_select(AMPERE_CHANNEL_GPFIFO_A);
     CHECK_RC(rm_va_space_create(&dev, &dev.va_space));
     CHECK_RC(rm_error_context_create(&dev, &dev.error));
     nv_channel_desc desc = { .engine_type = NV2080_ENGINE_TYPE_NVDEC0 };

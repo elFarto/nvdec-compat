@@ -174,6 +174,9 @@ decoded macroblock count before reporting success.
 
 #### Application 8 layout and High 10
 
+The driver selects application 8 when the chosen decoder class is CFB0.
+The FIFO class and architecture ID do not determine the H.264 layout.
+
 Application 8 writes the same per-picture setup/status/input CPU mapping but
 uses a different compact picture setup and a different VRAM layout. The
 descriptor is 0x2e0 bytes and does not include an application-3 slice offset

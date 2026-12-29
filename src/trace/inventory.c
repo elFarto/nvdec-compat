@@ -15,6 +15,10 @@
 #include <class/cl0000.h>
 #include <class/cl0080.h>
 #include <class/cl2080.h>
+#include <class/cl50a0.h>
+#include <ctrl/ctrl0080/ctrl0080nvdec.h>
+#include <ctrl/ctrl2080/ctrl2080gpu.h>
+#include <ctrl/ctrl2080/ctrl2080mc.h>
 #include <ctrl/ctrl0000/ctrl0000gpu.h>
 #include <ctrl/ctrl0080/ctrl0080gpu.h>
 #include <ctrl/ctrl2080/ctrl2080fb.h>
@@ -120,7 +124,21 @@ static void card_name(const nv_ioctl_card_info_t *card, char *name, size_t size)
     fclose(file);
 }
 
+struct engine_inventory {
+    NvU32 type;
+    int classes_status;
+    NvU32 class_count;
+    NvU32 classes[NV0080_CTRL_GPU_CLASSLIST_MAX_SIZE];
+    int caps_status;
+    NvU8 caps[NV0080_CTRL_NVDEC_CAPS_TBL_SIZE];
+};
+
 struct card_inventory {
+    int arch_status;
+    NV2080_CTRL_MC_GET_ARCH_INFO_PARAMS arch;
+    int engines_status;
+    NvU32 engine_count;
+    struct engine_inventory engines[NV2080_GPU_MAX_ENGINES_LIST_SIZE];
     uint32_t instance;
     uint32_t class_count;
     NvU32 classes[NV0080_CTRL_GPU_CLASSLIST_MAX_SIZE];
@@ -165,7 +183,6 @@ static void query_memory(int ctl, NvHandle client, NvHandle subdevice,
 static int query_classes(int ctl, NvHandle client, NvHandle device,
                          struct card_inventory *info)
 {
-    info->classes_status = -ENOTSUP;
 #ifdef NV0080_CTRL_CMD_GPU_GET_CLASSLIST_V2
     NV0080_CTRL_GPU_GET_CLASSLIST_V2_PARAMS v2 = {0};
     int v2_rc = rm_control(ctl, client, device, NV0080_CTRL_CMD_GPU_GET_CLASSLIST_V2,
@@ -173,11 +190,8 @@ static int query_classes(int ctl, NvHandle client, NvHandle device,
     if (!v2_rc && v2.numClasses && v2.numClasses <= NV0080_CTRL_GPU_CLASSLIST_MAX_SIZE) {
         info->class_count = v2.numClasses;
         memcpy(info->classes, v2.classList, v2.numClasses * sizeof *v2.classList);
-        info->classes_status = 0;
         return 0;
     }
-    if (v2_rc)
-        info->classes_status = v2_rc;
 #endif
     NvU32 classes[NV0080_CTRL_GPU_CLASSLIST_MAX_SIZE] = {0};
     NV0080_CTRL_GPU_GET_CLASSLIST_PARAMS legacy = {
@@ -191,18 +205,76 @@ static int query_classes(int ctl, NvHandle client, NvHandle device,
     }
     info->class_count = legacy.numClasses;
     memcpy(info->classes, classes, legacy.numClasses * sizeof *classes);
-    info->classes_status = 0;
     return 0;
 }
 
-/* Query the RM instance reported by GPU_GET_ID_INFO_V2 and the supported
- * class list using a temporary client. This intentionally does not require a
- * known profile or driver ABI beyond the allocation envelope used by the
- * loader. */
+static int query_decode_caps(int ctl, NvHandle client, NvHandle device,
+                             struct engine_inventory *engine)
+{
+    NV0080_CTRL_NVDEC_GET_CAPS_PARAMS_V2 caps = {
+        .instanceId = NV2080_ENGINE_TYPE_NVDEC_IDX(engine->type),
+    };
+    int rc = rm_control(ctl, client, device, NV0080_CTRL_CMD_NVDEC_GET_CAPS_V2,
+                        &caps, sizeof caps);
+    if (!rc) {
+        memcpy(engine->caps, caps.capsTbl, sizeof engine->caps);
+        return 0;
+    }
+    NV0080_CTRL_NVDEC_GET_CAPS_PARAMS legacy = {
+        .instanceId = caps.instanceId,
+        .capsTblSize = sizeof engine->caps,
+        .capsTbl = (NvP64)engine->caps,
+    };
+    return rm_control(ctl, client, device, NV0080_CTRL_CMD_NVDEC_GET_CAPS,
+                      &legacy, sizeof legacy);
+}
+
+static int query_engines(int ctl, NvHandle client, NvHandle device, NvHandle subdevice,
+                         struct card_inventory *info)
+{
+    NV2080_CTRL_GPU_GET_ENGINES_V2_PARAMS list = {0};
+    int rc = rm_control(ctl, client, subdevice, NV2080_CTRL_CMD_GPU_GET_ENGINES_V2,
+                        &list, sizeof list);
+    if (rc) {
+        NV2080_CTRL_GPU_GET_ENGINES_PARAMS legacy = {
+            .engineCount = NV2080_GPU_MAX_ENGINES_LIST_SIZE,
+            .engineList = (NvP64)list.engineList,
+        };
+        rc = rm_control(ctl, client, subdevice, NV2080_CTRL_CMD_GPU_GET_ENGINES,
+                        &legacy, sizeof legacy);
+        if (rc)
+            return rc;
+        list.engineCount = legacy.engineCount;
+    }
+    if (list.engineCount > NV2080_GPU_MAX_ENGINES_LIST_SIZE)
+        return -EOVERFLOW;
+    info->engine_count = list.engineCount;
+    for (NvU32 i = 0; i < list.engineCount; ++i) {
+        struct engine_inventory *engine = &info->engines[i];
+        engine->type = list.engineList[i];
+        NV2080_CTRL_GPU_GET_ENGINE_CLASSLIST_PARAMS classes = {
+            .engineType = engine->type,
+            .numClasses = NV0080_CTRL_GPU_CLASSLIST_MAX_SIZE,
+            .classList = (NvP64)engine->classes,
+        };
+        rc = rm_control(ctl, client, subdevice, NV2080_CTRL_CMD_GPU_GET_ENGINE_CLASSLIST,
+                        &classes, sizeof classes);
+        engine->classes_status = rc;
+        if (!rc && classes.numClasses > NV0080_CTRL_GPU_CLASSLIST_MAX_SIZE)
+            engine->classes_status = -EOVERFLOW;
+        if (!engine->classes_status)
+            engine->class_count = classes.numClasses;
+        if (NV2080_ENGINE_TYPE_IS_NVDEC(engine->type))
+            engine->caps_status = query_decode_caps(ctl, client, device, engine);
+    }
+    return 0;
+}
+
+/* Inventory does not require a known decoder profile. */
 static int card_probe(const nv_ioctl_card_info_t *card, uint32_t major,
                       struct card_inventory *info)
 {
-    *info = (struct card_inventory){ .memory_status = -ENOTSUP };
+    *info = (struct card_inventory){0};
     char path[64];
     snprintf(path, sizeof path, "/dev/nvidia%u", card->minor_number);
     int gpu = open(path, O_RDWR | O_CLOEXEC);
@@ -236,12 +308,23 @@ static int card_probe(const nv_ioctl_card_info_t *card, uint32_t major,
                 int sub_rc = rm_alloc_object(ctl, major, client, device_handle,
                                              NV20_SUBDEVICE_0, &subdevice,
                                              sizeof subdevice, &subdevice_handle);
-                if (!sub_rc)
+                if (!sub_rc) {
+                    info->arch_status = rm_control(ctl, client, subdevice_handle,
+                                                   NV2080_CTRL_CMD_MC_GET_ARCH_INFO,
+                                                   &info->arch, sizeof info->arch);
+                    info->engines_status = query_engines(ctl, client, device_handle,
+                                                         subdevice_handle, info);
                     query_memory(ctl, client, subdevice_handle, info);
-                else
+                } else {
+                    info->arch_status = sub_rc;
+                    info->engines_status = sub_rc;
                     info->memory_status = sub_rc;
-            } else if (class_rc > 0)
-                class_rc = -class_rc;
+                }
+            } else {
+                info->arch_status = class_rc;
+                info->engines_status = class_rc;
+                info->memory_status = class_rc;
+            }
             info->classes_status = class_rc;
         }
         int free_rc = rm_free(ctl, client, client);
@@ -253,19 +336,67 @@ static int card_probe(const nv_ioctl_card_info_t *card, uint32_t major,
     return rc;
 }
 
-static void print_classes(const struct card_inventory *info)
+static void print_classes(int status, const NvU32 *classes, NvU32 count)
 {
-    if (info->classes_status) {
-        printf("  classes unavailable (%s)\n", rm_error(info->classes_status));
+    if (status) {
+        printf("  classes unavailable (%s)\n", rm_error(status));
         return;
     }
-    printf("  classes[%u]", info->class_count);
-    for (uint32_t i = 0; i < info->class_count; ++i) {
+    printf("  classes[%u]", count);
+    for (NvU32 i = 0; i < count; ++i) {
         if (i && i % 20 == 0)
             printf("\n    ");
-        printf(" %04x", info->classes[i]);
+        printf(" %04x", classes[i]);
     }
     putchar('\n');
+}
+
+static void print_inventory(const struct card_inventory *info)
+{
+    if (info->arch_status)
+        printf("  architecture unavailable (%s)\n", rm_error(info->arch_status));
+    else
+        printf("  architecture=%#x implementation=%#x revision=%#x subrevision=%#x\n",
+               info->arch.architecture, info->arch.implementation,
+               info->arch.revision, info->arch.subRevision);
+    print_classes(info->classes_status, info->classes, info->class_count);
+    if (!info->classes_status) {
+        bool advertised = false;
+        for (NvU32 i = 0; i < info->class_count; ++i)
+            advertised |= info->classes[i] == NV50_MEMORY_VIRTUAL;
+        printf("  NV50_MEMORY_VIRTUAL (%04x) advertised=%s\n",
+               NV50_MEMORY_VIRTUAL, advertised ? "yes" : "no");
+    }
+    if (info->engines_status) {
+        printf("  engines unavailable (%s)\n", rm_error(info->engines_status));
+        return;
+    }
+    printf("  engines[%u]\n", info->engine_count);
+    for (NvU32 i = 0; i < info->engine_count; ++i) {
+        const struct engine_inventory *engine = &info->engines[i];
+        NvU32 type = engine->type;
+        printf("    engine %#04x", type);
+        if (NV2080_ENGINE_TYPE_IS_COPY(type))
+            printf(" COPY%u", NV2080_ENGINE_TYPE_COPY_IDX(type));
+        else if (NV2080_ENGINE_TYPE_IS_NVDEC(type))
+            printf(" NVDEC%u%s", NV2080_ENGINE_TYPE_NVDEC_IDX(type),
+                   type == NV2080_ENGINE_TYPE_BSP ? "/BSP" : "");
+        else if (type == NV2080_ENGINE_TYPE_VP)
+            printf(" VP");
+        else if (type == NV2080_ENGINE_TYPE_PPP)
+            printf(" PPP");
+        print_classes(engine->classes_status, engine->classes, engine->class_count);
+        if (NV2080_ENGINE_TYPE_IS_NVDEC(type)) {
+            if (engine->caps_status) {
+                printf("      NVDEC caps unavailable (%s)\n", rm_error(engine->caps_status));
+                continue;
+            }
+            printf("      NVDEC caps[%zu]", sizeof engine->caps);
+            for (size_t j = 0; j < sizeof engine->caps; ++j)
+                printf(" %02x", engine->caps[j]);
+            putchar('\n');
+        }
+    }
 }
 
 static void print_memory(const struct card_inventory *info)
@@ -377,7 +508,7 @@ int main(int argc, char **argv)
         printf("GPU %u %04x:%02x:%02x.%u [%04x:%04x] id=%08x rm-instance=%u %s\n",
                card->minor_number, pci->domain, pci->bus, pci->slot, pci->function,
                pci->vendor_id, pci->device_id, card->gpu_id, info.instance, name);
-        print_classes(&info);
+        print_inventory(&info);
         print_memory(&info);
     }
     if (!found) {
