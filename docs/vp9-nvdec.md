@@ -403,8 +403,10 @@ GOLDEN and ALTREF. The reverse fixture uses a 640×360 LAST for a
 An error-resilient inter picture can use a retired VP9 reconstruction
 from another context on the same device. The parsed error-resilient
 flag selects the existing probability and segmentation reset paths.
-Submission rejects pending or failed foreign writes and reserves the
-reconstruction for reading until the consuming job retires. The writer
+Submission synchronously retires pending foreign writers, checks that
+each selected write still matches and reserves the reconstruction for
+reading until the consuming job retires. A busy producer context returns
+`VA_STATUS_ERROR_SURFACE_BUSY`. Failed writes cannot be used. The writer
 can remain alive or have already been destroyed. This reset path needs no history transfer.
 
 For non-error-resilient inter pictures a fresh decoder can continue one
@@ -424,6 +426,11 @@ displayed frames in each matched libvpx through native NV12 EGL on the
 RTX 5070 with driver 620.85.02. In the no-refresh test, omitting the
 hidden picture changed the second libvpx display despite identical
 reference pixels.
+
+The pending-writer check delays destruction of the first two VA contexts
+until the third is destroyed. On the RTX 5070 the debug log confirmed
+retirement of the hidden 384×216 LAST writer during the final submission.
+Both displays matched libvpx through native and split-plane EGL.
 
 Both error-resilient Profile 0 fixtures matched libvpx on both displayed frames on the
 RTX 5070 with ordinary FFmpeg context recreation, including split-plane

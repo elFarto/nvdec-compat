@@ -773,11 +773,21 @@ VAStatus vaCreateSurfaces(VADisplay dpy, unsigned format, unsigned width,
  * while FFmpeg replaces its surface pool for the hidden frame and back. */
 static VAContextID vp9_context = VA_INVALID_ID;
 static unsigned vp9_creates;
+static VAContextID vp9_deferred[2];
 
 VAStatus vaDestroyContext(VADisplay dpy, VAContextID id)
 {
     typeof(&vaDestroyContext) real = dlsym(RTLD_NEXT, "vaDestroyContext");
     CHECK(real);
+    if (getenv("NV_TEST_VP9_PENDING")) {
+        CHECK(vp9_creates >= 1 && vp9_creates <= 3);
+        if (vp9_creates < 3) {
+            vp9_deferred[vp9_creates - 1] = id;
+            return VA_STATUS_SUCCESS;
+        }
+        for (unsigned i = 0; i < 2; ++i)
+            CHECK(real(dpy, vp9_deferred[i]) == VA_STATUS_SUCCESS);
+    }
     if (vp9_context != VA_INVALID_ID && id == vp9_context && vp9_creates < 3)
         return VA_STATUS_SUCCESS;
     return real(dpy, id);
@@ -795,6 +805,8 @@ VAStatus vaCreateContext(VADisplay dpy, VAConfigID config, int width, int height
         width = 1920;
         height = 1080;
     }
+    if (getenv("NV_TEST_VP9_PENDING"))
+        ++vp9_creates;
     if (getenv("NV_TEST_VP9_SINGLE_CONTEXT")) {
         ++vp9_creates;
         CHECK(vp9_creates <= 3 && width <= 640 && height <= 368);

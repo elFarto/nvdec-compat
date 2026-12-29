@@ -1349,12 +1349,19 @@ driver teardown.
 Cross-context prediction requires an explicit backend opt-in for the
 consuming picture. The surface records the producer codec alongside the
 writer ID so validation does not need a live producer context. Only
-VP9 inter pictures opt in. Every foreign reference must
-come from the same codec and device, have a complete reconstruction in
-`NV_CONTENT_READY` and have no pending job or decode error. Normal layout
-checks and storage reservations still apply. No foreign job enters the
-consumer’s retirement dependency list. Pending producers would require
-cross-channel ordering and failure propagation.
+VP9 inter pictures opt in. Every foreign reference must come from the
+same codec and device. Error-resilient pictures can reference a pending
+producer. Submission snapshots the writer job IDs under the surface locks,
+drops those locks and retires each distinct pending writer before starting
+the consumer. The consumer context stays locked. A nonblocking producer
+lock avoids deadlock for simultaneous opposite-direction submissions and
+returns `VA_STATUS_ERROR_SURFACE_BUSY` on contention. A producer failure
+or timeout stops the submission before any consumer commands are queued.
+
+Each planning attempt rechecks the writer IDs and requires complete
+reconstructions in `NV_CONTENT_READY` with no pending job or decode error.
+Normal layout checks and storage reservations still apply. No foreign job
+enters the consumer’s retirement dependency list.
 
 VP9 surfaces retain a reference to CPU sequence history and the unique
 job ID of their last write. Each refreshed VP9 slot records that ID.

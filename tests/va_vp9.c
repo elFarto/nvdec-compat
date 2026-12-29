@@ -1,4 +1,5 @@
 #include <drm_fourcc.h>
+#include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -215,6 +216,26 @@ static int fake_decode(nv_decoder* dec, const nv_picture* pic, const nv_bindings
    return 0;
 }
 
+static int fail_retirement(nv_decoder* dec, nv_job* job) {
+   CHECK(dec == &job->ctx->decoder && job->target_count == 1);
+   CHECK(job->targets[0]->pending_job == job->id);
+   return -EIO;
+}
+
+/* Simulate a replacement write winning the race while submission has
+ * dropped the surface locks. The original job must not publish over it. */
+static int replace_during_retirement(nv_decoder* dec, nv_job* job) {
+   CHECK(dec == &job->ctx->decoder && job->target_count == 1);
+   nv_surface* ref = job->targets[0];
+   CHECK(!pthread_mutex_trylock(&ref->lock));
+   ++ref->generation;
+   ref->writer_job = UINT64_MAX;
+   ref->pending_job = 0;
+   ref->content = NV_CONTENT_READY;
+   CHECK(!pthread_mutex_unlock(&ref->lock));
+   return 0;
+}
+
 /* Exercise real planning, publication, retirement and access reservations
  * with two contexts and preallocated surfaces, without opening a GPU. */
 static void check_foreign_references(nv_driver* drv) {
@@ -257,7 +278,24 @@ static void check_foreign_references(nv_driver* drv) {
    };
    CHECK(!nv_va_submit_picture(&ctx[0], &key.base));
    CHECK(ref->content == NV_CONTENT_PENDING && ref->writer_codec == NV_DECODE_CODEC_VP9);
+   inter.error_resilient = false;
    CHECK(nv_va_submit_picture(&ctx[1], &inter.base) == VA_STATUS_ERROR_INVALID_SURFACE);
+   inter.error_resilient = true;
+   CHECK(!pthread_mutex_lock(&ctx[0].lock));
+   CHECK(nv_va_submit_picture(&ctx[1], &inter.base) == VA_STATUS_ERROR_SURFACE_BUSY);
+   CHECK(!pthread_mutex_unlock(&ctx[0].lock));
+   CHECK(ref->pending_job && !ctx[1].decoder.sequence);
+
+   ops.retire = fail_retirement;
+   CHECK(nv_va_submit_picture(&ctx[1], &inter.base) == VA_STATUS_ERROR_DECODING_ERROR);
+   CHECK(ref->content == NV_CONTENT_FAILED && !ref->pending_job);
+   CHECK(!ctx[1].decoder.sequence && !surfaces[1].generation);
+   ops.retire = replace_during_retirement;
+   CHECK(!nv_va_submit_picture(&ctx[0], &key.base));
+   CHECK(nv_va_submit_picture(&ctx[1], &inter.base) == VA_STATUS_ERROR_INVALID_SURFACE);
+   CHECK(ref->writer_job == UINT64_MAX && !ctx[1].decoder.sequence && !surfaces[1].generation);
+   ops.retire = NULL;
+   CHECK(!nv_va_submit_picture(&ctx[0], &key.base));
    CHECK(!nv_va_retire_job(drv, ref->pending_job));
    CHECK(ref->content == NV_CONTENT_READY && !ref->pending_job);
    inter.error_resilient = false;
@@ -279,7 +317,12 @@ static void check_foreign_references(nv_driver* drv) {
    CHECK(nv_va_submit_picture(&ctx[0], &key.base) == VA_STATUS_ERROR_SURFACE_BUSY);
    CHECK(!nv_va_retire_job(drv, surfaces[1].pending_job));
    CHECK(!nv_va_submit_picture(&ctx[0], &key.base));
-   CHECK(!nv_va_retire_job(drv, ref->pending_job));
+   CHECK(ref->pending_job);
+   CHECK(!nv_va_submit_picture(&ctx[1], &inter.base));
+   CHECK(ref->content == NV_CONTENT_READY && !ref->pending_job);
+   CHECK(surfaces[1].pending_job && ctx[1].decoder.sequence == 2);
+   CHECK(nv_va_submit_picture(&ctx[0], &key.base) == VA_STATUS_ERROR_SURFACE_BUSY);
+   CHECK(!nv_va_retire_job(drv, surfaces[1].pending_job));
    nv_job_registry_fini(&drv->jobs);
    for (unsigned i = 0; i < 2; ++i) {
       CHECK(ctx[i].refs == 1 && surfaces[i].refs == 1 && storage[i].refs == 2);

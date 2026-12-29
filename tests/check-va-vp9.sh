@@ -26,6 +26,10 @@ compare() {
         -reinit_filter 0 -hwaccel vaapi -hwaccel_device "$node" -hwaccel_output_format vaapi \
         -i "$input" -map 0:v:0 -vf hwmap=mode=read,format=drm_prime -noautoscale -fps_mode passthrough \
         -f null - 2>&1) || { echo "$output" >&2; exit 1; }
+    if [[ -n ${NV_TEST_VP9_PENDING:-} ]]; then
+        grep -q 'retiring foreign writer' <<<"$output" || { echo "$output" >&2; exit 1; }
+        output=$(grep -E 'retiring foreign writer|EGL renderer|^Matched' <<<"$output")
+    fi
     echo "$output"
     grep -qx "Matched $frames ${format^^} frames" <<<"$output"
 }
@@ -61,6 +65,9 @@ NV_TEST_VP9_SINGLE_CONTEXT=1 verify_stream "$tmp/intra-only-reference-384x216.iv
 python3 samples/va/vp9-reference.py "$tmp/hidden-384x216.ivf" "$tmp/visible-640x360.ivf" "$tmp/larger-last.ivf"
 verify_stream "$tmp/larger-last.ivf" 384x216 2 nv12 nv12
 NV_TEST_VP9_SINGLE_CONTEXT=1 verify_stream "$tmp/larger-last.ivf" 384x216 2 nv12 nv12
+
+# Defer context destruction so the hidden LAST writer is still pending.
+NV_LOG=debug NV_TEST_VP9_PENDING=1 verify_stream "$tmp/intra-only-reference-384x216.ivf" 640x360 2 nv12 nv12
 
 # A hidden inter picture updates context 0 even when no slot is refreshed.
 ffmpeg -nostdin -v error -f lavfi -i testsrc2=size=128x72:rate=30 -frames:v 6 \

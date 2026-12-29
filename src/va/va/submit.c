@@ -373,7 +373,41 @@ int nv_va_retire_job(nv_driver* drv, uint64_t job_id) {
    return result;
 }
 
-static VAStatus validate_picture_locked(nv_va_context* ctx, nv_decoder* dec, const nv_picture* pic, nv_surface* const* outputs) {
+/* Keep the consumer context locked, but never block acquiring a second
+ * context. Opposite-direction submissions can otherwise deadlock. No
+ * surface or registry locks are held during producer retirement. */
+static VAStatus retire_foreign_writer(nv_va_context* ctx, uint64_t id) {
+   nv_job* job = nv_job_registry_get(&ctx->drv->jobs, id);
+   if (!job) {
+      /* Another waiter retired it. Recheck the published result below. */
+      return VA_STATUS_SUCCESS;
+   }
+   nv_va_context* producer = job->ctx;
+   VAStatus status = VA_STATUS_SUCCESS;
+   if (!producer || producer == ctx) {
+      status = VA_STATUS_ERROR_INVALID_SURFACE;
+   } else if (pthread_mutex_trylock(&producer->lock)) {
+      status = VA_STATUS_ERROR_SURFACE_BUSY;
+   } else {
+      NV_LOG(NV_LOG_DEBUG, "retiring foreign writer %llu before decode", (unsigned long long)id);
+      int rc = retire_job_locked(job);
+      pthread_mutex_unlock(&producer->lock);
+      if (rc) {
+         status = rc == -ETIMEDOUT ? VA_STATUS_ERROR_TIMEDOUT : VA_STATUS_ERROR_DECODING_ERROR;
+      }
+   }
+   nv_job_unref(job);
+   return status;
+}
+
+typedef struct foreign_refs {
+   uint64_t writers[NV_MAX_REFERENCES];
+   uint64_t pending[NV_MAX_REFERENCES];
+   unsigned count;
+} foreign_refs;
+
+static VAStatus validate_picture_locked(nv_va_context* ctx, nv_decoder* dec, const nv_picture* pic, nv_surface* const* outputs,
+                                        foreign_refs* foreign, bool preflight) {
    for (unsigned i = 0; i < 2 && outputs[i]; ++i) {
       const nv_surface* target = outputs[i];
       if (target->width < pic->coded.width || target->height < pic->coded.height ||
@@ -391,12 +425,35 @@ static VAStatus validate_picture_locked(nv_va_context* ctx, nv_decoder* dec, con
           (!dec->ops->variable_reference_size && (ref->coded_width != pic->coded.width || ref->coded_height != pic->coded.height))) {
          return VA_STATUS_ERROR_INVALID_SURFACE;
       }
-      /* Foreign jobs cannot be retired under this context's lock. Only
-       * reuse successfully retired pixels from the same codec and device. */
-      if (ref->writer_id != ctx->id &&
-          (!ref->writer_id || ref->dev != dec->dev || ref->writer_codec != dec->ops->codec || ref->content != NV_CONTENT_READY ||
-           ref->pending_job || !dec->ops->allow_foreign_references || !dec->ops->allow_foreign_references(pic))) {
+      if (ref->writer_id == ctx->id) {
+         continue;
+      }
+      bool pending = ref->pending_job != 0;
+      if (!ref->writer_id || !ref->writer_job || ref->dev != dec->dev || ref->writer_codec != dec->ops->codec ||
+          !dec->ops->allow_foreign_references || !dec->ops->allow_foreign_references(pic, pending)) {
          return VA_STATUS_ERROR_INVALID_SURFACE;
+      }
+      /* Planning can drop and reacquire the locks several times. Never
+       * substitute a newer reconstruction for the one we checked. */
+      if (!preflight && foreign->writers[i] != ref->writer_job) {
+         return VA_STATUS_ERROR_INVALID_SURFACE;
+      }
+      foreign->writers[i] = ref->writer_job;
+      if (!pending) {
+         if (ref->content != NV_CONTENT_READY) {
+            return VA_STATUS_ERROR_INVALID_SURFACE;
+         }
+         continue;
+      }
+      if (!preflight || ref->content != NV_CONTENT_PENDING || ref->pending_job != ref->writer_job) {
+         return VA_STATUS_ERROR_INVALID_SURFACE;
+      }
+      unsigned j = 0;
+      while (j < foreign->count && foreign->pending[j] != ref->pending_job) {
+         ++j;
+      }
+      if (j == foreign->count) {
+         foreign->pending[foreign->count++] = ref->pending_job;
       }
    }
    return VA_STATUS_SUCCESS;
@@ -446,12 +503,20 @@ VAStatus nv_va_submit_picture(nv_va_context* ctx, const nv_picture* pic) {
    }
    nv_surface* locked[NV_MAX_REFERENCES + 2];
    unsigned count = lock_picture(pic, locked);
-   VAStatus status = validate_picture_locked(ctx, dec, pic, outputs);
+   foreign_refs foreign = {0};
+   VAStatus status = validate_picture_locked(ctx, dec, pic, outputs, &foreign, true);
    while (count) {
       pthread_mutex_unlock(&locked[--count]->lock);
    }
    if (status != VA_STATUS_SUCCESS) {
       return status;
+   }
+
+   for (unsigned i = 0; i < foreign.count; ++i) {
+      status = retire_foreign_writer(ctx, foreign.pending[i]);
+      if (status != VA_STATUS_SUCCESS) {
+         return status;
+      }
    }
 
    nv_job* job = nv_job_create();
@@ -485,7 +550,7 @@ VAStatus nv_va_submit_picture(nv_va_context* ctx, const nv_picture* pic) {
 
    for (;;) {
       count = lock_picture(pic, locked);
-      status = validate_picture_locked(ctx, dec, pic, outputs);
+      status = validate_picture_locked(ctx, dec, pic, outputs, &foreign, false);
       if (status != VA_STATUS_SUCCESS) {
          goto done;
       }

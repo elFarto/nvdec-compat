@@ -127,9 +127,9 @@ static const vp9_det_state* vp9_visible_det(const nv_decoder* dec) {
    return tail && tail->next_state ? (const vp9_det_state*)tail->next_state : &state->sequence->det;
 }
 
-static bool vp9_allow_foreign_references(const nv_picture* picture) {
+static bool vp9_allow_foreign_references(const nv_picture* picture, bool pending) {
    const nv_picture_vp9* pic = (const nv_picture_vp9*)picture;
-   return !pic->key_frame && !pic->intra_only && (pic->error_resilient || (picture->refs[0] && picture->refs[0]->history));
+   return !pic->key_frame && !pic->intra_only && (pic->error_resilient || (!pending && picture->refs[0] && picture->refs[0]->history));
 }
 
 static bool vp9_picture_independent(const nv_picture_vp9* pic) {
