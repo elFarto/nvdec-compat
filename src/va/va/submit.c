@@ -149,14 +149,19 @@ static int add_pending_dependencies(nv_job* job, const nv_picture* pic) {
    return 0;
 }
 
+static void record_writer(nv_surface* target, const nv_va_context* ctx, const nv_picture* pic) {
+   target->writer_id = ctx->id;
+   target->writer_codec = ctx->decoder.ops->codec;
+   target->writer_sequence = ctx->decoder.sequence;
+   target->first_field = pic->part == NV_FIRST_FIELD;
+   target->coded_width = pic->coded.width;
+   target->coded_height = pic->coded.height;
+}
+
 static void publish_pending(nv_job* job, nv_va_context* ctx, const nv_picture* pic) {
    for (unsigned i = 0; i < job->target_count; ++i) {
       nv_surface* target = job->targets[i];
-      target->writer_id = ctx->id;
-      target->writer_sequence = ctx->decoder.sequence;
-      target->first_field = pic->part == NV_FIRST_FIELD;
-      target->coded_width = pic->coded.width;
-      target->coded_height = pic->coded.height;
+      record_writer(target, ctx, pic);
       target->error = (nv_surface_error){0};
       target->content = NV_CONTENT_PENDING;
       target->pending_job = job->id;
@@ -376,8 +381,18 @@ static VAStatus validate_picture_locked(nv_va_context* ctx, nv_decoder* dec, con
    }
    for (unsigned i = 0; i < NV_MAX_REFERENCES; ++i) {
       const nv_surface* ref = pic->refs[i];
-      if (ref && (ref == pic->target || ref == pic->display_target || !ref->decode || ref->first_field || nv_surface_decode_failed(ref) || ref->writer_id != ctx->id ||
-                  (!dec->ops->variable_reference_size && (ref->coded_width != pic->coded.width || ref->coded_height != pic->coded.height)))) {
+      if (!ref) {
+         continue;
+      }
+      if (ref == pic->target || ref == pic->display_target || !ref->decode || ref->first_field || nv_surface_decode_failed(ref) ||
+          (!dec->ops->variable_reference_size && (ref->coded_width != pic->coded.width || ref->coded_height != pic->coded.height))) {
+         return VA_STATUS_ERROR_INVALID_SURFACE;
+      }
+      /* Foreign jobs cannot be retired under this context's lock. Only
+       * reuse successfully retired pixels from the same codec and device. */
+      if (ref->writer_id != ctx->id &&
+          (!ref->writer_id || ref->dev != dec->dev || ref->writer_codec != dec->ops->codec || ref->content != NV_CONTENT_READY ||
+           ref->pending_job || !dec->ops->allow_foreign_references || !dec->ops->allow_foreign_references(pic))) {
          return VA_STATUS_ERROR_INVALID_SURFACE;
       }
    }
@@ -559,11 +574,7 @@ VAStatus nv_va_submit_picture(nv_va_context* ctx, const nv_picture* pic) {
       if (committed) {
          for (unsigned i = 0; i < 2 && outputs[i]; ++i) {
             nv_surface* target = outputs[i];
-            target->writer_id = ctx->id;
-            target->writer_sequence = dec->sequence;
-            target->first_field = pic->part == NV_FIRST_FIELD;
-            target->coded_width = pic->coded.width;
-            target->coded_height = pic->coded.height;
+            record_writer(target, ctx, pic);
             target->content = NV_CONTENT_FAILED;
             target->error = (nv_surface_error){.type = rc == -EIO ? NV_DECODE_ERROR_MB : NV_DECODE_ERROR_RESET};
             target->pending_job = 0;

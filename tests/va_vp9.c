@@ -8,6 +8,7 @@
 #include "driver.h"
 #include "nvdec/layout.h"
 #include "nvdec/vp9_nvdec.h"
+#include "submit.h"
 #include "video/vp9.h"
 
 #define CHECK(cond)                                                        \
@@ -24,6 +25,7 @@ static VAStatus send_buffer(nv_va_context* ctx, VABufferType type, void* data, u
 }
 
 static void release_picture(nv_picture* pic) {
+   surface_unref(pic->target);
    for (unsigned i = 0; i < NV_MAX_REFERENCES; ++i) {
       surface_unref(pic->refs[i]);
    }
@@ -202,6 +204,89 @@ static void check_reference_layouts(void) {
    }
 }
 
+static int fake_decode(nv_decoder* dec, const nv_picture* pic, const nv_bindings* bindings, nv_job* job) {
+   if (pic->refs[0]) {
+      CHECK(!job->dependency_count);
+      CHECK(bindings->refs[0].coded.width == 384 && bindings->refs[0].coded.height == 216);
+      CHECK(bindings->refs[0].va == bindings->refs[2].va);
+   }
+   ++dec->sequence;
+   return 0;
+}
+
+/* Exercise real planning, publication, retirement and access reservations
+ * with two contexts and preallocated surfaces, without opening a GPU. */
+static void check_foreign_references(nv_driver* drv) {
+   nv_decoder_ops ops = nv_vp9_nvdec_ops;
+   ops.decode = fake_decode;
+   ops.retire = NULL;
+   ops.job_queued = NULL;
+   nv_va_context ctx[2] = {0};
+   nv_surface surfaces[2] = {0};
+   nv_surface_storage storage[2] = {0};
+   const nv_dimensions sizes[] = {{384, 216}, {640, 360}};
+   nv_job_registry_init(&drv->jobs);
+   for (unsigned i = 0; i < 2; ++i) {
+      ctx[i].drv = drv;
+      ctx[i].refs = 1;
+      ctx[i].id = i + 1;
+      ctx[i].config.desc.codec = NV_DECODE_CODEC_VP9;
+      ctx[i].decoder = (nv_decoder){.ops = &ops, .dev = drv->rm, .opened = true, .have_drm_info = true};
+      CHECK(!pthread_mutex_init(&ctx[i].lock, NULL));
+      nv_surface* surface = &surfaces[i];
+      CHECK(!pthread_mutex_init(&surface->lock, NULL));
+      atomic_init(&surface->refs, 1);
+      surface->dev = drv->rm;
+      surface->width = sizes[i].width;
+      surface->height = sizes[i].height;
+      surface->fourcc = DRM_FORMAT_NV12;
+      surface->decode = surface->presentation = &storage[i];
+      atomic_init(&storage[i].refs, 2);
+      storage[i].objects[0].gpu.va = (i + 1) * 0x100000;
+      CHECK(!nv_decode_private_layout(&ctx[i].decoder, surface->width, surface->height, surface->fourcc, &storage[i].spec));
+      storage[i].spec.placement.exportable = true;
+   }
+
+   nv_surface* ref = &surfaces[0];
+   nv_picture_vp9 key = {.base = {.target = ref, .coded = sizes[0]}, .key_frame = true, .bit_depth = 8};
+   nv_picture_vp9 inter = {
+       .base = {.target = &surfaces[1], .coded = sizes[1], .refs = {ref, ref, ref}},
+       .error_resilient = true,
+       .bit_depth = 8,
+   };
+   CHECK(!nv_va_submit_picture(&ctx[0], &key.base));
+   CHECK(ref->content == NV_CONTENT_PENDING && ref->writer_codec == NV_DECODE_CODEC_VP9);
+   CHECK(nv_va_submit_picture(&ctx[1], &inter.base) == VA_STATUS_ERROR_INVALID_SURFACE);
+   CHECK(!nv_va_retire_job(drv, ref->pending_job));
+   CHECK(ref->content == NV_CONTENT_READY && !ref->pending_job);
+   inter.error_resilient = false;
+   CHECK(nv_va_submit_picture(&ctx[1], &inter.base) == VA_STATUS_ERROR_INVALID_SURFACE);
+   inter.error_resilient = true;
+   ref->dev = NULL;
+   CHECK(nv_va_submit_picture(&ctx[1], &inter.base) == VA_STATUS_ERROR_INVALID_SURFACE);
+   ref->dev = drv->rm;
+   ref->writer_codec = NV_DECODE_CODEC_AV1;
+   CHECK(nv_va_submit_picture(&ctx[1], &inter.base) == VA_STATUS_ERROR_INVALID_SURFACE);
+   ref->writer_codec = NV_DECODE_CODEC_VP9;
+   ref->content = NV_CONTENT_EMPTY;
+   CHECK(nv_va_submit_picture(&ctx[1], &inter.base) == VA_STATUS_ERROR_INVALID_SURFACE);
+   ref->content = NV_CONTENT_FAILED;
+   CHECK(nv_va_submit_picture(&ctx[1], &inter.base) == VA_STATUS_ERROR_INVALID_SURFACE);
+   ref->content = NV_CONTENT_READY;
+   CHECK(!ctx[1].decoder.sequence && !surfaces[1].generation);
+   CHECK(!nv_va_submit_picture(&ctx[1], &inter.base));
+   CHECK(nv_va_submit_picture(&ctx[0], &key.base) == VA_STATUS_ERROR_SURFACE_BUSY);
+   CHECK(!nv_va_retire_job(drv, surfaces[1].pending_job));
+   CHECK(!nv_va_submit_picture(&ctx[0], &key.base));
+   CHECK(!nv_va_retire_job(drv, ref->pending_job));
+   nv_job_registry_fini(&drv->jobs);
+   for (unsigned i = 0; i < 2; ++i) {
+      CHECK(ctx[i].refs == 1 && surfaces[i].refs == 1 && storage[i].refs == 2);
+      pthread_mutex_destroy(&surfaces[i].lock);
+      pthread_mutex_destroy(&ctx[i].lock);
+   }
+}
+
 int main(void) {
    check_reference_layouts();
    static const uint32_t formats[] = {DRM_FORMAT_NV12, DRM_FORMAT_P010, DRM_FORMAT_P012};
@@ -224,6 +309,8 @@ int main(void) {
    drv.profiles.frontend[NV_DECODE_CODEC_VP9] = &nv_va_vp9_ops;
    drv.profiles.backend[NV_DECODE_CODEC_VP9] = &nv_vp9_nvdec_ops;
    check_attributes(&drv);
+   CHECK(!pthread_mutex_init(&drv.lock, NULL));
+   check_foreign_references(&drv);
 
    VASurfaceID ids[4], p010, p012, small;
    CHECK(!nv_va_surface_pool_init(&drv.surfaces, &drv));
@@ -326,5 +413,6 @@ int main(void) {
    release_picture(ctx.picture);
 
    nv_va_surface_pool_fini(&drv.surfaces);
+   pthread_mutex_destroy(&drv.lock);
    return 0;
 }

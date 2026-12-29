@@ -52,9 +52,5 @@ done
 for geometry in 640x360 384x216; do
     input="$tmp/intra-only-reference-$geometry.ivf"
     python3 samples/va/vp9-reference.py "$tmp/visible-640x360.ivf" "$tmp/hidden-$geometry.ivf" "$input"
-    if [[ $geometry == 640x360 || ${NV_TEST_VP9_RESIZE:-0} == 1 ]]; then
-        verify_stream "$input" 640x360 2 nv12 nv12
-    else
-        echo "Skipping VP9 cross-context scaled LAST reference (NV_TEST_VP9_RESIZE=1 to reproduce)" >&2
-    fi
+    verify_stream "$input" 640x360 2 nv12 nv12
 done

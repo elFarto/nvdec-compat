@@ -8,6 +8,7 @@
 
 #include "drm/layout.h"
 #include "video/fence.h"
+#include "rm/decode_caps.h"
 #include "rm/device.h"
 #include "rm/memory.h"
 
@@ -107,6 +108,7 @@ typedef struct nv_surface {
    uint64_t pending_job; /* job ID of the latest accepted write, 0 if retired */
    enum nv_content content;
    uint32_t writer_id;
+   enum nv_decode_codec writer_codec; /* valid with a nonzero writer_id */
    uint32_t coded_width, coded_height; /* last reconstruction */
    bool first_field;
    uint32_t writer_sequence;

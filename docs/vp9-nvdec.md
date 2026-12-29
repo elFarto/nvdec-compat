@@ -391,20 +391,33 @@ own reconstructed dimensions. VP9 programs each slot's pitch in samples
 and its own luma and chroma addresses. All slots must use compatible
 tiling because the VP9 descriptor has one GOB height for the picture.
 
-The VP9 hardware check uses a test-only libva interposer to keep one
-640×368 context while FFmpeg replaces the surface pool twice. A 640×360
-inter picture references a hidden 384×216 LAST alongside 640×360 GOLDEN
-and ALTREF. The reverse fixture uses a 640×360 LAST for a 384×216 inter
-picture. Both error-resilient Profile 0 fixtures matched libvpx on both
-displayed frames on the RTX 5070. Mixed-size Profile 2 references and
-persistent state across non-error-resilient resizes remain unverified.
+### Cross-context reference reuse
 
-Ordinary FFmpeg playback creates a new context at each size change.
-On the smaller-LAST fixture, both earlier decoders closed after successful
-job retirement. Parameter upload now accepts the smaller surface, but
-`vaEndPicture` rejects the foreign writer with `VA_STATUS_ERROR_INVALID_SURFACE`.
-Run `NV_TEST_VP9_RESIZE=1 tests/check-va-vp9.sh build` to reproduce the
-cross-context failure.
+FFmpeg creates a new VA context at each coded size change. In the
+640×360 → 384×216 → 640×360 fixture, both previous decoders closed
+after successful job retirement. The final inter picture uses the
+384×216 hidden picture as LAST and the first 640×360 picture as both
+GOLDEN and ALTREF. The reverse fixture uses a 640×360 LAST for a
+384×216 inter picture.
+
+An error-resilient inter picture can use a retired VP9 reconstruction
+from another context on the same device. The parsed error-resilient
+flag selects the existing probability and segmentation reset paths.
+Submission rejects pending or failed foreign writes and reserves the
+reconstruction for reading until the consuming job retires. The writer
+can remain alive or have already been destroyed. No decoder history is
+transferred. Non-error-resilient inter pictures still require references
+from their own context.
+
+Both Profile 0 fixtures matched libvpx on both displayed frames on the
+RTX 5070 with ordinary FFmpeg context recreation, including split-plane
+EGL export. Direct FFmpeg NV12 downloads without the interposer also
+matched libvpx byte for byte in both directions. The hardware suite
+also runs each fixture with a test interposer that retains a single
+640×368 context while FFmpeg replaces the surface pool. Mixed-size
+Profile 2 references remain unverified on hardware.
+
+### Additional VA tile fixtures
 
 Six frames each matched libvpx with 4×1 tiles at 1088×384 (NV12), 4×4 at
 1024×512 (P010), and 1×4 at 398×512 (P012). The P010 and P012 cases also

@@ -37,6 +37,10 @@ verify_stream() {
         -noautoscale -pix_fmt "$pix_fmt" -fps_mode passthrough -f rawvideo -y "$reference"
     compare "$input" "$reference" "$size" "$frames" "$format"
     case ${input##*/} in
+        intra-only-reference-384x216.ivf|larger-last.ivf)
+            if [[ -z ${NV_TEST_VP9_SINGLE_CONTEXT:-} ]]; then
+                compare "$input" "$reference" "$size" "$frames" "$format" split
+            fi ;;
         tiles-4x4-10bit.ivf|tiles-1x4-12bit.ivf)
             compare "$input" "$reference" "$size" "$frames" "$format" split ;;
     esac
@@ -55,6 +59,7 @@ source samples/va/vp9.sh
 NV_TEST_VP9_SINGLE_CONTEXT=1 verify_stream "$tmp/intra-only-reference-384x216.ivf" 640x360 2 nv12 nv12
 # Swap the mirrored and normal sources to exercise a larger LAST as well.
 python3 samples/va/vp9-reference.py "$tmp/hidden-384x216.ivf" "$tmp/visible-640x360.ivf" "$tmp/larger-last.ivf"
+verify_stream "$tmp/larger-last.ivf" 384x216 2 nv12 nv12
 NV_TEST_VP9_SINGLE_CONTEXT=1 verify_stream "$tmp/larger-last.ivf" 384x216 2 nv12 nv12
 
 # Split-plane export keeps the same native planes in separate DMA-BUF objects.

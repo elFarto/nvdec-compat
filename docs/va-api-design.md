@@ -1270,7 +1270,7 @@ fence is pending.
    [mpeg2_fill_slices](../tests/mpeg2_ts.c).
 4. **Reserve.** Lock the unique participating surfaces in stable order
    across contexts. Recheck reference generations, readiness, layout and
-   decoder association. Initially reject cross-context references. Prepare
+   decoder association. Check the backend’s cross-context policy. Prepare
    storage and bindings. A pre-submit failure preserves the old generation,
    storage, result and weak writer link.
 5. **Submit and wait.** Call `decode` once to queue reconstruction and
@@ -1344,9 +1344,17 @@ Failed submissions release provisional reservations. Registered jobs
 release them at retirement even if a worker or dependency still pins the
 job. If cancellation cannot establish GPU quiescence, quarantine pins
 the exact allocations and blocks further job reservations on them until
-driver teardown. Cross-context prediction remains disabled. Supporting
-pending foreign producers will require cross-channel ordering and failure
-propagation.
+driver teardown.
+
+Cross-context prediction requires an explicit backend opt-in for the
+consuming picture. The surface records the producer codec alongside the
+writer ID so validation does not need a live producer context. Only
+error-resilient VP9 inter pictures opt in. Every foreign reference must
+come from the same codec and device, have a complete reconstruction in
+`NV_CONTENT_READY` and have no pending job or decode error. Normal layout
+checks and storage reservations still apply. No foreign job enters the
+consumer’s retirement dependency list. Pending producers would require
+cross-channel ordering and failure propagation.
 
 ### Later asynchronous submission
 

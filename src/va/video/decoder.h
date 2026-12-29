@@ -63,6 +63,9 @@ typedef struct nv_decoder_ops {
    int (*plan)(const nv_decoder* dec, const nv_picture* pic, const nv_surface_alloc* presentation, const nv_surface_alloc* display_presentation,
                nv_decode_plan* out);
    bool variable_reference_size;
+   /* Opt in only for pictures that can use a completed reconstruction
+    * without the producing context's codec state. */
+   bool (*allow_foreign_references)(const nv_picture* pic);
    bool (*reference_compatible)(nv_dimensions coded, const nv_surface_alloc* target, nv_dimensions ref_coded, const nv_surface_alloc* ref);
    /* Build and queue commands. Must not wait. */
    int (*decode)(nv_decoder* dec, const nv_picture* pic, const nv_bindings* bindings, nv_job* job);

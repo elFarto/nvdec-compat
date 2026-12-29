@@ -144,6 +144,11 @@ static const vp9_det_state* vp9_visible_det(const nv_decoder* dec) {
    return tail && tail->next_state ? (const vp9_det_state*)tail->next_state : &state->det;
 }
 
+static bool vp9_allow_foreign_references(const nv_picture* picture) {
+   const nv_picture_vp9* pic = (const nv_picture_vp9*)picture;
+   return !pic->key_frame && !pic->intra_only && pic->error_resilient;
+}
+
 static bool vp9_picture_independent(const nv_picture_vp9* pic) {
    return pic->key_frame || pic->intra_only || pic->error_resilient;
 }
@@ -764,6 +769,7 @@ const nv_decoder_ops nv_vp9_nvdec_ops = {
     .open = vp9_nvdec_open,
     .plan = vp9_nvdec_plan,
     .variable_reference_size = true,
+    .allow_foreign_references = vp9_allow_foreign_references,
     .reference_compatible = nv_decode_scaled_reference,
     .decode = vp9_nvdec_decode,
     .retire = vp9_nvdec_retire,
