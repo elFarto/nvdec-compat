@@ -2,6 +2,7 @@
 #define NV_VIDEO_PRESENTATION_H
 
 #include "drm/device.h"
+#include "rm/decode_caps.h"
 #include "video/surface.h"
 
 typedef enum nv_presentation_mode {
@@ -22,6 +23,7 @@ typedef struct nv_presentation_policy {
    bool split_planes;          /* same-GPU Vulkan import workaround */
 } nv_presentation_policy;
 
+uint32_t nv_presentation_formats(const rm_profile* profile, const nv_decode_caps* caps, bool system_memory);
 void nv_presentation_init(nv_presentation_policy* policy, const rm_device* dev, nv_presentation_mode mode, const nv_drm_device_info* consumer,
                           bool split_planes);
 /* Build the candidate at index. A non-empty surface modifier list is used

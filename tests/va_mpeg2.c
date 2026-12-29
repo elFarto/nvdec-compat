@@ -516,10 +516,8 @@ static void check_mspdec_workspace(void)
 int main(int argc, char **argv)
 {
     check_mspdec_workspace();
-    static const uint32_t nv12_formats[] = { DRM_FORMAT_NV12 };
     rm_device dev = {0};
-    dev.profile.surface_fourccs = nv12_formats;
-    dev.profile.surface_fourcc_count = 1;
+    dev.profile.surface_formats = nv_format_bit(DRM_FORMAT_NV12);
     nv_driver drv = { .rm = &dev };
     dev.profile.decoder = NVCFB0_VIDEO_DECODER;
     nv_drm_device_info info = {0};

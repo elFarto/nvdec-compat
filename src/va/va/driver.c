@@ -140,6 +140,7 @@ int nv_driver_open(VADriverContextP ctx, nv_driver** out) {
    const char* split = getenv("NVD_SPLIT_PLANES");
    nv_presentation_init(&presentation, rm, selection.presentation, nvidia_fd ? &info : NULL, split && !strcmp(split, "1"));
 
+   rm->profile.surface_formats = nv_presentation_formats(&rm->profile, &decode_caps, presentation.kind != RM_MEMORY_KIND_LOCAL);
    nv_va_profiles profiles = {0};
    bool needs_copy = selection.presentation == NV_PRESENTATION_FOREIGN || presentation.linear_only;
    rc = nv_va_profiles_resolve(&profiles, &rm->profile, &decode_caps, needs_copy);

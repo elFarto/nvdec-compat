@@ -130,8 +130,9 @@ advertised on the Blackwell profile when P208/NV16, P210 and P212 surface
 formats are available. `VAProfileHEVCMain444`, `VAProfileHEVCMain444_10` and
 `VAProfileHEVCMain444_12` require the HEVC 4:4:4 capability and a surface
 format at the profile depth. Planar output also requires a compatible copy
-engine. C7B0 profile tests cover 8-bit planar output selection. Hardware
-verification of that path on C7B0 is still pending.
+engine. C7B0 profile tests cover native NV24, P410 and P412 and
+copy-dependent YUV444 and S416. Hardware verification of these paths
+on C7B0 is still pending.
 
 The VA surface names for 4:2:2 are semiplanar: P208/NV16 for 8 bit, P210 for
 10 bit and P212 for 12 bit. libva does not define the P210/P212 VA FourCC
@@ -245,9 +246,8 @@ both native P410 and planar Q416 output.
 
 ## GTX 1060 Main 10 and Main 12
 
-The version 8 decode capability table already permits 12-bit HEVC 4:2:0.
-The former NV12-only surface list filtered Main 10 and Main 12 out of
-`vaQueryConfigProfiles`. The C2B0 profile now includes P010 and P012.
+C2B0 permits 12-bit HEVC 4:2:0. The driver derives P010 and P012 from
+the active codec limits when resolving surface formats.
 For linear presentation, the NVDEC planner permits the copy engine to
 copy these semiplanar formats from private tiled reconstruction.
 

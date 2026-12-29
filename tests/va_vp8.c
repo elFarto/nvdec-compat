@@ -126,10 +126,8 @@ static void check_inter(nv_driver* drv, VASurfaceID target_id, VASurfaceID last,
 }
 
 int main(void) {
-   static const uint32_t nv12_formats[] = {DRM_FORMAT_NV12};
    rm_device dev = {0};
-   dev.profile.surface_fourccs = nv12_formats;
-   dev.profile.surface_fourcc_count = 1;
+   dev.profile.surface_formats = nv_format_bit(DRM_FORMAT_NV12);
    nv_driver drv = {.rm = &dev};
    drv.profiles.hardware.codecs[NV_DECODE_CODEC_VP8] = (nv_decode_codec_caps){
        .supported = true, .max_width = 640, .max_height = 368, .max_surface_width = 640, .max_surface_height = 448,

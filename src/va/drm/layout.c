@@ -125,6 +125,13 @@ const nv_format* nv_format_find(uint32_t fourcc) {
    return NULL;
 }
 
+_Static_assert(sizeof formats / sizeof *formats <= 32, "surface format mask capacity");
+
+uint32_t nv_format_bit(uint32_t fourcc) {
+   const nv_format* format = nv_format_find(fourcc);
+   return format ? 1u << (format - formats) : 0;
+}
+
 const nv_format* nv_format_table(size_t* count) {
    if (count) {
       *count = sizeof formats / sizeof *formats;

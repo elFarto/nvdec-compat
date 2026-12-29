@@ -701,8 +701,9 @@ int main(void)
         DRM_FORMAT_NV12, DRM_FORMAT_P010, DRM_FORMAT_NV16, DRM_FORMAT_P210,
     };
     rm_device dev = {0};
-    dev.profile.surface_fourccs = formats;
-    dev.profile.surface_fourcc_count = 4;
+    for (size_t i = 0; i < sizeof formats / sizeof *formats; ++i) {
+        dev.profile.surface_formats |= nv_format_bit(formats[i]);
+    }
     nv_driver drv = { .rm = &dev };
     drv.profiles.hardware.codecs[NV_DECODE_CODEC_H264] = (nv_decode_codec_caps){
         .supported = true, .max_width = 4096, .max_height = 4096,

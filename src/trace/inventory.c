@@ -17,6 +17,7 @@
 #include <class/cl2080.h>
 #include <class/cl50a0.h>
 #include <ctrl/ctrl0080/ctrl0080nvdec.h>
+#include <ctrl/ctrl2080/ctrl2080ce.h>
 #include <ctrl/ctrl2080/ctrl2080gpu.h>
 #include <ctrl/ctrl2080/ctrl2080mc.h>
 #include <ctrl/ctrl0000/ctrl0000gpu.h>
@@ -131,6 +132,7 @@ struct engine_inventory {
     NvU32 classes[NV0080_CTRL_GPU_CLASSLIST_MAX_SIZE];
     int caps_status;
     NvU8 caps[NV0080_CTRL_NVDEC_CAPS_TBL_SIZE];
+    NvU8 copy_caps[NV2080_CTRL_CE_CAPS_TBL_SIZE];
 };
 
 struct card_inventory {
@@ -229,6 +231,25 @@ static int query_decode_caps(int ctl, NvHandle client, NvHandle device,
                       &legacy, sizeof legacy);
 }
 
+static int query_copy_caps(int ctl, NvHandle client, NvHandle subdevice,
+                           struct engine_inventory *engine)
+{
+    NV2080_CTRL_CE_GET_CAPS_V2_PARAMS caps = { .ceEngineType = engine->type };
+    int rc = rm_control(ctl, client, subdevice, NV2080_CTRL_CMD_CE_GET_CAPS_V2,
+                        &caps, sizeof caps);
+    if (!rc) {
+        memcpy(engine->copy_caps, caps.capsTbl, sizeof engine->copy_caps);
+        return 0;
+    }
+    NV2080_CTRL_CE_GET_CAPS_PARAMS legacy = {
+        .ceEngineType = engine->type,
+        .capsTblSize = sizeof engine->copy_caps,
+        .capsTbl = (NvP64)engine->copy_caps,
+    };
+    return rm_control(ctl, client, subdevice, NV2080_CTRL_CMD_CE_GET_CAPS,
+                      &legacy, sizeof legacy);
+}
+
 static int query_engines(int ctl, NvHandle client, NvHandle device, NvHandle subdevice,
                          struct card_inventory *info)
 {
@@ -266,6 +287,8 @@ static int query_engines(int ctl, NvHandle client, NvHandle device, NvHandle sub
             engine->class_count = classes.numClasses;
         if (NV2080_ENGINE_TYPE_IS_NVDEC(engine->type))
             engine->caps_status = query_decode_caps(ctl, client, device, engine);
+        else if (NV2080_ENGINE_TYPE_IS_COPY(engine->type))
+            engine->caps_status = query_copy_caps(ctl, client, subdevice, engine);
     }
     return 0;
 }
@@ -351,6 +374,36 @@ static void print_classes(int status, const NvU32 *classes, NvU32 count)
     putchar('\n');
 }
 
+static void print_copy_flags(const NvU8 *caps)
+{
+    printf("      COPY flags:");
+#define PRINT_CAP(flag) if (NV2080_CTRL_CE_GET_CAP(caps, NV2080_CTRL_CE_CAPS_CE_##flag)) printf(" " #flag)
+    PRINT_CAP(GRCE);
+    PRINT_CAP(SHARED);
+    PRINT_CAP(SYSMEM_READ);
+    PRINT_CAP(SYSMEM_WRITE);
+    PRINT_CAP(NVLINK_P2P);
+    PRINT_CAP(SYSMEM);
+    PRINT_CAP(P2P);
+    PRINT_CAP(BL_SIZE_GT_64K_SUPPORTED);
+    PRINT_CAP(SUPPORTS_NONPIPELINED_BL);
+    PRINT_CAP(SUPPORTS_PIPELINED_BL);
+#ifdef NV2080_CTRL_CE_CAPS_CE_CC_SECURE
+    PRINT_CAP(CC_SECURE);
+#endif
+#ifdef NV2080_CTRL_CE_CAPS_CE_DECOMP_SUPPORTED
+    PRINT_CAP(DECOMP_SUPPORTED);
+#endif
+#ifdef NV2080_CTRL_CE_CAPS_CE_CC_WORK_SUBMIT
+    PRINT_CAP(CC_WORK_SUBMIT);
+#endif
+#ifdef NV2080_CTRL_CE_CAPS_CE_SCRUB
+    PRINT_CAP(SCRUB);
+#endif
+#undef PRINT_CAP
+    putchar('\n');
+}
+
 static void print_inventory(const struct card_inventory *info)
 {
     if (info->arch_status)
@@ -386,16 +439,22 @@ static void print_inventory(const struct card_inventory *info)
         else if (type == NV2080_ENGINE_TYPE_PPP)
             printf(" PPP");
         print_classes(engine->classes_status, engine->classes, engine->class_count);
-        if (NV2080_ENGINE_TYPE_IS_NVDEC(type)) {
-            if (engine->caps_status) {
-                printf("      NVDEC caps unavailable (%s)\n", rm_error(engine->caps_status));
-                continue;
-            }
-            printf("      NVDEC caps[%zu]", sizeof engine->caps);
-            for (size_t j = 0; j < sizeof engine->caps; ++j)
-                printf(" %02x", engine->caps[j]);
-            putchar('\n');
+        bool copy = NV2080_ENGINE_TYPE_IS_COPY(type);
+        if (!copy && !NV2080_ENGINE_TYPE_IS_NVDEC(type))
+            continue;
+        const char *name = copy ? "COPY" : "NVDEC";
+        if (engine->caps_status) {
+            printf("      %s caps unavailable (%s)\n", name, rm_error(engine->caps_status));
+            continue;
         }
+        const NvU8 *caps = copy ? engine->copy_caps : engine->caps;
+        size_t size = copy ? sizeof engine->copy_caps : sizeof engine->caps;
+        printf("      %s caps[%zu]", name, size);
+        for (size_t j = 0; j < size; ++j)
+            printf(" %02x", caps[j]);
+        putchar('\n');
+        if (copy)
+            print_copy_flags(caps);
     }
 }
 

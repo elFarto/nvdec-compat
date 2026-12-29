@@ -5,10 +5,12 @@
 
 #include <class/cl2080.h>
 #include <ctrl/ctrl0080/ctrl0080gpu.h>
+#include <ctrl/ctrl2080/ctrl2080ce.h>
 #include <ctrl/ctrl2080/ctrl2080gpu.h>
 #include <ctrl/ctrl2080/ctrl2080mc.h>
 
 #include "channel.h"
+#include "drm/layout.h"
 #include "transport.h"
 #include "video_classes.h"
 
@@ -77,8 +79,6 @@ int rm_profile_select(const rm_capabilities* caps, rm_profile* out) {
          }
       }
       profile.decoder = video->decoder;
-      profile.surface_fourccs = video->formats;
-      profile.surface_fourcc_count = video->format_count;
       profile.max_surface_width = profile.max_surface_height = video->max_surface_size;
       *out = profile;
       return 0;
@@ -160,6 +160,27 @@ int rm_gpu_query_capabilities(rm_device* dev, rm_capabilities* out) {
    return 0;
 }
 
+bool rm_profile_supports_fourcc(const rm_profile* profile, uint32_t fourcc) {
+   return profile && (profile->surface_formats & nv_format_bit(fourcc));
+}
+
+static void query_copy_caps(rm_device* dev, rm_profile* profile) {
+   NV2080_CTRL_CE_GET_CAPS_V2_PARAMS caps = {.ceEngineType = profile->copy_engine};
+   if (rm_control(dev, dev->subdevice, NV2080_CTRL_CMD_CE_GET_CAPS_V2, &caps, sizeof caps)) {
+      NV2080_CTRL_CE_GET_CAPS_PARAMS legacy = {
+          .ceEngineType = profile->copy_engine,
+          .capsTblSize = sizeof caps.capsTbl,
+          .capsTbl = (NvP64)caps.capsTbl,
+      };
+      if (rm_control(dev, dev->subdevice, NV2080_CTRL_CMD_CE_GET_CAPS, &legacy, sizeof legacy)) {
+         return;
+      }
+   }
+   profile->copy_caps_known = true;
+   profile->copy_nonpipelined_bl = NV2080_CTRL_CE_GET_CAP(caps.capsTbl, NV2080_CTRL_CE_CAPS_CE_SUPPORTS_NONPIPELINED_BL);
+   profile->copy_sysmem = NV2080_CTRL_CE_GET_CAP(caps.capsTbl, NV2080_CTRL_CE_CAPS_CE_SYSMEM);
+}
+
 int rm_profile_query(rm_device* dev, rm_profile* out) {
    if (!dev || !out) {
       return -EINVAL;
@@ -171,6 +192,9 @@ int rm_profile_query(rm_device* dev, rm_profile* out) {
    int rc = rm_gpu_query_capabilities(dev, caps);
    if (!rc) {
       rc = rm_profile_select(caps, out);
+   }
+   if (!rc && out->copy_engine) {
+      query_copy_caps(dev, out);
    }
    free(caps);
    return rc;

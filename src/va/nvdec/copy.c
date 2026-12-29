@@ -79,8 +79,15 @@ _Static_assert(DRF_DEF(A0B5, _LAUNCH_DMA, _REMAP_ENABLE, _TRUE) == DRF_DEF(C1B5,
                        DRF_DEF(CAB5, _LAUNCH_DMA, _MULTI_LINE_ENABLE, _FALSE),
                "copy launch fields");
 
+/* Presentation reads block-linear reconstruction with NON_PIPELINED launches.
+ * Older drivers without a caps query retain the supported class defaults. */
+bool nv_copy_can_present(const rm_profile* profile, bool system_memory) {
+   return profile && nv_copy_class_supported(profile->copy_class) &&
+          (!profile->copy_caps_known || (profile->copy_nonpipelined_bl && (!system_memory || profile->copy_sysmem)));
+}
+
 bool nv_copy_supports_semiplanar(const rm_profile* profile, const nv_surface_alloc* dst) {
-   if (!profile || !dst || !nv_copy_class_supported(profile->copy_class) || !nv_format_is_yuv_semiplanar(dst->layout.fourcc) ||
+   if (!dst || !nv_copy_can_present(profile, dst->placement.kind != RM_MEMORY_KIND_LOCAL) || !nv_format_is_yuv_semiplanar(dst->layout.fourcc) ||
        (dst->placement.kind != RM_MEMORY_KIND_LOCAL && dst->placement.kind != RM_MEMORY_KIND_SYSTEM && dst->placement.kind != RM_MEMORY_KIND_SHARED)) {
       return false;
    }
@@ -98,7 +105,7 @@ bool nv_copy_supports_nv12(const rm_profile* profile, const nv_surface_alloc* ds
 }
 
 bool nv_copy_supports_444_planar(const rm_profile* profile, const nv_surface_alloc* dst) {
-   if (!profile || !dst || !nv_copy_class_supported(profile->copy_class) || !nv_format_is_444_planar(dst->layout.fourcc)) {
+   if (!dst || !nv_copy_can_present(profile, dst->placement.kind != RM_MEMORY_KIND_LOCAL) || !nv_format_is_444_planar(dst->layout.fourcc)) {
       return false;
    }
    if (dst->layout.image_kind != NV_IMAGE_LINEAR || (dst->placement.memory_flags & RM_MEMORY_BLOCK_LINEAR) ||

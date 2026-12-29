@@ -8,6 +8,35 @@
 
 #include "drm/dmabuf.h"
 #include "rm/video_classes.h"
+#include "nvdec/copy.h"
+
+uint32_t nv_presentation_formats(const rm_profile* profile, const nv_decode_caps* caps, bool system_memory) {
+   uint32_t formats = 0;
+   const bool planar = nv_copy_can_present(profile, system_memory);
+   for (unsigned i = 0; i < NV_DECODE_CODEC_COUNT; ++i) {
+      const nv_decode_codec_caps* codec = &caps->codecs[i];
+      if (!codec->supported) {
+         continue;
+      }
+      /* Keep each codec's chroma and depth paired before taking the union. */
+      for (unsigned depth = 8; depth <= 12 && depth <= codec->max_bit_depth; depth += 2) {
+         if (codec->chroma & NV_DECODE_CHROMA_420) {
+            formats |= nv_format_bit(nv_fourcc_for_420_depth(depth));
+         }
+         if (codec->chroma & NV_DECODE_CHROMA_422) {
+            formats |= nv_format_bit(nv_fourcc_for_422_depth(depth));
+         }
+         if (codec->chroma & NV_DECODE_CHROMA_444) {
+            formats |= nv_format_bit(nv_fourcc_for_444_decode_depth(depth));
+            /* The copy backend can split interleaved UV into two linear planes. */
+            if (planar) {
+               formats |= nv_format_bit(nv_fourcc_for_444_surface_depth(depth));
+            }
+         }
+      }
+   }
+   return formats;
+}
 
 static enum rm_memory_kind mode_memory_kind(nv_presentation_mode mode) {
    switch (mode) {

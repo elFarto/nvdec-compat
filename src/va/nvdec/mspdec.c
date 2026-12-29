@@ -25,7 +25,7 @@ enum {
 
 bool mspdec_probe(const rm_profile* profile, bool cross_gpu) {
    (void)cross_gpu;
-   return rm_profile_supports_fourcc(profile, DRM_FORMAT_NV12) && profile->decoder == GK104_MSVLD && profile->reconstruction_class == GK104_MSPDEC &&
+   return profile && profile->decoder == GK104_MSVLD && profile->reconstruction_class == GK104_MSPDEC &&
           profile->presentation_class == GF100_MSPPP;
 }
 

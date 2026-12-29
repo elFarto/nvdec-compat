@@ -79,16 +79,18 @@ static bool rt_format_supported(const rm_profile* profile, uint32_t rt_format, u
    if (!depth || max_bit_depth < depth) {
       return false;
    }
-   for (uint32_t i = 0; i < profile->surface_fourcc_count; ++i) {
-      const nv_format* format = nv_format_find(profile->surface_fourccs[i]);
-      if (!format || format->plane_count < 2) {
+   size_t count;
+   const nv_format* formats = nv_format_table(&count);
+   for (size_t i = 0; i < count; ++i) {
+      const nv_format* format = &formats[i];
+      if (!(profile->surface_formats & (1u << i)) || format->plane_count < 2) {
          continue;
       }
 
       bool is_420 = format->plane_count >= 2 && format->planes[1].x_divisor == 2 && format->planes[1].y_divisor == 2;
       bool is_422 = format->plane_count >= 2 && format->planes[1].x_divisor == 2 && format->planes[1].y_divisor == 1;
       bool is_444 = format->planes[1].x_divisor == 1 && format->planes[1].y_divisor == 1;
-      if (is_444 && nv_format_is_444_planar(format->fourcc) && !nv_copy_class_supported(profile->copy_class)) {
+      if (is_444 && nv_format_is_444_planar(format->fourcc) && !nv_copy_can_present(profile, false)) {
          continue;
       }
       switch (rt_format) {

@@ -28,6 +28,7 @@ typedef struct nv_copy_context {
 } nv_copy_context;
 
 bool nv_copy_class_supported(uint32_t copy_class);
+bool nv_copy_can_present(const rm_profile* profile, bool system_memory);
 bool nv_copy_supports_semiplanar(const rm_profile* profile, const nv_surface_alloc* dst);
 bool nv_copy_supports_nv12(const rm_profile* profile, const nv_surface_alloc* dst);
 bool nv_copy_supports_444_planar(const rm_profile* profile, const nv_surface_alloc* dst);

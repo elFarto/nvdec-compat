@@ -660,8 +660,9 @@ int main(void) {
        DRM_FORMAT_YUV444, DRM_FORMAT_S416, DRM_FORMAT_NV24, DRM_FORMAT_P410, DRM_FORMAT_P412,
    };
    rm_device dev = {0};
-   dev.profile.surface_fourccs = formats;
-   dev.profile.surface_fourcc_count = sizeof formats / sizeof *formats;
+   for (size_t i = 0; i < sizeof formats / sizeof *formats; ++i) {
+       dev.profile.surface_formats |= nv_format_bit(formats[i]);
+   }
    dev.profile.max_surface_width = 8192;
    dev.profile.max_surface_height = 8192;
    nv_driver drv = {.rm = &dev};

@@ -50,6 +50,7 @@
 #include "rm/device.h"
 #include "rm/memory.h"
 #include "rm/profile.h"
+#include "video/presentation.h"
 #include "rm/semaphore.h"
 #include "video/hevc.h"
 #include "video/job.h"
@@ -410,6 +411,18 @@ static void kepler_caps(rm_capabilities *caps)
     add_engine(caps, NV2080_ENGINE_TYPE_COPY2, KEPLER_DMA_COPY_A);
 }
 
+static int select_profile(const rm_capabilities *gpu, rm_profile *profile)
+{
+    int rc = rm_profile_select(gpu, profile);
+    if (rc)
+        return rc;
+    nv_decode_caps caps;
+    rc = rm_decode_caps_resolve(profile->decoder, NULL, 0, &caps);
+    if (!rc)
+        profile->surface_formats = nv_presentation_formats(profile, &caps, false);
+    return rc;
+}
+
 static void fake_device_init(rm_device *dev, const rm_profile *profile)
 {
     *dev = (rm_device){0};
@@ -540,14 +553,16 @@ static int test_profile_and_backend(void)
     CHECK(!nvdec_features_for_class(NVC4B0_VIDEO_DECODER)->intra_top);
 
     blackwell_caps(&caps);
-    CHECK_RC(rm_profile_select(&caps, &profile));
+    CHECK_RC(select_profile(&caps, &profile));
     CHECK(profile.fifo == BLACKWELL_CHANNEL_GPFIFO_B);
     CHECK(profile.decoder == NVCFB0_VIDEO_DECODER);
     CHECK(profile.copy_class == BLACKWELL_DMA_COPY_B);
     CHECK(profile.copy_engine == NV2080_ENGINE_TYPE_COPY0);
     CHECK(profile.usermode == HOPPER_USERMODE_A);
     CHECK(profile.virtual_ranges);
-    CHECK(profile.surface_fourcc_count == 15);
+    CHECK(!rm_profile_supports_fourcc(&profile, DRM_FORMAT_NV21));
+    CHECK(!rm_profile_supports_fourcc(&profile, DRM_FORMAT_NV61));
+    CHECK(!rm_profile_supports_fourcc(&profile, DRM_FORMAT_YUV420));
     CHECK(rm_profile_supports_fourcc(&profile, DRM_FORMAT_P212));
     CHECK(rm_profile_supports_fourcc(&profile, DRM_FORMAT_S416));
     CHECK(rm_profile_supports_fourcc(&profile, DRM_FORMAT_NV24));
@@ -556,32 +571,40 @@ static int test_profile_and_backend(void)
     CHECK(profile.max_surface_width == 8192);
 
     ampere_caps(&caps);
-    CHECK_RC(rm_profile_select(&caps, &profile));
+    CHECK_RC(select_profile(&caps, &profile));
     CHECK(profile.fifo == AMPERE_CHANNEL_GPFIFO_A);
     CHECK(profile.decoder == NVC9B0_VIDEO_DECODER);
     CHECK(profile.copy_class == 0);
-    CHECK(profile.surface_fourcc_count == 10);
-    CHECK_RC(rm_profile_select(&caps, &profile));
+    CHECK(rm_profile_supports_fourcc(&profile, DRM_FORMAT_NV24));
+    CHECK(!rm_profile_supports_fourcc(&profile, DRM_FORMAT_YUV444));
+    CHECK_RC(select_profile(&caps, &profile));
     CHECK(profile.fifo == AMPERE_CHANNEL_GPFIFO_A);
 
     hopper_caps(&caps);
-    CHECK_RC(rm_profile_select(&caps, &profile));
+    CHECK_RC(select_profile(&caps, &profile));
     CHECK(profile.fifo == HOPPER_CHANNEL_GPFIFO_A);
     CHECK(profile.decoder == NVB8B0_VIDEO_DECODER);
     CHECK(profile.fifo == HOPPER_CHANNEL_GPFIFO_A);
 
     turing_caps(&caps);
-    CHECK_RC(rm_profile_select(&caps, &profile));
+    CHECK_RC(select_profile(&caps, &profile));
     CHECK(profile.fifo == TURING_CHANNEL_GPFIFO_A);
     CHECK(profile.decoder == NVC4B0_VIDEO_DECODER);
+    CHECK(rm_profile_supports_fourcc(&profile, DRM_FORMAT_P010));
+    CHECK(rm_profile_supports_fourcc(&profile, DRM_FORMAT_P012));
+    CHECK(rm_profile_supports_fourcc(&profile, DRM_FORMAT_NV24));
+    CHECK(!rm_profile_supports_fourcc(&profile, DRM_FORMAT_NV16));
 
     volta_caps(&caps);
-    CHECK_RC(rm_profile_select(&caps, &profile));
+    CHECK_RC(select_profile(&caps, &profile));
     CHECK(profile.fifo == VOLTA_CHANNEL_GPFIFO_A);
     CHECK(profile.decoder == NVC3B0_VIDEO_DECODER);
+    CHECK(rm_profile_supports_fourcc(&profile, DRM_FORMAT_P010));
+    CHECK(rm_profile_supports_fourcc(&profile, DRM_FORMAT_P012));
+    CHECK(!rm_profile_supports_fourcc(&profile, DRM_FORMAT_NV24));
 
     pascal_c1b0_caps(&caps);
-    CHECK_RC(rm_profile_select(&caps, &profile));
+    CHECK_RC(select_profile(&caps, &profile));
     CHECK(profile.fifo == PASCAL_CHANNEL_GPFIFO_A);
     CHECK(profile.decoder == NVC1B0_VIDEO_DECODER);
 
@@ -591,24 +614,23 @@ static int test_profile_and_backend(void)
     add_class(&caps, VOLTA_USERMODE_A);
     add_class(&caps, NVC7B0_VIDEO_DECODER);
     add_engine(&caps, NV2080_ENGINE_TYPE_NVDEC0, NVC7B0_VIDEO_DECODER);
-    CHECK_RC(rm_profile_select(&caps, &profile));
+    CHECK_RC(select_profile(&caps, &profile));
     CHECK(profile.decoder == NVC7B0_VIDEO_DECODER);
 
     pascal_caps(&caps);
-    CHECK_RC(rm_profile_select(&caps, &profile));
+    CHECK_RC(select_profile(&caps, &profile));
     CHECK(profile.fifo == PASCAL_CHANNEL_GPFIFO_A);
     CHECK(profile.decoder == NVC2B0_VIDEO_DECODER);
     CHECK(profile.copy_class == PASCAL_DMA_COPY_B);
     CHECK(profile.copy_engine == NV2080_ENGINE_TYPE_COPY0);
-    CHECK(profile.surface_fourcc_count == 3);
     CHECK(rm_profile_supports_fourcc(&profile, DRM_FORMAT_NV12));
     CHECK(rm_profile_supports_fourcc(&profile, DRM_FORMAT_P010));
     CHECK(rm_profile_supports_fourcc(&profile, DRM_FORMAT_P012));
-    CHECK_RC(rm_profile_select(&caps, &profile));
+    CHECK_RC(select_profile(&caps, &profile));
 
     CHECK(nv_copy_class_supported(KEPLER_DMA_COPY_A));
     kepler_caps(&caps);
-    CHECK_RC(rm_profile_select(&caps, &profile));
+    CHECK_RC(select_profile(&caps, &profile));
     CHECK(profile.fifo == KEPLER_CHANNEL_GPFIFO_A);
     CHECK(profile.decoder == GK104_MSVLD);
     CHECK(profile.reconstruction_class == GK104_MSPDEC);
@@ -619,10 +641,10 @@ static int test_profile_and_backend(void)
     CHECK(profile.max_surface_width == 4096);
     /* The copy class is optional for the Kepler decode profile. */
     caps.engine_count = 2;
-    CHECK_RC(rm_profile_select(&caps, &profile));
+    CHECK_RC(select_profile(&caps, &profile));
     CHECK(profile.copy_class == 0 && profile.copy_engine == 0);
     caps.implementation = 3;
-    CHECK_RC(rm_profile_select(&caps, &profile));
+    CHECK_RC(select_profile(&caps, &profile));
     caps.engines[1].classes[0] = GK104_MSVLD;
     CHECK(rm_profile_select(&caps, &profile) == -ENOTSUP);
 
@@ -635,19 +657,19 @@ static int test_profile_and_backend(void)
     add_engine(&caps, NV2080_ENGINE_TYPE_COPY4, PASCAL_DMA_COPY_B);
     caps.engines[3].classes[1] = BLACKWELL_DMA_COPY_B;
     caps.engines[3].class_count = 2;
-    CHECK_RC(rm_profile_select(&caps, &profile));
+    CHECK_RC(select_profile(&caps, &profile));
     CHECK(profile.architecture == 0xffff);
     CHECK(profile.engine == NV2080_ENGINE_TYPE_NVDEC2 && profile.decoder == NVC9B0_VIDEO_DECODER);
     CHECK(profile.copy_engine == NV2080_ENGINE_TYPE_COPY4 && profile.copy_class == BLACKWELL_DMA_COPY_B);
     caps.engines[3].class_count = 1;
-    CHECK_RC(rm_profile_select(&caps, &profile));
+    CHECK_RC(select_profile(&caps, &profile));
     CHECK(profile.copy_engine == NV2080_ENGINE_TYPE_COPY4 && profile.copy_class == PASCAL_DMA_COPY_B);
     /* FIFO preference is independent of the video class and requires USERMODE. */
     add_class(&caps, BLACKWELL_CHANNEL_GPFIFO_B);
-    CHECK_RC(rm_profile_select(&caps, &profile));
+    CHECK_RC(select_profile(&caps, &profile));
     CHECK(profile.fifo == AMPERE_CHANNEL_GPFIFO_A);
     add_class(&caps, HOPPER_USERMODE_A);
-    CHECK_RC(rm_profile_select(&caps, &profile));
+    CHECK_RC(select_profile(&caps, &profile));
     CHECK(profile.fifo == BLACKWELL_CHANNEL_GPFIFO_B && profile.decoder == NVC9B0_VIDEO_DECODER);
     caps.engines[0].classes[0] = PASCAL_DMA_COPY_B;
     CHECK(rm_profile_select(&caps, &profile) == -ENOTSUP);
@@ -693,7 +715,7 @@ static int test_profile_and_backend(void)
     CHECK(rm_channel_ops_select(0) == NULL);
 
     blackwell_caps(&caps);
-    CHECK_RC(rm_profile_select(&caps, &profile));
+    CHECK_RC(select_profile(&caps, &profile));
     rm_backend backend = {0};
     CHECK_RC(rm_backend_select(610, &profile, &backend));
     CHECK(backend.abi == abi610 && backend.channel != NULL);
@@ -862,20 +884,17 @@ static nv_layout copy_test_layout(enum nv_image_kind kind, uint32_t width, uint3
 
 static int test_copy_image_view(void)
 {
-    static const uint32_t nv12_formats[] = {DRM_FORMAT_NV12};
     rm_profile pascal = {
         .decoder = NVC2B0_VIDEO_DECODER,
         .copy_class = PASCAL_DMA_COPY_B,
         .copy_engine = NV2080_ENGINE_TYPE_COPY0,
-        .surface_fourccs = nv12_formats,
-        .surface_fourcc_count = 1,
+        .surface_formats = nv_format_bit(DRM_FORMAT_NV12),
     };
     rm_profile blackwell = {
         .decoder = NVCFB0_VIDEO_DECODER,
         .copy_class = BLACKWELL_DMA_COPY_B,
         .copy_engine = NV2080_ENGINE_TYPE_COPY0,
-        .surface_fourccs = nv12_formats,
-        .surface_fourcc_count = 1,
+        .surface_formats = nv_format_bit(DRM_FORMAT_NV12),
     };
     rm_profile kepler = {
         .decoder = GK104_MSVLD,
@@ -883,10 +902,9 @@ static int test_copy_image_view(void)
         .copy_engine = NV2080_ENGINE_TYPE_COPY1,
         .reconstruction_class = GK104_MSPDEC,
         .presentation_class = GF100_MSPPP,
-        .surface_fourccs = nv12_formats,
-        .surface_fourcc_count = 1,
+        .surface_formats = nv_format_bit(DRM_FORMAT_NV12),
     };
-    rm_profile none = { .surface_fourccs = nv12_formats, .surface_fourcc_count = 1 };
+    rm_profile none = { .surface_formats = nv_format_bit(DRM_FORMAT_NV12) };
     CHECK(nv_copy_class_supported(KEPLER_DMA_COPY_A));
     CHECK(nv_copy_class_supported(PASCAL_DMA_COPY_B));
     CHECK(nv_copy_class_supported(BLACKWELL_DMA_COPY_B));
@@ -1053,7 +1071,7 @@ static int test_memory_and_semaphore(void)
     rm_capabilities caps = {0};
     rm_profile profile = {0};
     ampere_caps(&caps);
-    CHECK_RC(rm_profile_select(&caps, &profile));
+    CHECK_RC(select_profile(&caps, &profile));
     rm_device dev = {0};
     fake_device_init(&dev, &profile);
 
@@ -1226,7 +1244,7 @@ static int test_unified_memory(void)
     rm_capabilities caps = {0};
     rm_profile profile = {0};
     ampere_caps(&caps);
-    CHECK_RC(rm_profile_select(&caps, &profile));
+    CHECK_RC(select_profile(&caps, &profile));
     rm_device dev = {0};
     fake_device_init(&dev, &profile);
 
@@ -1365,7 +1383,7 @@ static int test_surface(void)
     rm_capabilities caps = {0};
     rm_profile profile = {0};
     ampere_caps(&caps);
-    CHECK_RC(rm_profile_select(&caps, &profile));
+    CHECK_RC(select_profile(&caps, &profile));
     rm_device dev = {0};
     fake_device_init(&dev, &profile);
     CHECK_RC(rm_va_space_create(&dev, &dev.va_space));
@@ -1453,7 +1471,7 @@ static int test_surface(void)
     CHECK(fake.free_count == frees + 2);
 
     pascal_caps(&caps);
-    CHECK_RC(rm_profile_select(&caps, &dev.profile));
+    CHECK_RC(select_profile(&caps, &dev.profile));
     nv_presentation_policy policy;
     nv_drm_device_info info = { .gpu_id = dev.card.gpu_id };
     nv_presentation_init(&policy, &dev, NV_PRESENTATION_SAME_GPU, &info, false);
@@ -1532,7 +1550,7 @@ static int test_decode_plans(void)
     rm_capabilities caps;
     pascal_caps(&caps);
     rm_profile profile;
-    CHECK_RC(rm_profile_select(&caps, &profile));
+    CHECK_RC(select_profile(&caps, &profile));
     rm_device dev;
     fake_device_init(&dev, &profile);
     CHECK_RC(rm_va_space_create(&dev, &dev.va_space));
@@ -1919,7 +1937,7 @@ static int test_decode_plans(void)
     kepler_caps(&caps);
     add_engine(&caps, NV2080_ENGINE_TYPE_PPP, GF100_MSPPP);
     add_class(&caps, GF100_MSPPP);
-    CHECK_RC(rm_profile_select(&caps, &dev.profile));
+    CHECK_RC(select_profile(&caps, &dev.profile));
     dec.ops = nv_decoder_select(NV_DECODE_CODEC_MPEG2, &dev.profile, false);
     CHECK(dec.ops);
     const nv_presentation_mode consumers[] = { NV_PRESENTATION_FOREIGN, NV_PRESENTATION_OTHER_NVIDIA };
@@ -1999,7 +2017,7 @@ static int test_444_plans(void)
     rm_capabilities caps = {0};
     rm_profile profile = {0};
     blackwell_caps(&caps);
-    CHECK_RC(rm_profile_select(&caps, &profile));
+    CHECK_RC(select_profile(&caps, &profile));
     rm_device dev = {0};
     fake_device_init(&dev, &profile);
     CHECK_RC(rm_va_space_create(&dev, &dev.va_space));
@@ -2153,7 +2171,7 @@ static int test_decoder_reserve(void)
     rm_capabilities caps = {0};
     rm_profile profile = {0};
     ampere_caps(&caps);
-    CHECK_RC(rm_profile_select(&caps, &profile));
+    CHECK_RC(select_profile(&caps, &profile));
     rm_device dev = {0};
     fake_device_init(&dev, &profile);
     CHECK_RC(rm_va_space_create(&dev, &dev.va_space));
@@ -2260,7 +2278,7 @@ static int test_mapping_moves(void)
     rm_capabilities caps = {0};
     rm_profile profile = {0};
     ampere_caps(&caps);
-    CHECK_RC(rm_profile_select(&caps, &profile));
+    CHECK_RC(select_profile(&caps, &profile));
     rm_device dev = {0};
     fake_device_init(&dev, &profile);
     CHECK_RC(rm_va_space_create(&dev, &dev.va_space));
@@ -2324,7 +2342,7 @@ static int test_abandoned_cleanup(void)
     rm_capabilities caps = {0};
     rm_profile profile = {0};
     ampere_caps(&caps);
-    CHECK_RC(rm_profile_select(&caps, &profile));
+    CHECK_RC(select_profile(&caps, &profile));
     rm_device dev = {0};
     fake_device_init(&dev, &profile);
     CHECK_RC(rm_va_space_create(&dev, &dev.va_space));
@@ -2361,7 +2379,7 @@ static int test_decoder_cancel(void)
     rm_capabilities caps = {0};
     rm_profile profile = {0};
     ampere_caps(&caps);
-    CHECK_RC(rm_profile_select(&caps, &profile));
+    CHECK_RC(select_profile(&caps, &profile));
     rm_device dev = {0};
     fake_device_init(&dev, &profile);
     dev.backend.channel = rm_channel_ops_select(AMPERE_CHANNEL_GPFIFO_A);
@@ -2422,7 +2440,7 @@ static int test_channel(void)
     rm_capabilities caps = {0};
     rm_profile profile = {0};
     ampere_caps(&caps);
-    CHECK_RC(rm_profile_select(&caps, &profile));
+    CHECK_RC(select_profile(&caps, &profile));
     rm_device dev = {0};
     fake_device_init(&dev, &profile);
     dev.backend.channel = rm_channel_ops_select(AMPERE_CHANNEL_GPFIFO_A);
@@ -2525,7 +2543,7 @@ static int test_channel(void)
      * FIFO object itself as USERD. */
     fake_reset();
     pascal_caps(&caps);
-    CHECK_RC(rm_profile_select(&caps, &profile));
+    CHECK_RC(select_profile(&caps, &profile));
     dev = (rm_device){0};
     fake_device_init(&dev, &profile);
     dev.driver.major = 580;
@@ -2556,7 +2574,7 @@ static int test_channel_ring(void)
     rm_capabilities caps = {0};
     rm_profile profile = {0};
     ampere_caps(&caps);
-    CHECK_RC(rm_profile_select(&caps, &profile));
+    CHECK_RC(select_profile(&caps, &profile));
     rm_device dev = {0};
     fake_device_init(&dev, &profile);
     dev.backend.channel = rm_channel_ops_select(AMPERE_CHANNEL_GPFIFO_A);
@@ -2629,7 +2647,7 @@ static int test_surface_fences_and_jobs(void)
     rm_capabilities caps = {0};
     rm_profile profile = {0};
     ampere_caps(&caps);
-    CHECK_RC(rm_profile_select(&caps, &profile));
+    CHECK_RC(select_profile(&caps, &profile));
     rm_device dev = {0};
     fake_device_init(&dev, &profile);
     CHECK_RC(rm_va_space_create(&dev, &dev.va_space));
@@ -2710,7 +2728,7 @@ static int test_mspdec_batches(void)
     rm_capabilities caps = {0};
     rm_profile profile = {0};
     ampere_caps(&caps);
-    CHECK_RC(rm_profile_select(&caps, &profile));
+    CHECK_RC(select_profile(&caps, &profile));
     rm_device dev = {0};
     fake_device_init(&dev, &profile);
     CHECK_RC(rm_va_space_create(&dev, &dev.va_space));

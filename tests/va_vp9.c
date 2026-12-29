@@ -180,8 +180,9 @@ static void check_attributes(nv_driver* drv) {
 int main(void) {
    static const uint32_t formats[] = {DRM_FORMAT_NV12, DRM_FORMAT_P010, DRM_FORMAT_P012};
    rm_device dev = {0};
-   dev.profile.surface_fourccs = formats;
-   dev.profile.surface_fourcc_count = 3;
+   for (size_t i = 0; i < sizeof formats / sizeof *formats; ++i) {
+       dev.profile.surface_formats |= nv_format_bit(formats[i]);
+   }
    dev.profile.max_surface_width = 4096;
    dev.profile.max_surface_height = 4096;
    nv_driver drv = {.rm = &dev};

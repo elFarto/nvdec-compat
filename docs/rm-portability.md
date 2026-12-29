@@ -455,10 +455,10 @@ from NVIDIA headers.
 | Kepler GK104 | `95B1` + `95B2` | `A06F` | Verified on GTX 760 with R470. `A0B5` copy class and advertised copy engine selected; local/system and padded block-linear round-trip copies verified. |
 | Other Kepler | `B0B0` (unconfirmed) | `B06F`? | No profile; no method definitions or trace mapping the decoder class. |
 | Maxwell | `B0B0` / `B6B0` | `B06F` | No profile. Headers provide decoder IDs and the `NVDEC2` descriptor note, but no method header. |
-| Pascal GP100 / GP10B | `C1B0` | `C06F` | Header-derived profile added; untested, NV12 only. |
+| Pascal GP100 / GP10B | `C1B0` | `C06F` | Header-derived profile. Derived surface formats unverified on hardware. |
 | Pascal GP10x | `C2B0` | `C06F` | Verified on GTX 1060 with R580 and `C1B5`, including cross-GPU block-linear system-memory presentation to GTX 760 on R470. |
-| Volta GV100 / TV100 | `C3B0` | `C36F` / `C361` | Header-derived profile added; untested, NV12 only. |
-| Turing TU10x / TU11x | `C4B0` | `C46F` / `C361` | Header-derived profile added; untested, NV12 only. |
+| Volta GV100 / TV100 | `C3B0` | `C36F` / `C361` | Header-derived profile. Derived surface formats unverified on hardware. |
+| Turing TU10x / TU11x | `C4B0` | `C46F` / `C361` | Header-derived profile. Derived surface formats unverified on hardware. |
 | Ampere GA100 | `C6B0` | `C56F` / `C361` | Profile present; direct hardware run still needed. |
 | Ampere GA10x | `C7B0` | `C56F` / `C361` | Verified on RTX 3090 and RTX 3060 Ti. |
 | Ada AD10x | `C9B0` | `C56F` / `C361` | Verified on RTX 4080 SUPER. |
@@ -469,9 +469,28 @@ from NVIDIA headers.
 | Tegra194 | `C5B0` | Tegra display stack | Outside the desktop PCI profile. |
 
 The header-derived profiles use the existing `C9B0` method offsets shared by
-all implemented base NVDEC methods and keep the conservative NV12 surface
-format list until a hardware run confirms additional formats. Do not count
-these entries as verified hardware support.
+all implemented base NVDEC methods. Surface selection now follows each
+codec's resolved chroma and depth limits. In particular, C3B0 and C4B0
+can expose P010 and P012, and C4B0 can expose HEVC 4:4:4. These are
+predictions from class limits. Hardware verification is still pending.
+
+### Copy engine capabilities
+
+The driver queries the selected copy engine on the RM subdevice using
+`CE_GET_CAPS_V2` with the legacy pointer query as a fallback. The input is
+the engine type, including its instance. When neither control is available,
+the driver retains the existing copy class behaviour. `rmtrace-info` prints
+the raw table and flags for every copy engine.
+
+| GPU | Driver | Copy instance and capability bytes |
+|---|---|---|
+| GTX 760 | 470.256.02 | COPY1 `60 03`, COPY2 `61 03` |
+| GTX 1060 | 470.256.02 | COPY0/1 `e3 03`, COPY2/3 `e0 03` |
+| RTX 5070 | 620.85.02 | COPY0 `e3 03`, COPY4 `e4 03`, COPY7 `ea 03` |
+
+All reported non-pipelined block-linear transfers and system memory access.
+The SYSMEM_READ and SYSMEM_WRITE flags describe performance preferences.
+Component remapping depends on the methods implemented by the copy backend.
 
 ### Ampere RTX 3090 trace
 

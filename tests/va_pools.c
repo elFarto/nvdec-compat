@@ -125,10 +125,8 @@ static void check_buffers(VADriverContextP ctx, VAContextID context)
 
 int main(void)
 {
-    static const uint32_t nv12_formats[] = { DRM_FORMAT_NV12 };
     rm_device dev = {0};
-    dev.profile.surface_fourccs = nv12_formats;
-    dev.profile.surface_fourcc_count = 1;
+    dev.profile.surface_formats = nv_format_bit(DRM_FORMAT_NV12);
     nv_driver drv = { .rm = &dev, .export_lock = PTHREAD_MUTEX_INITIALIZER };
     struct VADriverVTable table;
     struct VADriverContext ctx = { .vtable = &table };

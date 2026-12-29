@@ -17,23 +17,13 @@ typedef struct rm_profile {
    uint32_t reconstruction_class; /* Separate MSPDEC channel on GK104. */
    uint32_t presentation_class;   /* Optional MSPPP channel on GK104. */
    bool virtual_ranges;
-   const uint32_t* surface_fourccs;
-   uint32_t surface_fourcc_count;
+   bool copy_caps_known, copy_nonpipelined_bl, copy_sysmem;
+   uint32_t surface_formats; /* Bits indexed by nv_format_table(). */
    uint32_t max_surface_width;
    uint32_t max_surface_height;
 } rm_profile;
 
-static inline bool rm_profile_supports_fourcc(const rm_profile* profile, uint32_t fourcc) {
-   if (!profile || !profile->surface_fourccs) {
-      return false;
-   }
-   for (uint32_t i = 0; i < profile->surface_fourcc_count; ++i) {
-      if (profile->surface_fourccs[i] == fourcc) {
-         return true;
-      }
-   }
-   return false;
-}
+bool rm_profile_supports_fourcc(const rm_profile* profile, uint32_t fourcc);
 
 typedef struct rm_engine_caps {
    uint32_t type;

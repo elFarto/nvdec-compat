@@ -14,6 +14,7 @@
 #include "config.h"
 #include "drm/fourcc.h"
 #include "video/decoder.h"
+#include "video/presentation.h"
 #include "rm/video_classes.h"
 #include "rm/decode_caps.h"
 #include "rm/device.h"
@@ -29,28 +30,6 @@ static int failures;
             ++failures;                                               \
         }                                                             \
     } while (0)
-
-static const uint32_t nv12_formats[] = {
-    DRM_FORMAT_NV12,
-};
-
-static const uint32_t modern_formats[] = {
-    DRM_FORMAT_NV12,
-    DRM_FORMAT_P010,
-    DRM_FORMAT_P012,
-    DRM_FORMAT_NV16,
-    DRM_FORMAT_P210,
-    DRM_FORMAT_P212,
-    DRM_FORMAT_YUV444,
-    DRM_FORMAT_S416,
-};
-
-static void set_formats(rm_profile *profile, const uint32_t *formats,
-                        uint32_t count)
-{
-    profile->surface_fourccs = formats;
-    profile->surface_fourcc_count = count;
-}
 
 static bool has_profile(const nv_va_profiles *profiles, VAProfile profile)
 {
@@ -109,7 +88,7 @@ int main(void)
     CHECK(!caps.codecs[NV_DECODE_CODEC_VP9].supported);
     CHECK(!caps.codecs[NV_DECODE_CODEC_AV1].supported);
 
-    set_formats(&dev.profile, nv12_formats, 1);
+    dev.profile.surface_formats = nv_format_bit(DRM_FORMAT_NV12);
     CHECK(nv_va_profiles_resolve(&profiles, &dev.profile, &caps, false) == 0);
     CHECK(!profiles.count);
     rm_capabilities kepler = {
@@ -124,11 +103,13 @@ int main(void)
         .engine_count = 2,
     };
     CHECK(rm_profile_select(&kepler, &dev.profile) == 0);
+    dev.profile.surface_formats = nv_presentation_formats(&dev.profile, &caps, false);
     CHECK(!dev.profile.presentation_class);
     CHECK(nv_va_profiles_resolve(&profiles, &dev.profile, &caps, false) == 0);
     CHECK(!profiles.count);
     kepler.engine_count = 3;
     CHECK(rm_profile_select(&kepler, &dev.profile) == 0);
+    dev.profile.surface_formats = nv_presentation_formats(&dev.profile, &caps, false);
     CHECK(dev.profile.presentation_class == GF100_MSPPP);
     CHECK(dev.profile.presentation_engine == NV2080_ENGINE_TYPE_PPP);
     CHECK(nv_va_profiles_resolve(&profiles, &dev.profile, &caps, true) == 0);
@@ -167,7 +148,7 @@ int main(void)
     }
 
     dev.profile = (rm_profile){ .decoder = NVC2B0_VIDEO_DECODER };
-    set_formats(&dev.profile, nv12_formats, 1);
+    dev.profile.surface_formats = nv_format_bit(DRM_FORMAT_NV12);
     CHECK(rm_decode_caps_resolve(NVC2B0_VIDEO_DECODER, NULL, 0, &caps) == 0);
     CHECK(nv_va_profiles_resolve(&profiles, &dev.profile, &caps, true) == 0);
     CHECK(!profiles.count);
@@ -237,15 +218,17 @@ int main(void)
     CHECK(!caps.codecs[NV_DECODE_CODEC_AV1].supported);
 
     dev.profile = (rm_profile){ .decoder = NVC6B0_VIDEO_DECODER };
-    set_formats(&dev.profile, modern_formats, 8);
+    dev.profile.surface_formats = nv_presentation_formats(&dev.profile, &caps, false);
     CHECK(nv_va_profiles_resolve(&profiles, &dev.profile, &caps, false) == 0);
-    CHECK(profiles.count == 17);
+    CHECK(profiles.count == 20);
     CHECK(profiles.hardware.codecs[NV_DECODE_CODEC_HEVC].chroma == caps.codecs[NV_DECODE_CODEC_HEVC].chroma);
     CHECK(has_profile(&profiles, VAProfileHEVCMain));
     CHECK(has_profile(&profiles, VAProfileHEVCMain10));
     CHECK(has_profile(&profiles, VAProfileHEVCMain12));
     CHECK(!has_profile(&profiles, VAProfileHEVCMain422_10));
-    CHECK(!has_profile(&profiles, VAProfileHEVCMain444));
+    CHECK(has_profile(&profiles, VAProfileHEVCMain444));
+    CHECK(has_profile(&profiles, VAProfileHEVCMain444_10));
+    CHECK(has_profile(&profiles, VAProfileHEVCMain444_12));
     CHECK(has_profile(&profiles, VAProfileH263Baseline));
     CHECK(has_profile(&profiles, VAProfileMPEG4Simple));
     CHECK(has_profile(&profiles, VAProfileMPEG4AdvancedSimple));
@@ -333,24 +316,57 @@ int main(void)
     CHECK(caps.codecs[NV_DECODE_CODEC_H264].max_bit_depth == 8);
     CHECK(caps.codecs[NV_DECODE_CODEC_H264].max_surface_width == 8192);
     dev.profile.decoder = NVC7B0_VIDEO_DECODER;
+    /* Restrict 4:4:4 to a planar target to exercise the copy requirement. */
+    dev.profile.surface_formats = nv_format_bit(DRM_FORMAT_NV12) | nv_format_bit(DRM_FORMAT_YUV444);
     CHECK(nv_va_profiles_resolve(&profiles, &dev.profile, &caps, false) == 0);
     CHECK(profiles.hardware.codecs[NV_DECODE_CODEC_HEVC].chroma == caps.codecs[NV_DECODE_CODEC_HEVC].chroma);
     CHECK(!has_profile(&profiles, VAProfileHEVCMain444));
+    CHECK(!has_profile(&profiles, VAProfileHEVCMain444_10));
+    CHECK(!has_profile(&profiles, VAProfileHEVCMain444_12));
 
     dev.profile.copy_class = PASCAL_DMA_COPY_B;
     CHECK(nv_va_profiles_resolve(&profiles, &dev.profile, &caps, false) == 0);
     CHECK(has_profile(&profiles, VAProfileHEVCMain444));
+    CHECK(!has_profile(&profiles, VAProfileHEVCMain444_10));
     CHECK(!has_profile(&profiles, VAProfileHEVCMain422_10));
-    const nv_video_class *ampere = nv_video_class_find(dev.profile.decoder);
-    set_formats(&dev.profile, ampere->formats, ampere->format_count);
+    dev.profile.copy_caps_known = true;
+    dev.profile.surface_formats = nv_presentation_formats(&dev.profile, &caps, false);
+    CHECK(rm_profile_supports_fourcc(&dev.profile, DRM_FORMAT_NV24));
+    CHECK(rm_profile_supports_fourcc(&dev.profile, DRM_FORMAT_P410));
+    CHECK(rm_profile_supports_fourcc(&dev.profile, DRM_FORMAT_P412));
+    CHECK(!rm_profile_supports_fourcc(&dev.profile, DRM_FORMAT_YUV444));
+    CHECK(!rm_profile_supports_fourcc(&dev.profile, DRM_FORMAT_S416));
+    CHECK(!rm_profile_supports_fourcc(&dev.profile, DRM_FORMAT_NV16));
     CHECK(nv_va_profiles_resolve(&profiles, &dev.profile, &caps, false) == 0);
     CHECK(has_profile(&profiles, VAProfileHEVCMain444));
+    CHECK(has_profile(&profiles, VAProfileHEVCMain444_10));
+    CHECK(has_profile(&profiles, VAProfileHEVCMain444_12));
+    dev.profile.copy_nonpipelined_bl = true;
+    dev.profile.surface_formats = nv_presentation_formats(&dev.profile, &caps, false);
+    CHECK(rm_profile_supports_fourcc(&dev.profile, DRM_FORMAT_YUV444));
+    CHECK(rm_profile_supports_fourcc(&dev.profile, DRM_FORMAT_S416));
+    dev.profile.surface_formats = nv_presentation_formats(&dev.profile, &caps, true);
+    CHECK(!rm_profile_supports_fourcc(&dev.profile, DRM_FORMAT_YUV444));
+    dev.profile.copy_sysmem = true;
+    dev.profile.surface_formats = nv_presentation_formats(&dev.profile, &caps, true);
+    CHECK(rm_profile_supports_fourcc(&dev.profile, DRM_FORMAT_YUV444));
+    nv_decode_caps shallow = caps;
+    shallow.codecs[NV_DECODE_CODEC_HEVC].max_bit_depth = 8;
+    dev.profile.surface_formats = nv_presentation_formats(&dev.profile, &shallow, false);
+    CHECK(rm_profile_supports_fourcc(&dev.profile, DRM_FORMAT_NV24));
+    CHECK(rm_profile_supports_fourcc(&dev.profile, DRM_FORMAT_P010));
+    CHECK(!rm_profile_supports_fourcc(&dev.profile, DRM_FORMAT_P410));
+    CHECK(!rm_profile_supports_fourcc(&dev.profile, DRM_FORMAT_S416));
+    CHECK(nv_va_profiles_resolve(&profiles, &dev.profile, &shallow, false) == 0);
     CHECK(!has_profile(&profiles, VAProfileHEVCMain444_10));
-    CHECK(!has_profile(&profiles, VAProfileHEVCMain444_12));
+    shallow.codecs[NV_DECODE_CODEC_HEVC].supported = false;
+    dev.profile.surface_formats = nv_presentation_formats(&dev.profile, &shallow, false);
+    CHECK(!rm_profile_supports_fourcc(&dev.profile, DRM_FORMAT_NV24));
+    CHECK(!rm_profile_supports_fourcc(&dev.profile, DRM_FORMAT_YUV444));
 
-    set_formats(&dev.profile, modern_formats, 8);
     dev.profile.decoder = NVCFB0_VIDEO_DECODER;
     CHECK(rm_decode_caps_resolve(NVCFB0_VIDEO_DECODER, NULL, 0, &caps) == 0);
+    dev.profile.surface_formats = nv_presentation_formats(&dev.profile, &caps, false);
     CHECK(caps.codecs[NV_DECODE_CODEC_H264].max_width == 8192);
     CHECK(nv_decode_picture_fits(&caps.codecs[NV_DECODE_CODEC_H264], 8192, 8192));
     CHECK(!nv_decode_picture_fits(&caps.codecs[NV_DECODE_CODEC_H264], 8193, 16));
@@ -373,6 +389,8 @@ int main(void)
     CHECK(has_profile(&profiles, VAProfileHEVCMain10));
     CHECK(has_profile(&profiles, VAProfileHEVCMain12));
     CHECK(!has_profile(&profiles, VAProfileHEVCMain444));
+    CHECK(!has_profile(&profiles, VAProfileHEVCMain444_10));
+    CHECK(!has_profile(&profiles, VAProfileHEVCMain444_12));
     CHECK(has_profile(&profiles, VAProfileH263Baseline));
     CHECK(has_profile(&profiles, VAProfileMPEG4Simple));
     CHECK(has_profile(&profiles, VAProfileMPEG4AdvancedSimple));
@@ -430,6 +448,8 @@ int main(void)
     CHECK(has_profile(&profiles, VAProfileHEVCMain422_10));
     CHECK(has_profile(&profiles, VAProfileHEVCMain422_12));
     CHECK(!has_profile(&profiles, VAProfileHEVCMain444));
+    CHECK(!has_profile(&profiles, VAProfileHEVCMain444_10));
+    CHECK(!has_profile(&profiles, VAProfileHEVCMain444_12));
     check_no_duplicates(&profiles);
     {
         const nv_va_profile_desc* hevc422_10 = nv_va_profile_find(VAProfileHEVCMain422_10, VAEntrypointVLD);
@@ -464,10 +484,8 @@ int main(void)
         CHECK(value == VA_RT_FORMAT_YUV422);
     }
     {
-        static const uint32_t limited_formats[] = { DRM_FORMAT_NV12, DRM_FORMAT_NV16 };
         rm_profile saved = dev.profile;
-        dev.profile.surface_fourccs = limited_formats;
-        dev.profile.surface_fourcc_count = 2;
+        dev.profile.surface_formats = nv_format_bit(DRM_FORMAT_NV12) | nv_format_bit(DRM_FORMAT_NV16);
         CHECK(nv_va_profiles_resolve(&profiles, &dev.profile, &caps, false) == 0);
         CHECK(!has_profile(&profiles, VAProfileH264High10));
         CHECK(has_profile(&profiles, VAProfileH264High422));
@@ -478,15 +496,13 @@ int main(void)
                                         VAConfigAttribRTFormat, &value) == 0);
         CHECK(value == VA_RT_FORMAT_YUV422);
         dev.profile = saved;
-        static const uint32_t nv12_only[] = { DRM_FORMAT_NV12 };
-        dev.profile.surface_fourccs = nv12_only;
-        dev.profile.surface_fourcc_count = 1;
+        dev.profile.surface_formats = nv_format_bit(DRM_FORMAT_NV12);
         CHECK(nv_va_profiles_resolve(&profiles, &dev.profile, &caps, false) == 0);
         CHECK(!has_profile(&profiles, VAProfileH264High422));
         dev.profile = saved;
     }
 
-    /* 4:4:4 profiles require the Blackwell 4:4:4 capability and S416 surfaces. */
+    /* Restore the full HEVC chroma mask. */
     CHECK(nv_va_profiles_resolve(&profiles, &dev.profile, &caps, false) == 0);
     CHECK(profiles.count == 25);
     CHECK(profiles.hardware.codecs[NV_DECODE_CODEC_HEVC].chroma ==
@@ -587,6 +603,7 @@ int main(void)
         CHECK(profile.fifo == PASCAL_CHANNEL_GPFIFO_A);
         CHECK(profile.decoder == NVC2B0_VIDEO_DECODER);
         CHECK(rm_decode_caps_resolve(profile.decoder, NULL, 0, &caps) == 0);
+        profile.surface_formats = nv_presentation_formats(&profile, &caps, false);
         CHECK(nv_va_profiles_resolve(&profiles, &profile, &caps, false) == 0);
         CHECK(has_profile(&profiles, VAProfileHEVCMain10));
         CHECK(has_profile(&profiles, VAProfileHEVCMain12));

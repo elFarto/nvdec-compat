@@ -34,8 +34,9 @@ static const uint32_t test_formats[] = {
 static void init_device(rm_device *dev)
 {
     *dev = (rm_device){0};
-    dev->profile.surface_fourccs = test_formats;
-    dev->profile.surface_fourcc_count = sizeof test_formats / sizeof *test_formats;
+    for (size_t i = 0; i < sizeof test_formats / sizeof *test_formats; ++i) {
+        dev->profile.surface_formats |= nv_format_bit(test_formats[i]);
+    }
     dev->profile.max_surface_width = 4096;
     dev->profile.max_surface_height = 4096;
     pthread_mutex_init(&dev->rm_lock, NULL);
@@ -251,10 +252,11 @@ static void test_import_desc(rm_device *dev)
         DRM_FORMAT_P410, DRM_FORMAT_P412,
     };
     rm_profile profile = {
-        .surface_fourccs = formats,
-        .surface_fourcc_count = sizeof formats / sizeof *formats,
         .max_surface_width = 4096, .max_surface_height = 4096,
     };
+    for (size_t i = 0; i < sizeof formats / sizeof *formats; ++i) {
+        profile.surface_formats |= nv_format_bit(formats[i]);
+    }
     (void)dev;
     uint64_t block = DRM_FORMAT_MOD_NVIDIA_BLOCK_LINEAR_2D(0, 1, 2, 6, 1);
     VADRMPRIMESurfaceDescriptor prime = {

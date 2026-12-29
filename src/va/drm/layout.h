@@ -64,6 +64,7 @@ typedef struct nv_layout_params {
 #define NV_LAYOUT_DEFAULT_ALLOCATION_ALIGNMENT 0x100u
 
 const nv_format* nv_format_find(uint32_t fourcc);
+uint32_t nv_format_bit(uint32_t fourcc);
 const nv_format* nv_format_table(size_t* count);
 uint32_t nv_fourcc_for_420_depth(uint8_t bit_depth);
 uint32_t nv_fourcc_for_422_depth(uint8_t bit_depth);

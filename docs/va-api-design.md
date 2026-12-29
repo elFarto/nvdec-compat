@@ -337,6 +337,20 @@ Use these records for capability queries, allocation, import validation,
 image readback and both export layer arrangements. Filter the table by the
 actual GPU, codec and operation before advertising a format.
 
+At display creation, `nv_presentation_formats` maps each enabled codec's
+chroma and bit depth to native semiplanar formats before combining their
+bits in `rm_profile.surface_formats`. A 12-bit 4:2:0 codec cannot extend
+another codec's 8-bit 4:4:4 capability to P412. The mask uses the order of
+`nv_format_table()` and stays local to the process. VA profiles still check
+their own codec limits, frontend and backend.
+
+Native formats are available without a copy engine for direct presentation.
+The copy backend adds YUV444 and S416 by splitting interleaved UV from
+4:4:4 reconstruction. This requires non-pipelined block-linear transfers
+and, for system memory destinations, SYSMEM. The planner checks actual
+placement and layout again for each target. P016 remains a PRIME alias
+for P012. NV21, NV61 and planar YUV420 have no decode conversion path.
+
 ## Surfaces and auxiliary storage
 
 A surface ID identifies an image with fixed dimensions, format and usage
