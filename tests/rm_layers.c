@@ -1589,7 +1589,7 @@ static int test_decode_plans(void)
     bad = tiled;
     bad.layout.planes[1].offset += 256;
     CHECK(dec.ops->plan(&dec, &pic, &bad, NULL, &plan) == -ENOTSUP);
-    CHECK(!dec.ops->reference_compatible(&dec, &pic, 0, &tiled, &bad));
+    CHECK(!dec.ops->reference_compatible(pic.coded, &tiled, pic.coded, &bad));
     nv_surface_storage larger = { .spec = tiled };
     nv_surface view = {
         .width = 672, .height = 416, .fourcc = desc.fourcc, .usage = desc.usage,
@@ -2133,7 +2133,7 @@ static int test_444_plans(void)
     odd.base.refs[0] = planar_odd;
     planar_odd->coded_width = odd.base.coded.width;
     planar_odd->coded_height = odd.base.coded.height;
-    CHECK(dec.ops->reference_compatible(&dec, &odd.base, 0, &semiplanar_plan.target.reconstruction,
+    CHECK(dec.ops->reference_compatible(odd.base.coded, &semiplanar_plan.target.reconstruction, odd.base.coded,
                                         &planar_plan.target.reconstruction));
     pthread_mutex_unlock(&semiplanar_odd->lock);
     surface_unref(semiplanar_odd);

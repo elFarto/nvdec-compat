@@ -1,6 +1,5 @@
 #include "av1_nvdec.h"
 
-#include <drm_fourcc.h>
 #include <errno.h>
 #include <stddef.h>
 #include <stdlib.h>
@@ -108,24 +107,6 @@ static void av1_nvdec_close(nv_decoder* dec) {
       dec->private_data = NULL;
    }
    nv_decoder_release(dec);
-}
-
-static bool av1_reference_compatible(const nv_decoder* dec, const nv_picture* picture, unsigned index, const nv_surface_alloc* target,
-                                     const nv_surface_alloc* ref) {
-   (void)dec;
-   if (!picture || !target || !ref || index >= NV_MAX_REFERENCES || !picture->refs[index]) {
-      return false;
-   }
-   const nv_surface* surface = picture->refs[index];
-   if (!surface->coded_width || !surface->coded_height || surface->coded_width > UINT16_MAX || surface->coded_height > UINT16_MAX) {
-      return false;
-   }
-   bool modifiers_match = ref->layout.modifier == target->layout.modifier || ref->layout.modifier == DRM_FORMAT_MOD_INVALID ||
-                          target->layout.modifier == DRM_FORMAT_MOD_INVALID;
-   return ref->placement.kind == target->placement.kind && ref->layout.image_kind == target->layout.image_kind &&
-          ref->layout.gob_height == target->layout.gob_height && ref->layout.fourcc == target->layout.fourcc &&
-          ref->layout.plane_count == 2 && ref->layout.object_count == 1 && modifiers_match &&
-          nv_layout_covers(&ref->layout, surface->coded_width, surface->coded_height);
 }
 
 static int av1_nvdec_plan(const nv_decoder* dec, const nv_picture* picture, const nv_surface_alloc* dst,
@@ -910,7 +891,7 @@ const nv_decoder_ops nv_av1_nvdec_ops = {
    .open = av1_nvdec_open,
    .plan = av1_nvdec_plan,
    .variable_reference_size = true,
-   .reference_compatible = av1_reference_compatible,
+   .reference_compatible = nv_decode_scaled_reference,
    .decode = av1_nvdec_decode,
    .retire = av1_nvdec_retire,
    .close = av1_nvdec_close,

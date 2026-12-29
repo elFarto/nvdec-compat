@@ -19,6 +19,11 @@ typedef struct nv_dimensions {
    uint32_t width, height;
 } nv_dimensions;
 
+/* Caller holds the surface lock. */
+static inline nv_dimensions nv_surface_coded(const nv_surface* surface) {
+   return (nv_dimensions){surface->coded_width, surface->coded_height};
+}
+
 enum { NV_MAX_REFERENCES = 16 };
 
 /* Submission order, independent of which field is displayed first. */

@@ -63,8 +63,7 @@ typedef struct nv_decoder_ops {
    int (*plan)(const nv_decoder* dec, const nv_picture* pic, const nv_surface_alloc* presentation, const nv_surface_alloc* display_presentation,
                nv_decode_plan* out);
    bool variable_reference_size;
-   bool (*reference_compatible)(const nv_decoder* dec, const nv_picture* pic, unsigned index, const nv_surface_alloc* target,
-                                const nv_surface_alloc* ref);
+   bool (*reference_compatible)(nv_dimensions coded, const nv_surface_alloc* target, nv_dimensions ref_coded, const nv_surface_alloc* ref);
    /* Build and queue commands. Must not wait. */
    int (*decode)(nv_decoder* dec, const nv_picture* pic, const nv_bindings* bindings, nv_job* job);
    /* Validate status and commit CPU state after job->completion. */

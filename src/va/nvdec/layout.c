@@ -9,14 +9,12 @@ static uint32_t decode_ceil_div(uint32_t value, uint32_t divisor) {
    return (uint32_t)(((uint64_t)value + divisor - 1) / divisor);
 }
 
-static bool decode_two_plane_layout(const nv_picture* pic, const nv_surface_alloc* dst, bool yuv_formats) {
-   const nv_layout* layout = &dst->layout;
+bool nv_decode_two_plane_layout(const nv_layout* layout, nv_dimensions coded) {
    const nv_plane *y = &layout->planes[0], *uv = &layout->planes[1];
    const nv_format* format = nv_format_find(layout->fourcc);
-   bool fourcc_ok = yuv_formats ? format && nv_format_is_yuv_semiplanar(layout->fourcc) : layout->fourcc == DRM_FORMAT_NV12;
    bool is_444 = nv_format_is_444_semiplanar(layout->fourcc);
-   if (!dst->placement.exportable || !fourcc_ok || layout->plane_count != 2 || layout->object_count != 1 || y->object_index || uv->object_index ||
-       !pic->coded.width || !pic->coded.height || layout->allocation_size > UINT32_MAX || !nv_layout_covers(layout, pic->coded.width, pic->coded.height) ||
+   if (!format || !nv_format_is_yuv_semiplanar(layout->fourcc) || layout->plane_count != 2 || layout->object_count != 1 || y->object_index || uv->object_index ||
+       !coded.width || !coded.height || layout->allocation_size > UINT32_MAX || !nv_layout_covers(layout, coded.width, coded.height) ||
        !layout->width || !layout->height || y->offset || !y->pitch || (!is_444 && uv->pitch != y->pitch)) {
       return false;
    }
@@ -41,11 +39,11 @@ static bool decode_two_plane_layout(const nv_picture* pic, const nv_surface_allo
  * chroma is interleaved at full width and has its own pitch. Validate the
  * candidate before deriving private offsets or allocating memory. */
 bool nv_decode_nv12_layout(const nv_picture* pic, const nv_surface_alloc* dst) {
-   return decode_two_plane_layout(pic, dst, false);
+   return dst->layout.fourcc == DRM_FORMAT_NV12 && nv_decode_yuv_layout(pic, dst);
 }
 
 bool nv_decode_yuv_layout(const nv_picture* pic, const nv_surface_alloc* dst) {
-   return decode_two_plane_layout(pic, dst, true);
+   return dst->placement.exportable && nv_decode_two_plane_layout(&dst->layout, pic->coded);
 }
 
 uint64_t nv_decode_modifier(const nv_decoder* dec, uint8_t gob_height) {
@@ -137,21 +135,25 @@ nv_surface_alloc nv_decode_private_image(const nv_decoder* dec, const nv_layout*
    return req;
 }
 
-/* The NV12 packets program one set of pitches and field offsets for
- * the reconstruction and every prediction slot. Private reconstructions
- * carry DRM_FORMAT_MOD_INVALID because they are never exported; they still
- * use the same two-GOB block layout as an equivalent native presentation
- * allocation. */
-bool nv_decode_matching_reference(const nv_decoder* dec, const nv_picture* pic, unsigned index, const nv_surface_alloc* target,
-                                  const nv_surface_alloc* ref) {
-   (void)dec;
-   if (!pic || !target || !ref || index >= NV_MAX_REFERENCES || !pic->refs[index] ||
-       pic->refs[index]->coded_width != pic->coded.width || pic->refs[index]->coded_height != pic->coded.height ||
-       !nv_layout_covers(&ref->layout, pic->refs[index]->coded_width, pic->refs[index]->coded_height)) {
-      return false;
-   }
+/* Private reconstructions may lack an export modifier. The hardware
+ * still uses one block height for the entire picture. */
+static bool compatible_storage(const nv_surface_alloc* target, const nv_surface_alloc* ref) {
    bool modifiers_match = ref->layout.modifier == target->layout.modifier || ref->layout.modifier == DRM_FORMAT_MOD_INVALID ||
                           target->layout.modifier == DRM_FORMAT_MOD_INVALID;
-   return ref->placement.kind == target->placement.kind && ref->layout.image_kind == target->layout.image_kind && ref->layout.gob_height == target->layout.gob_height &&
-          modifiers_match && nv_layout_same_geometry(&ref->layout, &target->layout);
+   return ref->placement.kind == target->placement.kind && ref->layout.image_kind == target->layout.image_kind &&
+          ref->layout.gob_height == target->layout.gob_height && modifiers_match;
+}
+
+bool nv_decode_matching_reference(nv_dimensions coded, const nv_surface_alloc* target, nv_dimensions ref_coded, const nv_surface_alloc* ref) {
+   return target && ref && ref_coded.width == coded.width && ref_coded.height == coded.height &&
+          nv_layout_covers(&ref->layout, coded.width, coded.height) && compatible_storage(target, ref) &&
+          nv_layout_same_geometry(&ref->layout, &target->layout);
+}
+
+/* AV1 and VP9 program independent dimensions, pitches and plane addresses. */
+bool nv_decode_scaled_reference(nv_dimensions coded, const nv_surface_alloc* target, nv_dimensions ref_coded, const nv_surface_alloc* ref) {
+   (void)coded;
+   return target && ref && ref_coded.width && ref_coded.height && ref_coded.width <= UINT16_MAX && ref_coded.height <= UINT16_MAX &&
+          compatible_storage(target, ref) && ref->layout.fourcc == target->layout.fourcc &&
+          ref->layout.plane_count == 2 && ref->layout.object_count == 1 && nv_layout_covers(&ref->layout, ref_coded.width, ref_coded.height);
 }

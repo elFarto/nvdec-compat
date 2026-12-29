@@ -40,7 +40,7 @@ static bool direct_references_compatible(const nv_decoder* dec, const nv_picture
    }
    for (unsigned i = 0; i < NV_MAX_REFERENCES; ++i) {
       const nv_surface* ref = pic->refs[i];
-      if (ref && ref->decode && !dec->ops->reference_compatible(dec, pic, i, dst, &ref->decode->spec)) {
+      if (ref && ref->decode && !dec->ops->reference_compatible(pic->coded, dst, nv_surface_coded(ref), &ref->decode->spec)) {
          return false;
       }
    }

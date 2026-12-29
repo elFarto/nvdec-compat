@@ -24,7 +24,7 @@ compare() {
     output=$(env "${env[@]}" ffmpeg -nostdin -v error -xerror -filter_threads 1 \
         -init_hw_device "drm=out:$node" -filter_hw_device out \
         -reinit_filter 0 -hwaccel vaapi -hwaccel_device "$node" -hwaccel_output_format vaapi \
-        -i "$input" -map 0:v:0 -vf hwmap=mode=read,format=drm_prime -fps_mode passthrough \
+        -i "$input" -map 0:v:0 -vf hwmap=mode=read,format=drm_prime -noautoscale -fps_mode passthrough \
         -f null - 2>&1) || { echo "$output" >&2; exit 1; }
     echo "$output"
     grep -qx "Matched $frames ${format^^} frames" <<<"$output"
@@ -34,7 +34,7 @@ verify_stream() {
     local input=$1 size=$2 frames=$3 format=$4 pix_fmt=$5
     local reference="$tmp/ref.$format"
     ffmpeg -nostdin -v error -xerror -c:v libvpx-vp9 -i "$input" -map 0:v:0 \
-        -pix_fmt "$pix_fmt" -fps_mode passthrough -f rawvideo -y "$reference"
+        -noautoscale -pix_fmt "$pix_fmt" -fps_mode passthrough -f rawvideo -y "$reference"
     compare "$input" "$reference" "$size" "$frames" "$format"
     case ${input##*/} in
         tiles-4x4-10bit.ivf|tiles-1x4-12bit.ivf)
@@ -50,6 +50,12 @@ verify_stream samples/compat/vp9-tiles.ivf 640x360 24 nv12 nv12
 
 source samples/va/common.sh
 source samples/va/vp9.sh
+
+# Keep the driver context fixed while exercising different reference allocations.
+NV_TEST_VP9_SINGLE_CONTEXT=1 verify_stream "$tmp/intra-only-reference-384x216.ivf" 640x360 2 nv12 nv12
+# Swap the mirrored and normal sources to exercise a larger LAST as well.
+python3 samples/va/vp9-reference.py "$tmp/hidden-384x216.ivf" "$tmp/visible-640x360.ivf" "$tmp/larger-last.ivf"
+NV_TEST_VP9_SINGLE_CONTEXT=1 verify_stream "$tmp/larger-last.ivf" 384x216 2 nv12 nv12
 
 # Split-plane export keeps the same native planes in separate DMA-BUF objects.
 ffmpeg -nostdin -v error -xerror -c:v libvpx-vp9 -i samples/compat/vp9-inter.ivf \

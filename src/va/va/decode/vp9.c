@@ -527,6 +527,7 @@ static void release(nv_va_context* ctx, bool submitted) {
 
 const nv_va_codec_ops nv_va_vp9_ops = {
     .picture_size = sizeof(vp9_picture),
+    .variable_reference_size = true,
     .surface_attributes = vp9_surface_attributes,
     .begin = begin,
     .process_buffer = process_buffer,

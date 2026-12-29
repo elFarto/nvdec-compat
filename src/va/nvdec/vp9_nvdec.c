@@ -442,6 +442,35 @@ static int vp9_nvdec_retire(nv_decoder* dec, nv_job* job) {
    return 0;
 }
 
+typedef struct vp9_image {
+   uint32_t luma, chroma; /* NVDEC addresses in 256-byte units */
+   uint16_t stride;       /* samples */
+} vp9_image;
+
+static int vp9_bind_image(const nv_image_view* view, uint32_t fourcc, unsigned bytes_per_sample, vp9_image* out) {
+   const nv_layout* layout = view->layout;
+   if (!nv_layout_valid(layout) || layout->fourcc != fourcc || layout->image_kind != NV_IMAGE_BLOCK_LINEAR || !layout->gob_height ||
+       !nv_decode_two_plane_layout(layout, view->coded) || view->coded.width > UINT16_MAX || view->coded.height > UINT16_MAX ||
+       !view->va || view->size < layout->allocation_size) {
+      return -EINVAL;
+   }
+   const nv_plane *y = &layout->planes[0], *uv = &layout->planes[1];
+   unsigned block_rows = 8u << layout->gob_height;
+   if ((y->pitch & 63) || y->pitch / bytes_per_sample > UINT16_MAX || y->padded_rows % block_rows || uv->padded_rows % block_rows ||
+       ((view->va | uv->offset) & (UNIT - 1))) {
+      return -EINVAL;
+   }
+   if (view->va > (1ull << 40) - layout->allocation_size) {
+      return -EOVERFLOW;
+   }
+   *out = (vp9_image){
+       .luma = (uint32_t)(view->va >> 8),
+       .chroma = (uint32_t)((view->va + uv->offset) >> 8),
+       .stride = (uint16_t)(y->pitch / bytes_per_sample),
+   };
+   return 0;
+}
+
 static int vp9_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv_bindings* bindings, nv_job* job) {
    vp9_state* state = dec->private_data;
    const nv_picture_vp9* pic = (const nv_picture_vp9*)picture;
@@ -456,25 +485,22 @@ static int vp9_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
    }
    unsigned width = pic->setup.width, height = pic->setup.height;
    uint32_t fourcc = nv_fourcc_for_420_depth(pic->bit_depth);
-   if (!fourcc || layout->fourcc != fourcc || layout->plane_count != 2 || layout->object_count != 1) {
-      return -EINVAL;
-   }
    unsigned bytes_per_sample = pic->bit_depth > 8 ? 2 : 1;
-   const nv_plane *y = &layout->planes[0], *uv = &layout->planes[1];
-   if (y->offset || uv->pitch != y->pitch || (y->pitch & 63) || (uv->offset & (UNIT - 1)) || !y->pitch || y->pitch / bytes_per_sample > UINT16_MAX ||
-       uv->offset > layout->image_size || layout->image_size > layout->allocation_size) {
-      return -EINVAL;
+   vp9_image target, refs[3];
+   int bind_rc = vp9_bind_image(&bindings->target, fourcc, bytes_per_sample, &target);
+   if (bind_rc) {
+      return bind_rc;
    }
    bool key = pic->key_frame != 0;
    bool intra = key || pic->intra_only;
-   uint64_t refs[3] = {bindings->target.va, bindings->target.va, bindings->target.va};
-   if (!intra) {
-      for (unsigned i = 0; i < 3; ++i) {
-         const nv_image_view* ref = &bindings->refs[i];
-         if (!ref->size || !ref->va || !ref->coded.width || !ref->coded.height || ref->coded.width > UINT16_MAX || ref->coded.height > UINT16_MAX) {
-            return -EINVAL;
+   for (unsigned i = 0; i < 3; ++i) {
+      if (intra) {
+         refs[i] = target;
+      } else {
+         bind_rc = vp9_bind_image(&bindings->refs[i], fourcc, bytes_per_sample, &refs[i]);
+         if (bind_rc) {
+            return bind_rc;
          }
-         refs[i] = ref->va;
       }
    }
 
@@ -566,10 +592,9 @@ static int vp9_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
       desc.ref1_height = (uint16_t)bindings->refs[1].coded.height;
       desc.ref2_width = (uint16_t)bindings->refs[2].coded.width;
       desc.ref2_height = (uint16_t)bindings->refs[2].coded.height;
-      unsigned short stride = (unsigned short)(y->pitch / bytes_per_sample);
-      desc.ref0_stride[0] = desc.ref0_stride[1] = stride;
-      desc.ref1_stride[0] = desc.ref1_stride[1] = stride;
-      desc.ref2_stride[0] = desc.ref2_stride[1] = stride;
+      desc.ref0_stride[0] = desc.ref0_stride[1] = refs[0].stride;
+      desc.ref1_stride[0] = desc.ref1_stride[1] = refs[1].stride;
+      desc.ref2_stride[0] = desc.ref2_stride[1] = refs[2].stride;
    }
    if (pic->seg_enabled) {
       desc.segmentEnabled = 1;
@@ -596,7 +621,7 @@ static int vp9_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
    desc.stream_len = pic->frame_size;
    desc.width = (unsigned short)width;
    desc.height = (unsigned short)height;
-   desc.framestride[0] = desc.framestride[1] = (unsigned short)(y->pitch / bytes_per_sample);
+   desc.framestride[0] = desc.framestride[1] = target.stride;
 
    vp9_input in;
    input_build(&in, pic->frame_size, pic->first_partition_size);
@@ -605,10 +630,8 @@ static int vp9_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
       return -ENOMEM;
    }
    uint64_t base = workspace->gpu.va;
-   uint64_t dest = bindings->target.va;
-   uint64_t addresses = base | aux_va | dest | refs[0] | refs[1] | refs[2] | uv->offset;
-   if (((base | aux_va) & (UNIT - 1)) || (addresses & (UNIT - 1)) || ((base + in.total - 1) >> 40) || ((aux_va + ws.total - 1) >> 40) ||
-       ((dest + layout->allocation_size - 1) >> 40) || ((clear_bytes && ((clear_address + clear_bytes - 1) >> 40)))) {
+   if (((base | aux_va) & (UNIT - 1)) || ((base + in.total - 1) >> 40) || ((aux_va + ws.total - 1) >> 40) ||
+       (clear_bytes && ((clear_address + clear_bytes - 1) >> 40))) {
       return -EOVERFLOW;
    }
    uint8_t* mem = workspace->cpu.ptr;
@@ -652,14 +675,14 @@ static int vp9_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
        {NVC9B0_SET_INTRA_TOP_BUF_OFFSET, intra_top ? (uint32_t)((aux_va + ws.intra) >> 8) : 0},
        {NVC9B0_SET_NVDEC_STATUS_OFFSET, (uint32_t)((base + in.status) >> 8)},
        {NVC9B0_SET_PICTURE_INDEX, dec->sequence + 1},
-       {NVC9B0_SET_PICTURE_LUMA_OFFSET0, (uint32_t)(refs[0] >> 8)},
-       {NVC9B0_SET_PICTURE_CHROMA_OFFSET0, (uint32_t)((refs[0] + uv->offset) >> 8)},
-       {NVC9B0_SET_PICTURE_LUMA_OFFSET1, (uint32_t)(refs[1] >> 8)},
-       {NVC9B0_SET_PICTURE_CHROMA_OFFSET1, (uint32_t)((refs[1] + uv->offset) >> 8)},
-       {NVC9B0_SET_PICTURE_LUMA_OFFSET2, (uint32_t)(refs[2] >> 8)},
-       {NVC9B0_SET_PICTURE_CHROMA_OFFSET2, (uint32_t)((refs[2] + uv->offset) >> 8)},
-       {NVC9B0_SET_PICTURE_LUMA_OFFSET3, (uint32_t)(dest >> 8)},
-       {NVC9B0_SET_PICTURE_CHROMA_OFFSET3, (uint32_t)((dest + uv->offset) >> 8)},
+       {NVC9B0_SET_PICTURE_LUMA_OFFSET0, refs[0].luma},
+       {NVC9B0_SET_PICTURE_CHROMA_OFFSET0, refs[0].chroma},
+       {NVC9B0_SET_PICTURE_LUMA_OFFSET1, refs[1].luma},
+       {NVC9B0_SET_PICTURE_CHROMA_OFFSET1, refs[1].chroma},
+       {NVC9B0_SET_PICTURE_LUMA_OFFSET2, refs[2].luma},
+       {NVC9B0_SET_PICTURE_CHROMA_OFFSET2, refs[2].chroma},
+       {NVC9B0_SET_PICTURE_LUMA_OFFSET3, target.luma},
+       {NVC9B0_SET_PICTURE_CHROMA_OFFSET3, target.chroma},
        {NVC9B0_EXECUTE, DRF_DEF(C9B0, _EXECUTE, _NOTIFY, _DISABLE) | DRF_NUM(C9B0, _EXECUTE, _AWAKEN, 1)},
    };
    enum { command_count = sizeof commands / sizeof *commands };
@@ -740,7 +763,8 @@ const nv_decoder_ops nv_vp9_nvdec_ops = {
     .probe = nvdec_probe_nv12,
     .open = vp9_nvdec_open,
     .plan = vp9_nvdec_plan,
-    .reference_compatible = nv_decode_matching_reference,
+    .variable_reference_size = true,
+    .reference_compatible = nv_decode_scaled_reference,
     .decode = vp9_nvdec_decode,
     .retire = vp9_nvdec_retire,
     .close = vp9_nvdec_close,

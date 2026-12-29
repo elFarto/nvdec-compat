@@ -6,6 +6,7 @@
 
 #include "decode/vp9.h"
 #include "driver.h"
+#include "nvdec/layout.h"
 #include "nvdec/vp9_nvdec.h"
 #include "video/vp9.h"
 
@@ -177,7 +178,32 @@ static void check_attributes(nv_driver* drv) {
    CHECK(count == 1);
 }
 
+static void check_reference_layouts(void) {
+   const nv_decoder_ops* ops = &nv_vp9_nvdec_ops;
+   CHECK(ops->variable_reference_size);
+   const nv_dimensions large = {640, 360}, small = {384, 216};
+   const uint32_t formats[] = {DRM_FORMAT_NV12, DRM_FORMAT_P010, DRM_FORMAT_P012};
+   for (unsigned i = 0; i < 3; ++i) {
+      nv_surface_alloc a, b;
+      CHECK(!nv_decode_private_layout(NULL, 672, 416, formats[i], &a));
+      CHECK(!nv_decode_private_layout(NULL, 384, 224, formats[i], &b));
+      CHECK(a.layout.planes[0].pitch != b.layout.planes[0].pitch && a.layout.planes[1].offset != b.layout.planes[1].offset);
+      CHECK(ops->reference_compatible(large, &a, small, &b));
+      CHECK(ops->reference_compatible(small, &b, large, &a));
+      CHECK(!nv_decode_matching_reference(large, &a, small, &b));
+      CHECK(!ops->reference_compatible(large, &a, large, &b));
+      CHECK(!ops->reference_compatible(large, &a, (nv_dimensions){0}, &b));
+      nv_surface_alloc bad = b;
+      bad.layout.gob_height++;
+      CHECK(!ops->reference_compatible(large, &a, small, &bad));
+      bad = b;
+      bad.layout.fourcc = formats[(i + 1) % 3];
+      CHECK(!ops->reference_compatible(large, &a, small, &bad));
+   }
+}
+
 int main(void) {
+   check_reference_layouts();
    static const uint32_t formats[] = {DRM_FORMAT_NV12, DRM_FORMAT_P010, DRM_FORMAT_P012};
    rm_device dev = {0};
    for (size_t i = 0; i < sizeof formats / sizeof *formats; ++i) {
@@ -199,7 +225,7 @@ int main(void) {
    drv.profiles.backend[NV_DECODE_CODEC_VP9] = &nv_vp9_nvdec_ops;
    check_attributes(&drv);
 
-   VASurfaceID ids[4], p010, p012;
+   VASurfaceID ids[4], p010, p012, small;
    CHECK(!nv_va_surface_pool_init(&drv.surfaces, &drv));
    CHECK(!nv_va_surface_pool_create(&drv.surfaces, &drv, VA_RT_FORMAT_YUV420, 640, 448, NULL, 0, 4, ids));
    CHECK(!nv_va_surface_pool_create(&drv.surfaces, &drv, VA_RT_FORMAT_YUV420_10, 640, 448, NULL, 0, 1, &p010));
@@ -249,11 +275,13 @@ int main(void) {
    bad.pic_fields.bits.golden_ref_frame = 1;
    bad.pic_fields.bits.alt_ref_frame = 2;
    CHECK(send_buffer(&ctx, VAPictureParameterBufferType, &bad, sizeof bad, 1) == VA_STATUS_ERROR_INVALID_SURFACE);
-   bad.reference_frames[0] = ids[0];
+   CHECK(!nv_va_surface_pool_create(&drv.surfaces, &drv, VA_RT_FORMAT_YUV420, 384, 216, NULL, 0, 1, &small));
+   bad.reference_frames[0] = small;
    bad.reference_frames[1] = ids[1];
    bad.reference_frames[2] = ids[2];
    CHECK(send_buffer(&ctx, VAPictureParameterBufferType, &bad, sizeof bad, 1) == VA_STATUS_SUCCESS);
    CHECK(ctx.picture->refs[VP9_REF_LAST] && ctx.picture->refs[VP9_REF_GOLDEN] && ctx.picture->refs[VP9_REF_ALTREF]);
+   CHECK(ctx.picture->refs[VP9_REF_LAST]->width == 384 && ctx.picture->refs[VP9_REF_LAST]->height == 216);
    CHECK(ctx.picture->refs[VP9_REF_LAST] != ctx.picture->refs[VP9_REF_ALTREF]);
    release_picture(ctx.picture);
 

@@ -45,7 +45,7 @@ int nv_prepare_picture_locked(const nv_presentation_policy* policy, const nv_dec
    for (unsigned i = 0; i < NV_MAX_REFERENCES; ++i) {
       const nv_surface* ref = pic->refs[i];
       if (ref) {
-         bindings->refs[i] = image_view(ref->decode, (nv_dimensions){ref->coded_width, ref->coded_height});
+         bindings->refs[i] = image_view(ref->decode, nv_surface_coded(ref));
       }
    }
    return 0;

@@ -376,9 +376,8 @@ modifier `0x03000000004fe011`) matched all 189 Profile 0 displayed frames
 through native NV12 EGL and matched the split-plane fixture; Profile 2 was
 skipped because that installation does not advertise it. The 640×360 Profile
 0 fixture also passed with split-plane exports (`NVD_SPLIT_PLANES=1`) on the
-RTX 5070. Reference resizing, intra-only frames and linear/cross-GPU Profile 2
-presentation remain unverified; other grid shapes and malformed-stream
-handling also need targeted fixtures.
+RTX 5070. Linear and cross-GPU Profile 2 presentation remain unverified.
+Other grid shapes and malformed streams need targeted fixtures.
 
 ### Additional VA reference and tile fixtures
 
@@ -387,15 +386,25 @@ libvpx on both displayed frames. Between the displays, a hidden intra-only
 picture replaces LAST with a horizontally mirrored image. The final inter
 picture uses that reference. Both displays stay the same size.
 
-The 384×216 version changes only the hidden reference dimensions. Libvpx
-decodes both displays, but the VA frontend rejects the smaller LAST surface
-during parameter upload. FFmpeg also creates a new VA context at each coded
-size change, so supporting this case requires handling references from an
-earlier context. The current backend uses the target pitch and chroma offset
-for all three reference slots. A complete implementation needs per-reference
-layouts and safe lifetime and synchronization across contexts. Run
-`NV_TEST_VP9_RESIZE=1 tests/check-va-vp9.sh build` to reproduce. The offline
-playback generator includes both IVF files.
+VP9 and AV1 share a layout check that tests each reference against its
+own reconstructed dimensions. VP9 programs each slot's pitch in samples
+and its own luma and chroma addresses. All slots must use compatible
+tiling because the VP9 descriptor has one GOB height for the picture.
+
+The VP9 hardware check uses a test-only libva interposer to keep one
+640×368 context while FFmpeg replaces the surface pool twice. A 640×360
+inter picture references a hidden 384×216 LAST alongside 640×360 GOLDEN
+and ALTREF. The reverse fixture uses a 640×360 LAST for a 384×216 inter
+picture. Both error-resilient Profile 0 fixtures matched libvpx on both
+displayed frames on the RTX 5070. Mixed-size Profile 2 references and
+persistent state across non-error-resilient resizes remain unverified.
+
+Ordinary FFmpeg playback creates a new context at each size change.
+On the smaller-LAST fixture, both earlier decoders closed after successful
+job retirement. Parameter upload now accepts the smaller surface, but
+`vaEndPicture` rejects the foreign writer with `VA_STATUS_ERROR_INVALID_SURFACE`.
+Run `NV_TEST_VP9_RESIZE=1 tests/check-va-vp9.sh build` to reproduce the
+cross-context failure.
 
 Six frames each matched libvpx with 4×1 tiles at 1088×384 (NV12), 4×4 at
 1024×512 (P010), and 1×4 at 398×512 (P012). The P010 and P012 cases also

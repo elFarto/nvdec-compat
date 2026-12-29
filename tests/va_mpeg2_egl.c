@@ -769,6 +769,20 @@ VAStatus vaCreateSurfaces(VADisplay dpy, unsigned format, unsigned width,
     return VA_STATUS_SUCCESS;
 }
 
+/* The VP9 resize fixture has three pictures. Keep the first context
+ * while FFmpeg replaces its surface pool for the hidden frame and back. */
+static VAContextID vp9_context = VA_INVALID_ID;
+static unsigned vp9_creates;
+
+VAStatus vaDestroyContext(VADisplay dpy, VAContextID id)
+{
+    typeof(&vaDestroyContext) real = dlsym(RTLD_NEXT, "vaDestroyContext");
+    CHECK(real);
+    if (vp9_context != VA_INVALID_ID && id == vp9_context && vp9_creates < 3)
+        return VA_STATUS_SUCCESS;
+    return real(dpy, id);
+}
+
 VAStatus vaCreateContext(VADisplay dpy, VAConfigID config, int width, int height,
                          int flags, VASurfaceID *targets, int count, VAContextID *id)
 {
@@ -780,6 +794,20 @@ VAStatus vaCreateContext(VADisplay dpy, VAConfigID config, int width, int height
         created_context = true;
         width = 1920;
         height = 1080;
+    }
+    if (getenv("NV_TEST_VP9_SINGLE_CONTEXT")) {
+        ++vp9_creates;
+        CHECK(vp9_creates <= 3 && width <= 640 && height <= 368);
+        if (vp9_creates == 1) {
+            VAStatus status = real(dpy, config, 640, 368, flags, targets, count, id);
+            if (status == VA_STATUS_SUCCESS)
+                vp9_context = *id;
+            return status;
+        }
+        CHECK(vp9_context != VA_INVALID_ID);
+        *id = vp9_context;
+        fprintf(stderr, "Reusing VP9 context %u for %dx%d\n", *id, width, height);
+        return VA_STATUS_SUCCESS;
     }
     return real(dpy, config, width, height, flags, targets, count, id);
 }
