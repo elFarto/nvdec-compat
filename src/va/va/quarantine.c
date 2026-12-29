@@ -20,84 +20,30 @@ typedef struct nv_quarantine_node {
    unsigned storage_count;
 } nv_quarantine_node;
 
-bool nv_quarantine_add(nv_driver* drv, const nv_picture* pic, const nv_surface_update* target, const nv_surface_update* display_target,
-                       nv_decoder_guard* guard) {
-   if (!drv || !guard) {
-      NV_LOG(NV_LOG_ERROR, "no driver to own quarantined resources");
-      return false;
-   }
-   nv_surface* surfaces[NV_MAX_REFERENCES + 2];
-   unsigned surface_count = 0;
-   if (pic) {
-      if (pic->target) {
-         surfaces[surface_count++] = pic->target;
-      }
-      if (pic->display_target) {
-         surfaces[surface_count++] = pic->display_target;
-      }
-      for (unsigned i = 0; i < NV_MAX_REFERENCES; ++i) {
-         if (pic->refs[i]) {
-            surfaces[surface_count++] = pic->refs[i];
-         }
-      }
-   }
-
-   nv_surface_storage* storages[NV_QUARANTINE_MAX_STORAGES];
-   unsigned storage_count = 0;
-   const nv_surface_update* updates[] = {target, display_target};
-   for (unsigned i = 0; i < sizeof updates / sizeof *updates; ++i) {
-      if (!updates[i]) {
-         continue;
-      }
-      nv_surface_storage* slots[] = {
-          updates[i]->presentation,
-          updates[i]->decode,
-          updates[i]->display,
-      };
-      for (unsigned j = 0; j < sizeof slots / sizeof *slots; ++j) {
-         if (slots[j]) {
-            storages[storage_count++] = slots[j];
-         }
-      }
-   }
-
-   nv_quarantine_node* node = calloc(1, sizeof *node);
-   if (!node) {
-      /* Leave the detached guard in the decoder rather than freeing memory
-       * that DMA may still access. */
-      NV_LOG(NV_LOG_ERROR, "failed to track quarantined decoder resources; retaining until teardown");
-      return false;
-   }
-   for (unsigned i = 0; i < surface_count; ++i) {
-      surface_ref(surfaces[i]);
-   }
-   for (unsigned i = 0; i < storage_count; ++i) {
+/* A failed stop leaves DMA possible even after the job is unregistered.
+ * Block subsequent use and retain the exact allocations until RM teardown. */
+static void quarantine_storages(nv_driver* drv, nv_surface_storage* const* storages, unsigned count) {
+   pthread_mutex_lock(&drv->jobs.lock);
+   for (unsigned i = 0; i < count; ++i) {
+      storages[i]->quarantined = true;
       surface_storage_ref(storages[i]);
    }
-   nv_decoder_guard_move(&node->decoder, guard);
-   if (!node->decoder.dev) {
-      node->decoder.dev = drv->rm;
-   }
-   node->surface_count = surface_count;
-   node->storage_count = storage_count;
-   memcpy(node->surfaces, surfaces, surface_count * sizeof *surfaces);
-   memcpy(node->storages, storages, storage_count * sizeof *storages);
-
-   pthread_mutex_lock(&drv->lock);
-   node->next = drv->quarantine;
-   drv->quarantine = node;
-   pthread_mutex_unlock(&drv->lock);
-   NV_LOG(NV_LOG_ERROR, "quarantined failed decoder until teardown (%u surface(s), %u storage(s))", surface_count, storage_count);
-   return true;
+   pthread_mutex_unlock(&drv->jobs.lock);
 }
 
 bool nv_quarantine_add_job(nv_driver* drv, nv_job* job, nv_decoder_guard* guard) {
    if (!drv || !job || !guard) {
       return false;
    }
+   nv_surface_storage* storages[NV_JOB_MAX_STORAGES];
+   for (unsigned i = 0; i < job->storage_count; ++i) {
+      storages[i] = job->accesses[i].storage;
+   }
+   quarantine_storages(drv, storages, job->storage_count);
    nv_quarantine_node* node = calloc(1, sizeof *node);
    if (!node) {
-      NV_LOG(NV_LOG_ERROR, "failed to track quarantined job resources; retaining decoder guard");
+      nv_job_ref(job);
+      NV_LOG(NV_LOG_ERROR, "failed to track quarantined job resources; retaining job and decoder guard");
       return false;
    }
    unsigned surface_count = 0;
@@ -113,10 +59,7 @@ bool nv_quarantine_add_job(nv_driver* drv, nv_job* job, nv_decoder_guard* guard)
          node->surfaces[surface_count++] = job->references[i];
       }
    }
-   for (unsigned i = 0; i < job->storage_count; ++i) {
-      surface_storage_ref(job->storages[i]);
-      node->storages[i] = job->storages[i];
-   }
+   memcpy(node->storages, storages, job->storage_count * sizeof *storages);
    node->storage_count = job->storage_count;
    nv_decoder_guard_move(&node->decoder, guard);
    if (!node->decoder.dev) {
@@ -148,13 +91,11 @@ bool nv_quarantine_add_storages(nv_driver* drv, nv_surface_storage* const* stora
          return false;
       }
    }
+   quarantine_storages(drv, storages, count);
    nv_quarantine_node* node = calloc(1, sizeof *node);
    if (!node) {
       NV_LOG(NV_LOG_ERROR, "failed to track quarantined copy storage; retaining until teardown");
       return false;
-   }
-   for (unsigned i = 0; i < count; ++i) {
-      surface_storage_ref(storages[i]);
    }
    node->storage_count = count;
    memcpy(node->storages, storages, count * sizeof *storages);

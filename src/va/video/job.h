@@ -32,6 +32,21 @@ typedef int (*nv_job_retire_fn)(nv_job* job);
 typedef void (*nv_job_release_fn)(nv_job* job);
 typedef void (*nv_job_context_unref_fn)(nv_va_context* ctx);
 
+/* Decode includes MSPDEC reconstruction. Presentation includes copies and MSPPP. */
+enum nv_storage_use {
+   NV_DECODE_READ = 1u << 0,
+   NV_DECODE_WRITE = 1u << 1,
+   NV_PRESENT_READ = 1u << 2,
+   NV_PRESENT_WRITE = 1u << 3,
+};
+
+typedef struct nv_storage_access {
+   nv_surface_storage* storage;
+   nv_job* job;
+   struct nv_storage_access* next;
+   unsigned uses;
+} nv_storage_access;
+
 typedef struct nv_job {
    nv_driver* drv;
    nv_va_context* ctx;
@@ -58,7 +73,8 @@ typedef struct nv_job {
    nv_job* dependencies[NV_MAX_REFERENCES + 2];
    unsigned dependency_count;
 
-   nv_surface_storage* storages[NV_JOB_MAX_STORAGES];
+   nv_storage_access accesses[NV_JOB_MAX_STORAGES];
+   struct nv_job_registry* storage_registry;
    unsigned storage_count;
 
    nv_channel_reservation channel_reservations[3];
@@ -84,7 +100,14 @@ nv_job* nv_job_create(void);
 void nv_job_ref(nv_job* job);
 void nv_job_unref(nv_job* job);
 int nv_job_add_surface(nv_job* job, nv_surface* surface);
-int nv_job_add_storage(nv_job* job, nv_surface_storage* storage);
+int nv_job_add_storage(nv_job* job, nv_surface_storage* storage, unsigned uses);
+/* Reserve the entire set before queueing. On -EAGAIN, blocker receives
+ * a pinned same-context presentation job. Registry removal releases the
+ * reservation at retirement, independently of the lifetime of the pins. */
+int nv_job_reserve_storage(nv_job_registry* registry, nv_job* job, nv_job** blocker);
+void nv_job_release_storage(nv_job* job);
+/* Drop unreserved storage pins before replanning. */
+void nv_job_reset_storage(nv_job* job);
 int nv_job_add_dependency(nv_job* job, nv_job* dependency);
 void nv_job_release_dependencies(nv_job* job);
 void nv_job_cancel_channel_reservations(nv_job* job);

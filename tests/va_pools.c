@@ -1,3 +1,4 @@
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -455,15 +456,23 @@ int main(void)
     CHECK(held_storage);
     held_storage->objects[0].prime_fd = -1;
     atomic_init(&held_storage->refs, 1);
-    nv_picture held_pic = { .target = held };
-    nv_surface_update held_update = { .decode = held_storage };
-    nv_decoder_guard guard = {0};
     uint32_t held_refs = held->refs;
-    nv_quarantine_add(&drv, &held_pic, &held_update, NULL, &guard);
-    CHECK(held->refs == held_refs + 1 && held_storage->refs == 2);
+    nv_job *held_job = nv_job_create();
+    CHECK(held_job && !nv_job_add_surface(held_job, held));
+    CHECK(!nv_job_add_storage(held_job, held_storage, NV_DECODE_READ));
+    nv_decoder_guard guard = {0};
+    nv_va_context owner = {0};
+    held_job->ctx = &owner;
+    CHECK(!nv_job_reserve_storage(&drv.jobs, held_job, NULL));
+    CHECK(nv_quarantine_add_job(&drv, held_job, &guard));
+    nv_job_release_storage(held_job);
+    CHECK(nv_job_reserve_storage(&drv.jobs, held_job, NULL) == -EIO);
+    nv_job_unref(held_job);
+    CHECK(held->refs == held_refs + 1 && held_storage->refs == 2 && held_storage->quarantined);
     CHECK(drv.quarantine != NULL);
     nv_quarantine_release_all(&drv);
     CHECK(held->refs == held_refs && drv.quarantine == NULL);
+    surface_storage_unref(held_storage);
     surface_unref(held);
 
     nv_va_pool_fini(&drv.contexts, nv_va_context_free);

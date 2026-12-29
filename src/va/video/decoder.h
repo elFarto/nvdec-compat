@@ -109,7 +109,7 @@ struct nv_decoder {
    nv_input_pool input_pool; /* per-job input workspaces, reused after retirement */
    nv_job* state_tail; /* weak pointer to latest queued state-bearing job */
    bool failed;      /* no further submissions until the context is recreated */
-   bool quarantined; /* guard holds resources for the driver to retain */
+   bool quarantined; /* channel stop unconfirmed, including after guard transfer */
    nv_decoder_guard guard;
 };
 

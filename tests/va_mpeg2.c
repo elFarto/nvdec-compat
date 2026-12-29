@@ -373,6 +373,7 @@ static void check_display_target(nv_va_context *ctx, nv_decoder_ops *ops)
     uint64_t generation = surfaces[1]->generation;
     reject_picture = true;
     CHECK(nv_va_submit_picture(ctx, pic) == VA_STATUS_ERROR_DECODING_ERROR);
+    CHECK(!surfaces[0]->decode->accesses && !surfaces[1]->presentation->accesses);
     CHECK(surfaces[0]->error.type == NV_DECODE_ERROR_MB && surfaces[1]->error.type == NV_DECODE_ERROR_MB);
     CHECK(surfaces[1]->decode && !surfaces[1]->display);
     reject_picture = false;
@@ -391,6 +392,27 @@ static void check_display_target(nv_va_context *ctx, nv_decoder_ops *ops)
     CHECK(vt.vaSyncSurface(&va, targets[1]) == VA_STATUS_SUCCESS);
     CHECK(retire_calls == before + 1);
     CHECK(surfaces[1]->content == NV_CONTENT_READY && surfaces[1]->pending_job == 0);
+
+    /* A foreign reader of the second output blocks the whole transaction.
+     * The first output remains available, with no provisional write left. */
+    nv_va_context foreign = {
+        .drv = ctx->drv, .id = ctx->id + 1, .refs = 1, .config = ctx->config,
+        .lock = PTHREAD_MUTEX_INITIALIZER,
+        .decoder = { .ops = ops, .opened = true, .dev = ctx->decoder.dev },
+    };
+    nv_job *reader = nv_job_create();
+    CHECK(reader);
+    reader->ctx = &foreign;
+    CHECK(!nv_job_add_storage(reader, surfaces[1]->presentation, NV_DECODE_READ));
+    CHECK(!nv_job_reserve_storage(&ctx->drv->jobs, reader, NULL));
+    uint32_t sequence = ctx->decoder.sequence;
+    uint64_t original = surfaces[0]->generation;
+    CHECK(nv_va_submit_picture(ctx, pic) == VA_STATUS_ERROR_SURFACE_BUSY);
+    CHECK(ctx->decoder.sequence == sequence && surfaces[0]->generation == original);
+    CHECK(!surfaces[0]->decode->accesses && !surfaces[0]->pending_job);
+    CHECK(surfaces[1]->presentation->accesses == &reader->accesses[0]);
+    nv_job_release_storage(reader);
+    nv_job_unref(reader);
 
     /* A dependent job fails when its pending producer fails, even if its own
      * fence and status would otherwise look successful. */
@@ -420,9 +442,27 @@ static void check_display_target(nv_va_context *ctx, nv_decoder_ops *ops)
     CHECK(surfaces[1]->content == NV_CONTENT_FAILED &&
           surfaces[1]->error.type == NV_DECODE_ERROR_MB);
     CHECK(surfaces[0]->pending_job == 0 && surfaces[1]->pending_job == 0);
+    CHECK(!surfaces[0]->decode->accesses && !surfaces[1]->decode->accesses);
     pic->refs[MPEG2_FORWARD] = NULL;
     pic->target = saved_target;
     pic->display_target = saved_display;
+
+    /* Two prediction slots share a pin. Retiring the job lets another
+     * context write immediately, even if the completed job remains pinned. */
+    nv_picture read = { .target = surfaces[0], .coded = pic->coded, .refs = { surfaces[2], surfaces[2] } };
+    CHECK(!nv_va_submit_picture(ctx, &read));
+    nv_job *held = nv_job_registry_get(&ctx->drv->jobs, surfaces[0]->pending_job);
+    CHECK(held && held->storage_count == 2 && held->references[0] == held->references[1]);
+    nv_picture overwrite = { .target = surfaces[2], .coded = pic->coded };
+    CHECK(nv_va_submit_picture(&foreign, &overwrite) == VA_STATUS_ERROR_SURFACE_BUSY);
+    CHECK(!foreign.decoder.sequence && !surfaces[2]->pending_job);
+    CHECK(vt.vaSyncSurface(&va, targets[0]) == VA_STATUS_SUCCESS);
+    CHECK(!nv_va_submit_picture(&foreign, &overwrite));
+    CHECK(surfaces[2]->writer_id == foreign.id && foreign.decoder.sequence == 1);
+    CHECK(vt.vaSyncSurface(&va, targets[2]) == VA_STATUS_SUCCESS);
+    CHECK(foreign.refs == 1);
+    pthread_mutex_destroy(&foreign.lock);
+    nv_job_unref(held);
 
     /* Error queries retire a pending write before reporting its error. */
     ops->plan = nvdec_plan_nv12;
@@ -607,6 +647,7 @@ int main(int argc, char **argv)
     CHECK(opens == 1 && closes == 1);
     for (int i = 0; i < 3; ++i) {
         CHECK(surfaces[i]->refs == 2);
+        CHECK(!surfaces[i]->presentation->accesses);
         surface_unref(surfaces[i]);
     }
     CHECK(vt.vaDestroySurfaces(&va, targets, 3) == 0);

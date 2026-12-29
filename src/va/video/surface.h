@@ -65,6 +65,9 @@ typedef struct nv_surface_storage {
    nv_surface_object objects[NV_SURFACE_MAX_OBJECTS];
    rm_va_range range;  /* reserved only for multiple objects */
    rm_cpu_mapping cpu; /* single-object CPU mappings only */
+   /* Protected by the owning driver's job registry lock. */
+   struct nv_storage_access* accesses;
+   bool quarantined;
    nv_fence last_write; /* completion fence of the latest accepted write */
    atomic_uint refs;
 } nv_surface_storage;

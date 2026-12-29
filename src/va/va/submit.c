@@ -6,7 +6,6 @@
 #include "driver.h"
 #include "log.h"
 #include "quarantine.h"
-#include "video/input.h"
 #include "video/job.h"
 #include "video/submit.h"
 
@@ -61,13 +60,11 @@ static unsigned lock_outputs(nv_surface* const* outputs, unsigned count, nv_surf
    return locked_count;
 }
 
-static void quarantine_job_input(nv_job* job, nv_decoder* dec) {
-   if (job->input && dec->quarantined) {
-      if (!dec->guard.dev) {
-         dec->guard.dev = dec->dev;
-      }
-      nv_decoder_input_detach(job->input, &dec->guard.gpu, &dec->guard.cpu, &dec->guard.memory);
-      job->input = NULL;
+static void quarantine_job(nv_job* job, nv_decoder* dec) {
+   /* The first job moves the guard. Other jobs on the same detached
+    * channels must still retain their own pins if their fences time out. */
+   if (dec->quarantined) {
+      (void)nv_quarantine_add_job(job->drv, job, &dec->guard);
    }
 }
 
@@ -79,7 +76,7 @@ static int job_retire_callback(nv_job* job) {
    return ctx->decoder.ops->retire(&ctx->decoder, job);
 }
 
-static int pin_job(nv_job* job, const nv_picture* pic, const nv_picture_update* update) {
+static void pin_surfaces(nv_job* job, const nv_picture* pic) {
    if (pic->target) {
       surface_ref(pic->target);
       job->targets[job->target_count++] = pic->target;
@@ -95,20 +92,26 @@ static int pin_job(nv_job* job, const nv_picture* pic, const nv_picture_update* 
          job->ref_generations[i] = pic->refs[i]->generation;
       }
    }
+}
+
+static int pin_storage(nv_job* job, const nv_picture* pic, const nv_picture_update* update, const nv_bindings* bindings) {
    const nv_surface_update* updates[] = {&update->target, &update->display_target};
    for (unsigned i = 0; i < 2; ++i) {
       if (!updates[i]->surface) {
          continue;
       }
-      nv_surface_storage* slots[] = {updates[i]->decode, updates[i]->display, updates[i]->presentation};
-      for (unsigned j = 0; j < 3; ++j) {
-         if (slots[j] && nv_job_add_storage(job, slots[j])) {
-            return -ENOSPC;
-         }
+      const nv_surface_update* out = updates[i];
+      enum nv_output_op op = i == 0 && pic->display_target ? bindings->clean_output : bindings->output;
+      bool indirect = op != NV_OUTPUT_DIRECT;
+      bool read_decode = indirect && (!out->display || op == NV_OUTPUT_COMPOSITE);
+      if ((out->decode && nv_job_add_storage(job, out->decode, NV_DECODE_WRITE | (read_decode ? NV_PRESENT_READ : 0))) ||
+          (out->display && nv_job_add_storage(job, out->display, NV_DECODE_WRITE | (indirect ? NV_PRESENT_READ : 0))) ||
+          nv_job_add_storage(job, out->presentation, indirect ? NV_PRESENT_WRITE : NV_DECODE_WRITE)) {
+         return -ENOSPC;
       }
    }
    for (unsigned i = 0; i < NV_MAX_REFERENCES; ++i) {
-      if (pic->refs[i] && pic->refs[i]->decode && nv_job_add_storage(job, pic->refs[i]->decode)) {
+      if (pic->refs[i] && nv_job_add_storage(job, pic->refs[i]->decode, NV_DECODE_READ)) {
          return -ENOSPC;
       }
    }
@@ -202,7 +205,7 @@ static int wait_job(nv_job* job) {
 static int fail_queued_job(nv_job* job, int result) {
    nv_va_context* ctx = job->ctx;
    nv_decoder* dec = ctx ? &ctx->decoder : NULL;
-   if (dec) {
+   if (dec && !dec->quarantined) {
       bool copy_failed = false;
       if (dec->copy) {
          int copy_rc = nv_copy_cancel(dec->copy);
@@ -215,12 +218,9 @@ static int fail_queued_job(nv_job* job, int result) {
       if (copy_failed) {
          dec->quarantined = true;
       }
-      quarantine_job_input(job, dec);
-      if (dec->quarantined && job->drv) {
-         if (nv_quarantine_add_job(job->drv, job, &dec->guard)) {
-            dec->quarantined = false;
-         }
-      }
+   }
+   if (dec) {
+      quarantine_job(job, dec);
    }
    job->result = result;
    job->state = NV_JOB_FAILED;
@@ -510,16 +510,40 @@ VAStatus nv_va_submit_picture(nv_va_context* ctx, const nv_picture* pic) {
          channel_reservation_cancel(&job->copy_reservation);
          copy_reserved = false;
       }
-      break;
+      if (pin_storage(job, pic, &update, &bindings)) {
+         status = VA_STATUS_ERROR_ALLOCATION_FAILED;
+         goto done;
+      }
+      nv_job* blocker = NULL;
+      rc = nv_job_reserve_storage(&ctx->drv->jobs, job, &blocker);
+      if (!rc) {
+         break;
+      }
+      if (rc != -EAGAIN) {
+         status = rc == -EBUSY ? VA_STATUS_ERROR_SURFACE_BUSY : VA_STATUS_ERROR_DECODING_ERROR;
+         goto done;
+      }
+
+      /* A previous copy or MSPPP read can outlive reconstruction. Drop
+       * provisional bindings and revalidate every surface after the wait. */
+      nv_job_reset_storage(job);
+      nv_finish_picture_locked(&update, false);
+      update_staged = false;
+      while (count) {
+         pthread_mutex_unlock(&locked[--count]->lock);
+      }
+      rc = wait_job(blocker);
+      nv_job_unref(blocker);
+      if (rc) {
+         status = rc == -ETIMEDOUT ? VA_STATUS_ERROR_TIMEDOUT : VA_STATUS_ERROR_OPERATION_FAILED;
+         goto done;
+      }
    }
 
    for (unsigned i = 0; i < 2 && outputs[i]; ++i) {
       job->target_generations[i] = outputs[i]->generation + 1;
    }
-   if (pin_job(job, pic, &update)) {
-      status = VA_STATUS_ERROR_ALLOCATION_FAILED;
-      goto done;
-   }
+   pin_surfaces(job, pic);
    if (add_pending_dependencies(job, pic)) {
       status = VA_STATUS_ERROR_INVALID_SURFACE;
       goto done;
@@ -528,12 +552,7 @@ VAStatus nv_va_submit_picture(nv_va_context* ctx, const nv_picture* pic) {
    uint32_t sequence = dec->sequence;
    rc = dec->ops->decode(dec, pic, &bindings, job);
    if (rc) {
-      quarantine_job_input(job, dec);
-      if (dec->quarantined) {
-         if (nv_quarantine_add(ctx->drv, pic, &update.target, &update.display_target, &dec->guard)) {
-            dec->quarantined = false;
-         }
-      }
+      quarantine_job(job, dec);
       bool committed = job->gpu_queued || dec->failed || dec->sequence != sequence;
       nv_finish_picture_locked(&update, false);
       update_staged = false;
@@ -560,6 +579,7 @@ VAStatus nv_va_submit_picture(nv_va_context* ctx, const nv_picture* pic) {
    if (!nv_job_registry_add(&ctx->drv->jobs, job)) {
       nv_channel* queued[] = {dec->channel, dec->reconstruct, dec->present};
       nv_decoder_cancel(dec, queued, 3);
+      quarantine_job(job, dec);
       status = VA_STATUS_ERROR_OPERATION_FAILED;
       goto done;
    }
@@ -584,6 +604,7 @@ done:
       nv_finish_picture_locked(&update, false);
    }
    if (job) {
+      nv_job_release_storage(job);
       nv_decoder_state_tail_clear(dec, job);
       nv_job_cancel_channel_reservations(job);
       nv_job_unref(job);

@@ -36,6 +36,7 @@ void nv_job_unref(nv_job* job) {
    if (!job || atomic_fetch_sub_explicit(&job->refs, 1, memory_order_acq_rel) != 1) {
       return;
    }
+   nv_job_release_storage(job);
    nv_job_cancel_channel_reservations(job);
    nv_job_release_dependencies(job);
    if (job->release_backend) {
@@ -57,9 +58,7 @@ void nv_job_unref(nv_job* job) {
    for (unsigned i = 0; i < NV_JOB_MAX_TARGETS; ++i) {
       nv_fence_clear(&job->target_fences[i]);
    }
-   for (unsigned i = 0; i < job->storage_count; ++i) {
-      surface_storage_unref(job->storages[i]);
-   }
+   nv_job_reset_storage(job);
    for (unsigned i = 0; i < job->target_count; ++i) {
       surface_unref(job->targets[i]);
    }
@@ -93,16 +92,111 @@ int nv_job_add_surface(nv_job* job, nv_surface* surface) {
    return -ENOSPC;
 }
 
-int nv_job_add_storage(nv_job* job, nv_surface_storage* storage) {
-   if (!job || !storage) {
+int nv_job_add_storage(nv_job* job, nv_surface_storage* storage, unsigned uses) {
+   if (!job || !storage || !uses || job->storage_registry) {
       return -EINVAL;
+   }
+   for (unsigned i = 0; i < job->storage_count; ++i) {
+      if (job->accesses[i].storage == storage) {
+         job->accesses[i].uses |= uses;
+         return 0;
+      }
    }
    if (job->storage_count >= NV_JOB_MAX_STORAGES) {
       return -ENOSPC;
    }
    surface_storage_ref(storage);
-   job->storages[job->storage_count++] = storage;
+   job->accesses[job->storage_count++] = (nv_storage_access){.storage = storage, .job = job, .uses = uses};
    return 0;
+}
+
+/* Discard unreserved staging pins before replanning or destroying a job. */
+void nv_job_reset_storage(nv_job* job) {
+   for (unsigned i = 0; i < job->storage_count; ++i) {
+      surface_storage_unref(job->accesses[i].storage);
+   }
+   job->storage_count = 0;
+}
+
+static bool conflicts(const nv_storage_access* old, const nv_storage_access* next) {
+   if (!((old->uses | next->uses) & (NV_DECODE_WRITE | NV_PRESENT_WRITE))) {
+      return false;
+   }
+   if (old->job->ctx != next->job->ctx) {
+      return true;
+   }
+   /* Each channel is FIFO and presentation waits for reconstruction.
+    * Only a later decode overtaking prior presentation needs a check.
+    * The common context lock protects the previous job's final fence. */
+   bool overwrite = (old->uses & (NV_PRESENT_READ | NV_PRESENT_WRITE)) && (next->uses & NV_DECODE_WRITE);
+   bool readback = (old->uses & NV_PRESENT_WRITE) && (next->uses & NV_DECODE_READ);
+   if (!overwrite && !readback) {
+      return false;
+   }
+   bool complete = false;
+   return nv_fence_complete(&old->job->completion, &complete) || !complete;
+}
+
+int nv_job_reserve_storage(nv_job_registry* registry, nv_job* job, nv_job** blocker) {
+   if (!job->ctx || job->storage_registry) {
+      return -EINVAL;
+   }
+   int rc = 0;
+   pthread_mutex_lock(&registry->lock);
+   for (unsigned i = 0; i < job->storage_count; ++i) {
+      nv_storage_access* access = &job->accesses[i];
+      if (access->storage->quarantined) {
+         rc = -EIO;
+         goto done;
+      }
+      for (const nv_storage_access* old = access->storage->accesses; old; old = old->next) {
+         if (conflicts(old, access)) {
+            if (blocker && old->job->ctx == job->ctx && nv_fence_valid(&old->job->completion)) {
+               nv_job_ref(old->job);
+               *blocker = old->job;
+               rc = -EAGAIN;
+            } else {
+               rc = -EBUSY;
+            }
+            goto done;
+         }
+      }
+   }
+   for (unsigned i = 0; i < job->storage_count; ++i) {
+      nv_storage_access* access = &job->accesses[i];
+      access->next = access->storage->accesses;
+      access->storage->accesses = access;
+   }
+   job->storage_registry = registry;
+done:
+   pthread_mutex_unlock(&registry->lock);
+   return rc;
+}
+
+static void release_storage_locked(nv_job* job) {
+   if (!job->storage_registry) {
+      return;
+   }
+   for (unsigned i = 0; i < job->storage_count; ++i) {
+      nv_storage_access* access = &job->accesses[i];
+      nv_storage_access** link = &access->storage->accesses;
+      while (*link != access) {
+         link = &(*link)->next;
+      }
+      *link = access->next;
+      access->next = NULL;
+   }
+   job->storage_registry = NULL;
+}
+
+void nv_job_release_storage(nv_job* job) {
+   nv_job_registry* registry = job->storage_registry;
+   if (!registry) {
+      return;
+   }
+   pthread_mutex_lock(&registry->lock);
+   release_storage_locked(job);
+   pthread_mutex_unlock(&registry->lock);
 }
 
 int nv_job_add_dependency(nv_job* job, nv_job* dependency) {
@@ -164,6 +258,9 @@ void nv_job_registry_fini(nv_job_registry* registry) {
    pthread_mutex_lock(&registry->lock);
    nv_job* job = registry->head;
    registry->head = NULL;
+   for (nv_job* item = job; item; item = item->next) {
+      release_storage_locked(item);
+   }
    pthread_mutex_unlock(&registry->lock);
    while (job) {
       nv_job* next = job->next;
@@ -220,6 +317,7 @@ bool nv_job_registry_remove(nv_job_registry* registry, nv_job* job) {
    }
    bool found = *link != NULL;
    if (found) {
+      release_storage_locked(job);
       *link = job->next;
       job->next = NULL;
    }

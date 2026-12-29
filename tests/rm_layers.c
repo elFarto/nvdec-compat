@@ -54,6 +54,7 @@
 #include "rm/semaphore.h"
 #include "video/hevc.h"
 #include "video/job.h"
+#include "va/context.h"
 #include "video/surface.h"
 #include "video/submit.h"
 #include "rm/transport.h"
@@ -2426,6 +2427,7 @@ static int test_decoder_cancel(void)
         .done = done,
     };
     fake.stop_result = -EIO;
+    queued[0] = ch;
     CHECK(!nv_decoder_cancel(&dec, queued, 1));
     CHECK(dec.failed && dec.opened && dec.quarantined);
     CHECK(!dec.channel && !dec.done);
@@ -2646,6 +2648,109 @@ static int test_channel_ring(void)
     return 0;
 }
 
+typedef struct storage_race {
+    nv_job_registry *registry;
+    nv_job *job;
+    pthread_barrier_t *start;
+    int result;
+} storage_race;
+
+static void *reserve_concurrently(void *data)
+{
+    storage_race *race = data;
+    pthread_barrier_wait(race->start);
+    race->result = nv_job_reserve_storage(race->registry, race->job, NULL);
+    return NULL;
+}
+
+/* Two contexts read each other's destination. Only one can
+ * reserve the pair, even when collected in opposite order. */
+static int check_competing_submissions(nv_job_registry *registry)
+{
+    nv_surface_storage storage[2] = { { .refs = 1 }, { .refs = 1 } };
+    nv_va_context contexts[2] = {0};
+    storage_race race[2];
+    pthread_t threads[2];
+    pthread_barrier_t start;
+    CHECK_RC(pthread_barrier_init(&start, NULL, 2));
+    for (unsigned i = 0; i < 2; ++i) {
+        nv_job *job = nv_job_create();
+        CHECK(job);
+        job->ctx = &contexts[i];
+        CHECK_RC(nv_job_add_storage(job, &storage[i], NV_DECODE_WRITE));
+        CHECK_RC(nv_job_add_storage(job, &storage[1 - i], NV_DECODE_READ));
+        race[i] = (storage_race){ .registry = registry, .job = job, .start = &start };
+        CHECK_RC(pthread_create(&threads[i], NULL, reserve_concurrently, &race[i]));
+    }
+    CHECK_RC(pthread_join(threads[0], NULL));
+    CHECK_RC(pthread_join(threads[1], NULL));
+    CHECK_RC(pthread_barrier_destroy(&start));
+    unsigned winner = race[0].result == 0 ? 0 : 1;
+    CHECK(race[winner].result == 0 && race[1 - winner].result == -EBUSY);
+    for (unsigned i = 0; i < 2; ++i) {
+        CHECK(storage[i].accesses && storage[i].accesses->job == race[winner].job);
+        CHECK(!storage[i].accesses->next);
+    }
+    nv_job_unref(race[winner].job);
+    CHECK_RC(nv_job_reserve_storage(registry, race[1 - winner].job, NULL));
+    nv_job_unref(race[1 - winner].job);
+    CHECK(!storage[0].accesses && !storage[1].accesses);
+    return 0;
+}
+
+static int check_storage_access(nv_job_registry *registry, rm_semaphore *sem)
+{
+    /* Storage reservations compare pinned contexts, independent of public IDs. */
+    nv_va_context a = {0}, b = {0}, c = {0};
+    nv_surface_storage shared = { .refs = 1 };
+    nv_job *reader_a = nv_job_create(), *reader_b = nv_job_create(), *writer = nv_job_create();
+    CHECK(reader_a && reader_b && writer);
+    reader_a->ctx = &a;
+    reader_b->ctx = &b;
+    writer->ctx = &c;
+    CHECK(!nv_job_add_storage(reader_a, &shared, NV_DECODE_READ));
+    CHECK(!nv_job_add_storage(reader_b, &shared, NV_DECODE_READ));
+    CHECK(!nv_job_add_storage(writer, &shared, NV_DECODE_READ));
+    CHECK(!nv_job_add_storage(writer, &shared, NV_DECODE_WRITE));
+    CHECK(shared.refs == 4 && writer->storage_count == 1);
+    CHECK(!nv_job_reserve_storage(registry, reader_a, NULL));
+    CHECK(!nv_job_reserve_storage(registry, reader_b, NULL));
+    CHECK(nv_job_reserve_storage(registry, writer, NULL) == -EBUSY);
+    nv_job_release_storage(reader_a);
+    CHECK(nv_job_reserve_storage(registry, writer, NULL) == -EBUSY);
+    nv_job_release_storage(reader_b);
+    CHECK(!nv_job_reserve_storage(registry, writer, NULL));
+    CHECK(nv_job_reserve_storage(registry, reader_a, NULL) == -EBUSY);
+    CHECK(!nv_job_add_storage(reader_b, &shared, NV_PRESENT_WRITE));
+    CHECK(nv_job_reserve_storage(registry, reader_b, NULL) == -EBUSY);
+    nv_job_release_storage(writer);
+
+    /* Decode FIFO ordering covers subsequent reads and writes. Presentation
+     * reads on another engine still block an overwrite without completion. */
+    writer->ctx = &a;
+    CHECK(!nv_job_reserve_storage(registry, reader_a, NULL));
+    CHECK(!nv_job_reserve_storage(registry, writer, NULL));
+    nv_job_release_storage(writer);
+    nv_job_release_storage(reader_a);
+    CHECK_RC(nv_job_add_storage(reader_a, &shared, NV_DECODE_WRITE | NV_PRESENT_READ));
+    CHECK_RC(nv_fence_assign(&reader_a->completion, sem, 1, 4));
+    CHECK(!nv_job_reserve_storage(registry, reader_a, NULL));
+    nv_job *blocker = NULL;
+    CHECK(nv_job_reserve_storage(registry, writer, &blocker) == -EAGAIN);
+    CHECK(blocker == reader_a && !writer->storage_registry);
+    CHECK_RC(rm_semaphore_write(sem, 1, 4));
+    CHECK_RC(nv_fence_wait(&blocker->completion, 0));
+    nv_job_unref(blocker);
+    CHECK_RC(nv_job_reserve_storage(registry, writer, NULL));
+    nv_job_release_storage(reader_a);
+    /* Abandon an unregistered submission with the reservation still held. */
+    nv_job_unref(writer);
+    nv_job_unref(reader_b);
+    nv_job_unref(reader_a);
+    CHECK(shared.refs == 1 && !shared.accesses);
+    return 0;
+}
+
 static int test_surface_fences_and_jobs(void)
 {
     fake_reset();
@@ -2686,11 +2791,13 @@ static int test_surface_fences_and_jobs(void)
     nv_fence_clear(&pres.last_write);
     nv_fence_clear(&decode);
     nv_fence_clear(&presentation);
-    rm_semaphore_destroy(sem);
     pthread_mutex_destroy(&surface.lock);
 
     nv_job_registry registry = {0};
     nv_job_registry_init(&registry);
+    CHECK_RC(check_storage_access(&registry, sem));
+    CHECK_RC(check_competing_submissions(&registry));
+    rm_semaphore_destroy(sem);
     nv_job *job = nv_job_create();
     CHECK(job != NULL);
     uint64_t id = nv_job_registry_add(&registry, job);

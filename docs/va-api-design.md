@@ -1319,21 +1319,38 @@ The job and fence foundation is now in place:
 - `vaGetImage`, `vaExportSurfaceHandle`, and `vaQuerySurfaceError` retire a pending surface write outside the surface lock before inspecting content or copying/exporting it. The shared `nv_va_surface_lock_ready()` helper re-locks and returns only when no pending generation remains.
 - Context destruction drains all jobs belonging to that context, and driver termination drains all remaining jobs before pools and RM teardown. Teardown waits for completion fences and retires normally; a timeout/failed channel cancels affected channels, publishes failure, and quarantines the job's pinned surfaces, storages, input and decoder guard until RM client teardown.
 
-Still to do before widening the asynchronous path: cross-channel reader tracking.
+### Storage reservations
+
+Each job pins each distinct `nv_surface_storage` it uses once. Prediction
+slots retain their indices, including duplicates. Each storage pin records
+the combined reads and writes by reconstruction and presentation. The job
+registry mutex protects the active access lists on storage. Submission
+checks and reserves the entire set under that mutex while it holds the
+ordered picture locks. It releases the registry mutex before calling the
+backend. No fence wait or retirement runs under the registry mutex.
+
+Independent readers can overlap. A conflicting reservation from another
+context returns `VA_STATUS_ERROR_SURFACE_BUSY` before queueing. Same-context
+decode accesses use channel order. Copy and MSPPP operations follow their
+own reconstruction, but the next decode can overtake them. Before decoding
+over a presentation source or reading a presentation destination, check
+the earlier job's completion fence. If it is incomplete, pin the earlier
+job, discard provisional bindings and unlock the surfaces. Wait up to
+two seconds for that job, then revalidate and replan under the locks.
+This rule covers driver jobs sharing a storage object. It
+does not track external DMA-BUF users or separate imports of the same fd.
+
+Failed submissions release provisional reservations. Registered jobs
+release them at retirement even if a worker or dependency still pins the
+job. If cancellation cannot establish GPU quiescence, quarantine pins
+the exact allocations and blocks further job reservations on them until
+driver teardown. Cross-context prediction remains disabled. Supporting
+pending foreign producers will require cross-channel ordering and failure
+propagation.
 
 ### Later asynchronous submission
 
-Keep exclusive surface mutexes while decoding is synchronous. When pictures
-can overlap, allow concurrent reads of the same reference surfaces. For
-example, two B-frames can share both anchors while writing separate targets.
-Consider reader-writer locks for CPU access. GPU reads must remain tracked
-until the jobs complete, even after the CPU releases the locks.
-
-Move pins and dependencies into each outstanding job. Reserve reads after
-the last writer and writes after all readers and the last writer, in one
-consistent order. Publish reservations before unlocking and cancel them
-on pre-submit failure. Retire only the matching generation. Keep a durable
-completion record for every waiter before recycling a slot. The
+Keep a durable completion record for every waiter before recycling a slot. The
 [RM wait](../src/va/rm/semaphore.c) and GPU semaphore acquires use
 greater-or-equal comparisons (wrap-aware on CA6F/C56F), but a fence still
 retains its timeline reference and a written
