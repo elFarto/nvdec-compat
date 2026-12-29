@@ -414,7 +414,7 @@ static int av1_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
    const nv_picture_av1* pic = (const nv_picture_av1*)picture;
    const nv_bitstream* stream = &picture->stream;
    const nv_layout* layout = bindings->target.layout;
-   const rm_profile* profile = &dec->dev->profile;
+   const nvdec_features* features = dec->nvdec;
    bool grain = pic->grain.apply_grain;
    int rc = 0;
    if (!state || !layout || !stream->data || !stream->size || stream->size > UINT32_MAX || pic->tile_count > AV1_MAX_TILES ||
@@ -625,7 +625,7 @@ static int av1_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
    desc.current_frame.height = (unsigned short)height;
    desc.current_frame.stride[0] = desc.current_frame.stride[1] = (unsigned short)stride_units;
    desc.current_frame.frame_buffer_idx = 0;
-   if (profile->video.extended_setup) {
+   if (features->extended_setup) {
       desc.reserved12 = UINT16_MAX;
       desc.reserved_stat = pic->bit_depth == 8 ? 9 : 50;
    } else {
@@ -709,7 +709,7 @@ static int av1_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
 
    memset(mem, 0, SETUP_BYTES);
    memcpy(mem, &desc, sizeof desc);
-   if (profile->video.extended_setup) {
+   if (features->extended_setup) {
       mem[0x244] = (unsigned char)width_units(upscaled_width);
    }
    AV1TileInfo_OLD* tiles = (void*)(mem + TILE_OFFSET);
@@ -789,12 +789,11 @@ static int av1_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
                       DRF_NUM(C9B0, _SET_CONTROL_PARAMS, _ERR_CONCEAL_ON, 1) | DRF_NUM(C9B0, _SET_CONTROL_PARAMS, _MBTIMER_ON, 1) |
                       DRF_NUM(C9B0, _SET_CONTROL_PARAMS, _EVENT_TRACE_LOGGING_ON, 1) |
                       DRF_DEF(C9B0, _SET_CONTROL_PARAMS, _TESTRUN_ENV, _PROD_RUN);
-   bool wide = profile->video.wide_addresses;
    uint32_t words[512];
    nv_cmd_writer writer;
    channel_writer_init(&writer, words, sizeof words / sizeof *words);
 #define METHOD(method, value) rc = nvdec_method(&writer, (method), (value))
-#define ADDRESS(method, va) rc = nvdec_address(&writer, (method), (va), wide)
+#define ADDRESS(method, va) rc = nvdec_address(&writer, (method), (va), features->wide_addresses)
 #define PLANE_PAIR(n, va, off)                                                                   \
    do {                                                                                          \
       ADDRESS(NVC9B0_SET_PICTURE_LUMA_OFFSET##n, (va));                                         \
@@ -835,11 +834,11 @@ static int av1_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
    if (!rc) ADDRESS(NVC9B0_SET_INTRA_TOP_BUF_OFFSET, mem_va + sl.intra_top);
    if (!rc) ADDRESS(NVC9B0_AV1_SET_PROB_TAB_READ_BUF_OFFSET, mem_va + sl.cdf_read);
    if (!rc) ADDRESS(NVC9B0_AV1_SET_PROB_TAB_WRITE_BUF_OFFSET, (save_cdf ? aux_va : mem_va) + cdf_write_off);
-   if (!rc && profile->video.scratch_4dc) {
+   if (!rc && features->scratch_4dc) {
       ADDRESS(0x4dc, mem_va + sl.filter_unknown);
    }
    if (!rc) PLANE_PAIR(8, target, uv->offset);
-   if (!rc && (wide || grain)) {
+   if (!rc && (features->always_set_display || grain)) {
       ADDRESS(NVC9B0_SET_DISPLAY_BUF_LUMA_OFFSET, display);
       if (!rc) ADDRESS(NVC9B0_SET_DISPLAY_BUF_CHROMA_OFFSET, display + display_uv->offset);
    }

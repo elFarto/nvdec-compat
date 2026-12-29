@@ -15,6 +15,7 @@
 #include "drm/fourcc.h"
 
 #include "drm/layout.h"
+#include "nvdec/copy.h"
 
 #define PROFILE_DESC(va_profile, nv_codec, depth, chroma_mask, formats) \
    {.profile = (va_profile), .entrypoint = VAEntrypointVLD, .codec = (nv_codec), .bit_depth = (depth), .chroma = (chroma_mask), .rt_formats = (formats)}
@@ -87,6 +88,9 @@ static bool rt_format_supported(const rm_profile* profile, uint32_t rt_format, u
       bool is_420 = format->plane_count >= 2 && format->planes[1].x_divisor == 2 && format->planes[1].y_divisor == 2;
       bool is_422 = format->plane_count >= 2 && format->planes[1].x_divisor == 2 && format->planes[1].y_divisor == 1;
       bool is_444 = format->planes[1].x_divisor == 1 && format->planes[1].y_divisor == 1;
+      if (is_444 && nv_format_is_444_planar(format->fourcc) && !nv_copy_class_supported(profile->copy_class)) {
+         continue;
+      }
       switch (rt_format) {
          case VA_RT_FORMAT_YUV420:
             if (format->bit_depth == 8 && is_420) {
@@ -155,16 +159,6 @@ int nv_va_profiles_resolve(nv_va_profiles* out, const rm_profile* profile, const
       return -EINVAL;
    }
    *out = (nv_va_profiles){.hardware = *decode_caps};
-   if (!profile->video.chroma_422) {
-      for (unsigned i = 0; i < NV_DECODE_CODEC_COUNT; ++i) {
-         out->hardware.codecs[i].chroma &= ~NV_DECODE_CHROMA_422;
-      }
-   }
-   if (!profile->video.chroma_444) {
-      for (unsigned i = 0; i < NV_DECODE_CODEC_COUNT; ++i) {
-         out->hardware.codecs[i].chroma &= ~NV_DECODE_CHROMA_444;
-      }
-   }
    static const nv_va_codec_ops* const adapters[NV_DECODE_CODEC_COUNT] = {
        [NV_DECODE_CODEC_MPEG2] = &nv_va_mpeg2_ops, [NV_DECODE_CODEC_MPEG4] = &nv_va_mpeg4_ops, [NV_DECODE_CODEC_VC1] = &nv_va_vc1_ops,
        [NV_DECODE_CODEC_H264] = &nv_va_h264_ops,   [NV_DECODE_CODEC_HEVC] = &nv_va_hevc_ops, [NV_DECODE_CODEC_VP8] = &nv_va_vp8_ops,
@@ -185,6 +179,10 @@ int nv_va_profiles_resolve(nv_va_profiles* out, const rm_profile* profile, const
       const nv_decode_codec_caps* codec = &out->hardware.codecs[desc->codec];
       if (!out->frontend[desc->codec] || !codec->supported || (codec->chroma & desc->chroma) != desc->chroma ||
           !supported_rt_formats(profile, codec->max_bit_depth, desc->rt_formats)) {
+         continue;
+      }
+      /* Main 4:4:4 10 also accepts 8-bit targets, which alone cannot carry 10-bit pictures. */
+      if (desc->profile == VAProfileHEVCMain444_10 && !rt_format_supported(profile, VA_RT_FORMAT_YUV444_10, codec->max_bit_depth)) {
          continue;
       }
       if (nv_va_profiles_contains(out, desc->profile)) {

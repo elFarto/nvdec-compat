@@ -240,7 +240,7 @@ int main(void)
     set_formats(&dev.profile, modern_formats, 8);
     CHECK(nv_va_profiles_resolve(&profiles, &dev.profile, &caps, false) == 0);
     CHECK(profiles.count == 17);
-    CHECK(profiles.hardware.codecs[NV_DECODE_CODEC_HEVC].chroma == NV_DECODE_CHROMA_420);
+    CHECK(profiles.hardware.codecs[NV_DECODE_CODEC_HEVC].chroma == caps.codecs[NV_DECODE_CODEC_HEVC].chroma);
     CHECK(has_profile(&profiles, VAProfileHEVCMain));
     CHECK(has_profile(&profiles, VAProfileHEVCMain10));
     CHECK(has_profile(&profiles, VAProfileHEVCMain12));
@@ -332,6 +332,23 @@ int main(void)
     CHECK(caps.codecs[NV_DECODE_CODEC_H264].max_width == 4096);
     CHECK(caps.codecs[NV_DECODE_CODEC_H264].max_bit_depth == 8);
     CHECK(caps.codecs[NV_DECODE_CODEC_H264].max_surface_width == 8192);
+    dev.profile.decoder = NVC7B0_VIDEO_DECODER;
+    CHECK(nv_va_profiles_resolve(&profiles, &dev.profile, &caps, false) == 0);
+    CHECK(profiles.hardware.codecs[NV_DECODE_CODEC_HEVC].chroma == caps.codecs[NV_DECODE_CODEC_HEVC].chroma);
+    CHECK(!has_profile(&profiles, VAProfileHEVCMain444));
+
+    dev.profile.copy_class = PASCAL_DMA_COPY_B;
+    CHECK(nv_va_profiles_resolve(&profiles, &dev.profile, &caps, false) == 0);
+    CHECK(has_profile(&profiles, VAProfileHEVCMain444));
+    CHECK(!has_profile(&profiles, VAProfileHEVCMain422_10));
+    const nv_video_class *ampere = nv_video_class_find(dev.profile.decoder);
+    set_formats(&dev.profile, ampere->formats, ampere->format_count);
+    CHECK(nv_va_profiles_resolve(&profiles, &dev.profile, &caps, false) == 0);
+    CHECK(has_profile(&profiles, VAProfileHEVCMain444));
+    CHECK(!has_profile(&profiles, VAProfileHEVCMain444_10));
+    CHECK(!has_profile(&profiles, VAProfileHEVCMain444_12));
+
+    set_formats(&dev.profile, modern_formats, 8);
     dev.profile.decoder = NVCFB0_VIDEO_DECODER;
     CHECK(rm_decode_caps_resolve(NVCFB0_VIDEO_DECODER, NULL, 0, &caps) == 0);
     CHECK(caps.codecs[NV_DECODE_CODEC_H264].max_width == 8192);
@@ -347,7 +364,10 @@ int main(void)
     CHECK(caps.codecs[NV_DECODE_CODEC_AV1].chroma == NV_DECODE_CHROMA_420);
     CHECK(caps.codecs[NV_DECODE_CODEC_H264].max_bit_depth == 10);
 
-    CHECK(nv_va_profiles_resolve(&profiles, &dev.profile, &caps, false) == 0);
+    nv_decode_caps limited = caps;
+    limited.codecs[NV_DECODE_CODEC_H264].chroma = NV_DECODE_CHROMA_420;
+    limited.codecs[NV_DECODE_CODEC_HEVC].chroma = NV_DECODE_CHROMA_420;
+    CHECK(nv_va_profiles_resolve(&profiles, &dev.profile, &limited, false) == 0);
     CHECK(profiles.count == 19);
     CHECK(has_profile(&profiles, VAProfileHEVCMain));
     CHECK(has_profile(&profiles, VAProfileHEVCMain10));
@@ -397,9 +417,9 @@ int main(void)
         CHECK(value == 8192);
     }
 
-    /* 4:2:2 profiles require the Blackwell chroma capability. */
-    dev.profile.video.chroma_422 = true;
-    CHECK(nv_va_profiles_resolve(&profiles, &dev.profile, &caps, false) == 0);
+    limited = caps;
+    limited.codecs[NV_DECODE_CODEC_HEVC].chroma &= ~NV_DECODE_CHROMA_444;
+    CHECK(nv_va_profiles_resolve(&profiles, &dev.profile, &limited, false) == 0);
     CHECK(profiles.count == 22);
     CHECK(profiles.hardware.codecs[NV_DECODE_CODEC_H264].chroma ==
           (NV_DECODE_CHROMA_420 | NV_DECODE_CHROMA_422));
@@ -467,7 +487,6 @@ int main(void)
     }
 
     /* 4:4:4 profiles require the Blackwell 4:4:4 capability and S416 surfaces. */
-    dev.profile.video.chroma_444 = true;
     CHECK(nv_va_profiles_resolve(&profiles, &dev.profile, &caps, false) == 0);
     CHECK(profiles.count == 25);
     CHECK(profiles.hardware.codecs[NV_DECODE_CODEC_HEVC].chroma ==

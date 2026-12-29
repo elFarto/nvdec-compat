@@ -9,17 +9,6 @@ typedef struct rm_device rm_device;
 #define RM_MAX_CLASSES 256u
 #define RM_MAX_ENGINES 128u
 
-/* Observed NVDEC packet and descriptor differences. */
-typedef struct nvdec_config {
-   uint8_t native_nv12; /* HEVC reserved6 and VP9 reserved5 */
-   bool intra_top;
-   bool scratch_4dc;
-   bool wide_addresses; /* VP8 and AV1 two-word address packets */
-   bool extended_setup; /* AV1 and high-bit-depth VP9 layout fields */
-   bool chroma_422; /* H.264 High 4:2:2 and HEVC Main 4:2:2 */
-   bool chroma_444; /* HEVC Main 4:4:4 */
-} nvdec_config;
-
 /* Plain data selected from the advertised card capabilities. */
 typedef struct rm_profile {
    uint32_t architecture, implementation; /* Diagnostics only. */
@@ -27,7 +16,6 @@ typedef struct rm_profile {
    uint32_t reconstruction_engine, presentation_engine;
    uint32_t reconstruction_class; /* Separate MSPDEC channel on GK104. */
    uint32_t presentation_class;   /* Optional MSPPP channel on GK104. */
-   nvdec_config video;
    bool virtual_ranges;
    const uint32_t* surface_fourccs;
    uint32_t surface_fourcc_count;

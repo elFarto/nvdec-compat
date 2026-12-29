@@ -128,8 +128,10 @@ surface formats exist, and the measured capability depth permits them.
 `VAProfileHEVCMain422_10` and `VAProfileHEVCMain422_12` are additionally
 advertised on the Blackwell profile when P208/NV16, P210 and P212 surface
 formats are available. `VAProfileHEVCMain444`, `VAProfileHEVCMain444_10` and
-`VAProfileHEVCMain444_12` are advertised on Blackwell when the 4:4:4 chroma
-capability and matching 4:4:4 surface formats are present.
+`VAProfileHEVCMain444_12` require the HEVC 4:4:4 capability and a surface
+format at the profile depth. Planar output also requires a compatible copy
+engine. C7B0 profile tests cover 8-bit planar output selection. Hardware
+verification of that path on C7B0 is still pending.
 
 The VA surface names for 4:2:2 are semiplanar: P208/NV16 for 8 bit, P210 for
 10 bit and P212 for 12 bit. libva does not define the P210/P212 VA FourCC

@@ -98,6 +98,7 @@ struct nv_decoder {
    nv_drm_device_info drm_info; /* decode device metadata for native modifiers */
    bool have_drm_info;
    nv_dimensions coded; /* last successful picture */
+   const struct nvdec_features* nvdec; /* selected at NVDEC open */
    nv_channel* channel;
    nv_channel* reconstruct; /* MSPDEC */
    nv_channel* present;     /* MSPPP */

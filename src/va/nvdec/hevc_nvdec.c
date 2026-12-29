@@ -173,7 +173,7 @@ static int hevc_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const n
    const nv_picture_hevc* pic = (const nv_picture_hevc*)picture;
    const nv_bitstream* stream = &picture->stream;
    const nv_layout* layout = bindings->target.layout;
-   const rm_profile* profile = &dec->dev->profile;
+   const nvdec_features* features = dec->nvdec;
    if (!state || !layout || !stream->data || !stream->size || stream->size > UINT32_MAX || layout->plane_count != 2 || layout->object_count != 1) {
       return -EINVAL;
    }
@@ -290,7 +290,7 @@ static int hevc_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const n
    p.HevcBsdCtrlOffset = (uint32_t)bsd_units;
    p.v1.hevc_main10_444_ext.HevcFltAboveOffset = (uint32_t)flt_units;
    p.v1.hevc_main10_444_ext.HevcSaoAboveOffset = (uint32_t)sao_above_units;
-   p.reserved6 = pic->bit_depth == 8 ? profile->video.native_nv12 : (profile->video.extended_setup ? 2 : 0);
+   p.reserved6 = nvdec_output_layout(features, pic->bit_depth);
    /* Values from CUVID traces: base depth code for 4:2:0, plus one for
     * 4:2:2 and two for 4:4:4. */
    p.reserved7 = (uint16_t)(3 * (pic->bit_depth - 8) / 2 + (pic->chroma_format_idc > 0 ? pic->chroma_format_idc - 1 : 0));
@@ -348,10 +348,10 @@ static int hevc_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const n
    if (!rc) rc = nvdec_method(&writer, NVC9B0_HEVC_SET_SCALING_LIST_OFFSET, (uint32_t)((base + SCALING_OFFSET) / UNIT));
    if (!rc) rc = nvdec_method(&writer, NVC9B0_HEVC_SET_TILE_SIZES_OFFSET, (uint32_t)((base + TILE_OFFSET) / UNIT));
    if (!rc) rc = nvdec_method(&writer, NVC9B0_HEVC_SET_FILTER_BUFFER_OFFSET, (uint32_t)(filter_va / UNIT));
-   if (!rc && profile->video.intra_top) {
+   if (!rc && features->intra_top) {
       rc = nvdec_method(&writer, NVC9B0_SET_INTRA_TOP_BUF_OFFSET, (uint32_t)((filter_va + intra_units * UNIT) / UNIT));
    }
-   if (!rc && profile->video.scratch_4dc) {
+   if (!rc && features->scratch_4dc) {
       rc = nvdec_method(&writer, NVDEC_SET_AUX_OFFSET, (uint32_t)((filter_va + aux4dc_units * UNIT) / UNIT));
    }
    if (!rc) {

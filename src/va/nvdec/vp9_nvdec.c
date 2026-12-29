@@ -447,7 +447,8 @@ static int vp9_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
    const nv_picture_vp9* pic = (const nv_picture_vp9*)picture;
    const nv_bitstream* stream = &picture->stream;
    const nv_layout* layout = bindings->target.layout;
-   const rm_profile* profile = &dec->dev->profile;
+   const nvdec_features* features = dec->nvdec;
+   const bool intra_top = features->intra_top;
    if (!state || !layout || !stream->data || stream->size != pic->frame_size || pic->frame_size > UINT32_MAX || pic->header_size > stream->size ||
        pic->first_partition_size > stream->size - pic->header_size || pic->tile_offset != pic->header_size + pic->first_partition_size ||
        pic->tile_offset >= stream->size || !pic->setup.width || !pic->setup.height) {
@@ -592,8 +593,8 @@ static int vp9_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
    desc.tileformat = 1;
    desc.gob_height = (uint8_t)(layout->gob_height - 1);
    desc.gptimer_timeout_value = GPTIMER_CYCLES;
-   desc.reserved1[2] = profile->video.extended_setup ? (unsigned char)(3u * ((pic->bit_depth - 8) / 2)) : 0;
-   desc.reserved5 = pic->bit_depth == 8 ? profile->video.native_nv12 : (profile->video.extended_setup ? 2 : 0);
+   desc.reserved1[2] = features->extended_setup ? (unsigned char)(3u * ((pic->bit_depth - 8) / 2)) : 0;
+   desc.reserved5 = nvdec_output_layout(features, pic->bit_depth);
    desc.stream_len = pic->frame_size;
    desc.width = (unsigned short)width;
    desc.height = (unsigned short)height;
@@ -621,7 +622,7 @@ static int vp9_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
    }
    (void)tile_count;
    memcpy(mem + in.compressed, stream->data + pic->header_size, pic->first_partition_size);
-   uint32_t extension = profile->video.extended_setup ? (width + 127) / 128 + 1 : 0;
+   uint32_t extension = features->extended_setup ? (width + 127) / 128 + 1 : 0;
    memcpy(mem + in.setup + 0x108, &extension, sizeof extension);
    size_t copied = stream->size - pic->tile_offset;
    memcpy(mem + in.stream, stream->data + pic->tile_offset, copied);
@@ -649,8 +650,8 @@ static int vp9_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
        {NVC9B0_VP9_SET_COL_MVREAD_BUF_OFFSET, (uint32_t)(mv_read >> 8)},
        {NVC9B0_VP9_SET_COL_MVWRITE_BUF_OFFSET, (uint32_t)(mv_write >> 8)},
        {NVC9B0_VP9_SET_FILTER_BUFFER_OFFSET, (uint32_t)((aux_va + ws.filter) >> 8)},
-       {NVDEC_SET_BLK_BUF_OFFSET, profile->video.scratch_4dc ? (uint32_t)((aux_va + ws.blk) >> 8) : 0},
-       {NVC9B0_SET_INTRA_TOP_BUF_OFFSET, profile->video.intra_top ? (uint32_t)((aux_va + ws.intra) >> 8) : 0},
+       {NVDEC_SET_BLK_BUF_OFFSET, features->scratch_4dc ? (uint32_t)((aux_va + ws.blk) >> 8) : 0},
+       {NVC9B0_SET_INTRA_TOP_BUF_OFFSET, intra_top ? (uint32_t)((aux_va + ws.intra) >> 8) : 0},
        {NVC9B0_SET_NVDEC_STATUS_OFFSET, (uint32_t)((base + in.status) >> 8)},
        {NVC9B0_SET_PICTURE_INDEX, dec->sequence + 1},
        {NVC9B0_SET_PICTURE_LUMA_OFFSET0, (uint32_t)(refs[0] >> 8)},
@@ -668,8 +669,8 @@ static int vp9_nvdec_decode(nv_decoder* dec, const nv_picture* picture, const nv
    nv_cmd_writer writer;
    channel_writer_init(&writer, words, 2 * command_count);
    for (unsigned i = 0; i < command_count; ++i) {
-      if ((commands[i].method == NVDEC_SET_BLK_BUF_OFFSET && !profile->video.scratch_4dc) ||
-          (commands[i].method == NVC9B0_SET_INTRA_TOP_BUF_OFFSET && !profile->video.intra_top)) {
+      if ((commands[i].method == NVDEC_SET_BLK_BUF_OFFSET && !features->scratch_4dc) ||
+          (commands[i].method == NVC9B0_SET_INTRA_TOP_BUF_OFFSET && !intra_top)) {
          continue;
       }
       rc = nvdec_method(&writer, commands[i].method, commands[i].value);

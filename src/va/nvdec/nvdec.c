@@ -178,6 +178,7 @@ int nvdec_address(nv_cmd_writer* writer, uint32_t method, uint64_t address, bool
 
 int nvdec_open_desc(nv_decoder* dec, uint32_t application, const nv_channel_desc* desc) {
    rm_device* dev = dec->dev;
+   dec->nvdec = nvdec_features_for_class(dev->profile.decoder);
    int rc = channel_create(&dec->channel, dev, desc ? desc : &(nv_channel_desc){0});
    if (rc) {
       return rc;

@@ -933,10 +933,10 @@ Implementations are not keyed on a raw class ID or one enum per GPU generation.
 The protocol differences are:
 
 - **Modern NVDEC family**: Pascal, Ampere, Hopper and Blackwell share the
-  single-engine protocol. Per-class differences already described by
-  `rm_profile.video` (`wide_addresses`, `extended_setup`, `native_nv12`,
-  `scratch_4dc`, `vp9_extension`, `vp9_firmware_parser`, `intra_top`)
-  parameterise one implementation per codec.
+  single-engine protocol. NVDEC selects immutable submission features at
+  channel open. Codec backends use these features for descriptor layouts,
+  scratch buffers and address methods. These choices can vary independently
+  as more traces become available.
 - **MSPDEC family**: GK104 uses MSVLD and MSPDEC on two channels for
   decode and a third MSPPP channel for presentation. For [VC-1 range
   mapping](vc1-nvdec.md#va-api-on-gtx-760), MSPPP applies the display

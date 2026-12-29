@@ -7,6 +7,22 @@
 
 #include "video/decoder.h"
 
+typedef struct nvdec_features {
+   bool new_h264;
+   bool extended_setup;
+   bool wide_addresses;
+   bool scratch_4dc;
+   bool intra_top;
+   bool always_set_display;
+   uint8_t layout_8bit, layout_high_depth;
+} nvdec_features;
+
+const nvdec_features* nvdec_features_for_class(uint32_t decoder);
+
+static inline uint8_t nvdec_output_layout(const nvdec_features* features, unsigned bit_depth) {
+   return bit_depth == 8 ? features->layout_8bit : features->layout_high_depth;
+}
+
 enum { NVDEC_SUBCHANNEL = 2 };
 /* NVDEC SEMAPHORE_D releases a four-word structure, so every independent
  * fence starts a new four-word group in the shared semaphore. */

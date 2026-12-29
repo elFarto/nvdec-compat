@@ -31,7 +31,6 @@ typedef struct nv_video_class {
    uint32_t max_surface_size;
    const uint32_t* formats;
    uint32_t format_count;
-   nvdec_config video;
 } nv_video_class;
 
 extern const nv_video_class nv_video_classes[];

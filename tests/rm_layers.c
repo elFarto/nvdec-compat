@@ -528,6 +528,17 @@ static int test_profile_and_backend(void)
     rm_capabilities caps = {0};
     rm_profile profile = {0};
 
+    const nvdec_features *features = nvdec_features_for_class(NVCFB0_VIDEO_DECODER);
+    CHECK(features->extended_setup && features->wide_addresses && features->scratch_4dc);
+    CHECK(features->always_set_display && features->intra_top);
+    CHECK(nvdec_output_layout(features, 8) == 9 && nvdec_output_layout(features, 10) == 2);
+    features = nvdec_features_for_class(NVC7B0_VIDEO_DECODER);
+    CHECK(features->intra_top && !features->extended_setup && !features->wide_addresses);
+    CHECK(!features->scratch_4dc && !features->always_set_display);
+    CHECK(nvdec_output_layout(features, 8) == 0 && nvdec_output_layout(features, 12) == 0);
+    CHECK(nvdec_features_for_class(NVB8B0_VIDEO_DECODER)->intra_top);
+    CHECK(!nvdec_features_for_class(NVC4B0_VIDEO_DECODER)->intra_top);
+
     blackwell_caps(&caps);
     CHECK_RC(rm_profile_select(&caps, &profile));
     CHECK(profile.fifo == BLACKWELL_CHANNEL_GPFIFO_B);
@@ -536,8 +547,6 @@ static int test_profile_and_backend(void)
     CHECK(profile.copy_engine == NV2080_ENGINE_TYPE_COPY0);
     CHECK(profile.usermode == HOPPER_USERMODE_A);
     CHECK(profile.virtual_ranges);
-    CHECK(profile.video.chroma_422);
-    CHECK(profile.video.chroma_444);
     CHECK(profile.surface_fourcc_count == 15);
     CHECK(rm_profile_supports_fourcc(&profile, DRM_FORMAT_P212));
     CHECK(rm_profile_supports_fourcc(&profile, DRM_FORMAT_S416));
@@ -551,8 +560,6 @@ static int test_profile_and_backend(void)
     CHECK(profile.fifo == AMPERE_CHANNEL_GPFIFO_A);
     CHECK(profile.decoder == NVC9B0_VIDEO_DECODER);
     CHECK(profile.copy_class == 0);
-    CHECK(!profile.video.chroma_422);
-    CHECK(!profile.video.chroma_444);
     CHECK(profile.surface_fourcc_count == 10);
     CHECK_RC(rm_profile_select(&caps, &profile));
     CHECK(profile.fifo == AMPERE_CHANNEL_GPFIFO_A);
@@ -642,7 +649,6 @@ static int test_profile_and_backend(void)
     add_class(&caps, HOPPER_USERMODE_A);
     CHECK_RC(rm_profile_select(&caps, &profile));
     CHECK(profile.fifo == BLACKWELL_CHANNEL_GPFIFO_B && profile.decoder == NVC9B0_VIDEO_DECODER);
-    CHECK(!profile.video.extended_setup);
     caps.engines[0].classes[0] = PASCAL_DMA_COPY_B;
     CHECK(rm_profile_select(&caps, &profile) == -ENOTSUP);
 

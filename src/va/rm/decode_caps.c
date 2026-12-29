@@ -59,7 +59,7 @@ static void class_limits(const nv_video_class* video, nv_decode_codec_caps* code
    if (video->decoder != NVC1B0_VIDEO_DECODER && video->decoder != NVC2B0_VIDEO_DECODER && video->decoder != NVC3B0_VIDEO_DECODER) {
       codecs[NV_DECODE_CODEC_HEVC].chroma |= NV_DECODE_CHROMA_444;
    }
-   if (video->video.chroma_422) {
+   if (video->decoder == NVCFB0_VIDEO_DECODER) {
       codecs[NV_DECODE_CODEC_HEVC].chroma |= NV_DECODE_CHROMA_422;
    }
    if (video->decoder >= NVC7B0_VIDEO_DECODER) {

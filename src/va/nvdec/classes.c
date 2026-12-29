@@ -7,6 +7,7 @@
 #include <classes/dma-copy/clcab5.h>
 
 #include "copy.h"
+#include "nvdec.h"
 #include "drm/fourcc.h"
 
 static const uint32_t formats_nv12[] = {
@@ -33,13 +34,11 @@ static const uint32_t formats_blackwell[] = {
 /* Preferred classes first. Keep allocation limits separate from coded picture limits. */
 #define SURFACES(size, list) .max_surface_size = size, .formats = list, .format_count = NV_ARRAY_SIZE(list)
 const nv_video_class nv_video_classes[] = {
-    {.decoder = NVCFB0_VIDEO_DECODER, SURFACES(8192, formats_blackwell),
-     .video = {.native_nv12 = 9, .intra_top = true, .scratch_4dc = true, .wide_addresses = true,
-               .extended_setup = true, .chroma_422 = true, .chroma_444 = true}},
-    {.decoder = NVC9B0_VIDEO_DECODER, SURFACES(8192, formats_modern), .video.intra_top = true},
-    {.decoder = NVC7B0_VIDEO_DECODER, SURFACES(8192, formats_modern), .video.intra_top = true},
-    {.decoder = NVC6B0_VIDEO_DECODER, SURFACES(8192, formats_modern), .video.intra_top = true},
-    {.decoder = NVB8B0_VIDEO_DECODER, SURFACES(8192, formats_modern), .video.intra_top = true},
+    {.decoder = NVCFB0_VIDEO_DECODER, SURFACES(8192, formats_blackwell)},
+    {.decoder = NVC9B0_VIDEO_DECODER, SURFACES(8192, formats_modern)},
+    {.decoder = NVC7B0_VIDEO_DECODER, SURFACES(8192, formats_modern)},
+    {.decoder = NVC6B0_VIDEO_DECODER, SURFACES(8192, formats_modern)},
+    {.decoder = NVB8B0_VIDEO_DECODER, SURFACES(8192, formats_modern)},
     {.decoder = NVC4B0_VIDEO_DECODER, SURFACES(8192, formats_nv12)},
     {.decoder = NVC3B0_VIDEO_DECODER, SURFACES(8192, formats_nv12)},
     {.decoder = NVC2B0_VIDEO_DECODER, SURFACES(8192, formats_c2b0)},
@@ -72,4 +71,30 @@ const nv_video_class* nv_video_class_find(uint32_t cls) {
 bool nvdec_class_supported(uint32_t cls) {
    const nv_video_class* video = nv_video_class_find(cls);
    return video && !video->reconstruction;
+}
+
+const nvdec_features* nvdec_features_for_class(uint32_t decoder) {
+   static const nvdec_features base = {0};
+   static const nvdec_features intra = {.intra_top = true};
+   static const nvdec_features extended = {
+       .new_h264 = true,
+       .extended_setup = true,
+       .wide_addresses = true,
+       .scratch_4dc = true,
+       .intra_top = true,
+       .always_set_display = true,
+       .layout_8bit = 9,
+       .layout_high_depth = 2,
+   };
+   switch (decoder) {
+      case NVCFB0_VIDEO_DECODER:
+         return &extended;
+      case NVB8B0_VIDEO_DECODER:
+      case NVC6B0_VIDEO_DECODER:
+      case NVC7B0_VIDEO_DECODER:
+      case NVC9B0_VIDEO_DECODER:
+         return &intra;
+      default:
+         return &base;
+   }
 }
