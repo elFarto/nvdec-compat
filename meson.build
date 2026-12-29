@@ -48,6 +48,13 @@ cuvid_tracer = shared_module('rmtrace-cuvid', 'src/trace/cuvid.c',
 trace_deps = [rmtrace_info, cuvid_tracer]
 configure_file(input: 'src/trace/cuda_devices.py', output: 'cuda_devices.py', copy: true)
 
+groups = get_option('test_groups')
+hardware = 'compat' in groups or 'regression' in groups
+gst_parsers = dependency('gstreamer-codecparsers-1.0',
+  required: 'fixture' in groups or 'regression' in groups)
+egl = dependency('egl', required: hardware)
+gl = dependency('gl', required: hardware)
+
 # Optional X11 reference tools for comparing the two driver paths.
 vdpau = dependency('vdpau', required: get_option('vdpau'))
 x11 = dependency('x11', required: get_option('vdpau'))
@@ -60,10 +67,12 @@ if vdpau.found() and x11.found()
       x11.partial_dependency(compile_args: true, includes: true),
     ],
   )
+endif
+if vdpau.found() and x11.found() and gst_parsers.found()
   executable('mpeg1_vdpau_ref',
     'tests/mpeg1_vdpau.c', 'tests/mpeg2_ts.c',
     include_directories: [headers, nv_headers],
-    dependencies: [vdpau, x11, dependency('gstreamer-codecparsers-1.0')],
+    dependencies: [vdpau, x11, gst_parsers],
     build_by_default: false,
   )
 endif
@@ -86,14 +95,14 @@ abi = executable('rm-abi', 'tests/rm_abi.c',
   include_directories: [headers, nv_headers],
   build_by_default: false,
 )
-egl_modifiers = executable('egl-modifiers', 'tests/egl_modifiers.c',
-  c_args: ['-D_GNU_SOURCE'],
-  dependencies: [
-    dependency('egl'),
-    dependency('libdrm'),
-  ],
-  build_by_default: false,
-)
+egl_tools = []
+if egl.found()
+  egl_tools += executable('egl-modifiers', 'tests/egl_modifiers.c',
+    c_args: ['-D_GNU_SOURCE'],
+    dependencies: [egl, dependency('libdrm')],
+    build_by_default: false,
+  )
+endif
 va_config = declare_dependency(
   include_directories: [include_directories('src/va', 'src/va/va', 'src/common'), nv_headers],
   compile_args: ['-D_GNU_SOURCE'],
@@ -193,7 +202,7 @@ endforeach
 msppp_probe = executable('msppp_probe', 'tests/msppp_probe.c',
   dependencies: va_dep, build_by_default: false,
 )
-alias_target('tools', egl_modifiers, rm_tools, msppp_probe)
+alias_target('tools', egl_tools, rm_tools, msppp_probe)
 
 test('rm-abi', abi, suite: 'unit')
 test('rm-layers', executable('rm-layers', 'tests/rm_layers.c',
@@ -212,9 +221,15 @@ foreach name : [
 endforeach
 test('trace-kepler', executable('trace-kepler', 'tests/trace_kepler.c', link_with: trace_core, build_by_default: false), suite: 'unit')
 test('trace-nvdec', python, args: files('tests/test_trace_vdpau.py'), suite: 'unit')
-va_mpeg2 = executable('va-mpeg2',
-  'tests/va_mpeg2.c', 'tests/mpeg2_ts.c',
-  dependencies: [va_dep, dependency('gstreamer-codecparsers-1.0')],
+mpeg2_sources = files('tests/va_mpeg2.c')
+mpeg2_deps = [va_dep]
+if gst_parsers.found()
+  mpeg2_sources += files('tests/mpeg2_ts.c')
+  mpeg2_deps += gst_parsers
+endif
+va_mpeg2 = executable('va-mpeg2', mpeg2_sources,
+  dependencies: mpeg2_deps,
+  c_args: gst_parsers.found() ? ['-DHAVE_MPEG2_TS'] : [],
   build_by_default: false,
 )
 test('va-mpeg2', va_mpeg2, suite: 'unit')
@@ -227,19 +242,18 @@ if gbm_dep.found()
   )
 endif
 
-gl = dependency('gl', required: false)
-if gl.found()
+if gl.found() and egl.found()
   egl_client = shared_module('va-mpeg2-egl', 'tests/va_mpeg2_egl.c',
-    dependencies: [gl, dependency('egl'), dependency('libdrm'), dependency('libva'),
+    dependencies: [gl, egl, dependency('libdrm'), dependency('libva'),
                    cc.find_library('dl')],
     c_args: ['-D_GNU_SOURCE'],
     build_by_default: false,
   )
   vaapi_drm = dependency('libva-drm', required: false)
-  if vaapi_drm.found()
+  if vaapi_drm.found() and gst_parsers.found()
     h264_client = executable('va-h264-422-egl', 'tests/va_h264_422_egl.c',
-      dependencies: [gl, dependency('egl'), dependency('libdrm'), dependency('libva'),
-                     vaapi_drm, dependency('gstreamer-codecparsers-1.0')],
+      dependencies: [gl, egl, dependency('libdrm'), dependency('libva'),
+                     vaapi_drm, gst_parsers],
       c_args: ['-D_GNU_SOURCE'],
       build_by_default: false,
     )
@@ -247,7 +261,6 @@ if gl.found()
 endif
 
 test('playback-runner', python, args: ['-B', files('tests/playback/test_playback.py')], suite: 'unit')
-groups = get_option('test_groups')
 subdir('tests/fixtures')
 subdir('tests')
 subdir('tests/playback')

@@ -1,83 +1,15 @@
-# Direct NVIDIA NVDEC VA-API driver
+# Direct NVIDIA VA-API driver
 
-This project builds `nvidia_drv_video.so`, a VA-API video decoder that submits
-decoding directly to NVDEC through NVIDIA's Linux kernel driver. It does not use
-CUDA, CUVID, VDPAU, Vulkan Video or the existing `nvidia-vaapi-driver` at
-runtime. A separate RM and NVDEC tracer under [`src/trace`](src/trace) captures
-hardware submissions for compatibility reports and reverse engineering.
+This Linux driver lets VA-API applications decode video on NVIDIA GPUs.
+It submits work directly to the NVIDIA kernel driver without CUDA, CUVID
+or VDPAU. A separate tracer records NVIDIA's own decoder submissions to
+help bring up new hardware.
 
-The driver reports the selected GPU and driver profile. Supported profiles
-decode through the VA-API frontends and backends in [`src/va`](src/va), compare
-exported frames in the driver tests, and run playback through FFmpeg, GStreamer
-and browsers. When a combination is untested or failing, an RM/NVDEC trace
-helps us add support.
-
-## GPU support
-
-**The table records hardware we’ve tested.**
-Patch versions can vary. See [how profiles are selected](docs/rm-portability.md#profile-selection). If your GPU is not listed, [send a trace](#capture-a-trace-and-report-a-problem).
-
-| Architecture | Example GPUs | Direct decode status | Verified chip and Linux driver |
-| --- | --- | --- | --- |
-| Rubin | Rubin GPU in Vera Rubin NVL72 | ❓ Untested | — |
-| Blackwell | **GeForce RTX 5070** | ✅ Verified | GB205 · `615.78.08`, `620.85.02` |
-| Blackwell | **GeForce RTX 5080** | ✅ Verified | GB203 · [`620.85.02`](https://github.com/elFarto/nvdec-compat/issues/6) |
-| Blackwell | GeForce RTX 5090, B200 | ❓ Untested | — |
-| Ada Lovelace | **GeForce RTX 4080 SUPER** | ✅ Verified | AD103 · [`620.85.02`](https://github.com/elFarto/nvdec-compat/pull/5) |
-| Ada Lovelace | GeForce RTX 4060, RTX 4070, RTX 4090 | ❓ Untested | — |
-| Hopper | H100, H200 | ❓ Untested | — |
-| Ampere | **GeForce RTX 3090** | ✅ Verified | GA102 · `620.70.10` |
-| Ampere | **GeForce RTX 3060 Ti** | ✅ Verified | GA104 · [`620.85.02`](https://github.com/elFarto/nvdec-compat/issues/4) |
-| Ampere | GeForce RTX 3060, RTX 3080, A100 | ❓ Untested | — |
-| Turing | GeForce GTX 1660, RTX 2060, RTX 2080 | ❓ Untested | — |
-| Volta | TITAN V, Tesla V100 | ❓ Untested | — |
-| Pascal | **GeForce GTX 1060** | ✅ Verified | GP106 · `580.196.11` |
-| Pascal | GeForce GTX 1070, GTX 1080 | ❓ Untested | — |
-| Maxwell | GeForce GTX 750 Ti, GTX 960, GTX 980 | ❓ Untested | — |
-| Kepler | **GeForce GTX 760** | ✅ Verified | GK104 · `470.256.02` |
-| Kepler | GeForce GTX 680, GTX 780 | ❓ Untested | — |
-| Fermi | GeForce GTX 480, GTX 580 | ❓ Untested | — |
-| Tesla | GeForce GTX 280, GTX 285 | ❓ Untested | — |
-
-The table covers CUDA-era discrete GPUs. Verification applies to the [tested codec features](docs/nvdec-codec-coverage.md). See the [driver profiles](src/va/rm/profile.c) for the class checks and NVIDIA's [video support matrix](https://developer.nvidia.com/video-encode-decode-support-matrix), [current GPU list](https://developer.nvidia.com/cuda/gpus), [legacy GPU list](https://developer.nvidia.com/cuda/gpus/legacy) and [Rubin specifications](https://www.nvidia.com/en-us/data-center/vera-rubin-nvl72/) for hardware details.
-
-## Install dependencies
-
-Use the command for your distribution on x86-64 Linux with glibc. These packages cover the build and sample generation. The build requires Meson 1.3 or newer and a compiler with GNU C23 support.
-
-### Fedora
-
-```sh
-sudo dnf install git gcc meson ninja-build python3 pkgconf-pkg-config kernel-headers curl \
-    libglvnd-devel libdrm-devel libva-devel gstreamer1-plugins-bad-free-devel
-```
-
-Fedora's `ffmpeg-free` lacks encoders used by the sample generator. Enable [RPM Fusion Free](https://rpmfusion.org/Configuration) and install `ffmpeg` with `sudo dnf install ffmpeg`. If you already have `ffmpeg-free`, follow [RPM Fusion's swap instructions](https://rpmfusion.org/Howto/Multimedia) instead.
-
-### Ubuntu and Debian
-
-On Ubuntu, enable the Universe repository if needed.
-
-```sh
-sudo apt update
-sudo apt install git build-essential meson ninja-build python3 pkg-config curl ffmpeg \
-    libegl-dev libgl-dev libdrm-dev libva-dev libgstreamer-plugins-bad1.0-dev
-```
-
-### Arch Linux
-
-```sh
-sudo pacman -S --needed git base-devel meson ninja python curl ffmpeg \
-    libglvnd libdrm libva gst-plugins-bad-libs
-```
-
-### Optional VDPAU tracing
-
-The default NVDEC tracer works without X11. To build the optional VDPAU tracer, also install `libvdpau-devel libX11-devel` on Fedora, `libvdpau-dev libx11-dev` on Ubuntu or Debian, or `libvdpau libx11` on Arch before running Meson.
+See [tested GPUs](docs/rm-portability.md#tested-gpus) and [codec coverage](docs/nvdec-codec-coverage.md).
 
 ## Build
 
-Run these commands from the repository root.
+From the repository root, fetch NVIDIA's headers and build the driver and tracer.
 
 ```sh
 ./fetch-nvidia.sh
@@ -85,249 +17,120 @@ meson setup build
 meson compile -C build
 ```
 
-The script shallow-clones NVIDIA's two header repositories and leaves existing checkouts alone. Run `meson setup` once per build directory. The default build produces `nvidia_drv_video.so`, `rmtrace-info`, `rmtrace-cuvid.so` and `trace-nvdec`. Build the driver explicitly with:
+Use x86-64 Linux with glibc, a GNU C23 compiler, Meson 1.3+ and
+[libva 2.23+](https://github.com/intel/libva/releases/tag/2.23.0) (VA-API 1.23+).
+Older headers lack `VAProfileH264High422`. Check the API version with
+`pkg-config --modversion libva`.
+
+Run the first command for your distribution. Uncomment the second for
+compatibility testing and both extra commands for the full regression suite.
+
+### Required Packages
+
+**Fedora 44**
 
 ```sh
-meson compile -C build va
+sudo dnf install git gcc meson ninja-build python3 pkgconf-pkg-config kernel-headers libdrm-devel libva-devel
+# sudo dnf install curl ffmpeg libglvnd-devel  # compatibility
+# sudo dnf install ffmpeg-devel mesa-libgbm-devel libva-utils gstreamer1-plugins-bad-free-devel  # regression
 ```
 
-The driver requires NVIDIA DRM modesetting (`nvidia-drm.modeset=1`) and access for the browser user to the NVIDIA device nodes and DRM render node. It does not need to be installed system-wide; `LIBVA_DRIVERS_PATH` can select the module in the build directory. Firefox's RDD sandbox cannot read a module from the build tree, so either install it under the system VA driver directory or disable the RDD sandbox as described below.
+For testing, use [RPM Fusion's full FFmpeg](https://rpmfusion.org/Howto/Multimedia).
+Fedora's `ffmpeg-free` lacks required encoders.
 
-### Firefox setup
-
-Use a distribution Firefox package rather than a Snap or Flatpak build, which may not be able to see a locally built driver or the NVIDIA devices. Firefox also needs a media stack built with VA-API support; HEVC support depends on how Firefox and FFmpeg were packaged. Set these preferences in `about:config`:
-
-| Preference | Value | Purpose |
-| --- | --- | --- |
-| `media.ffmpeg.vaapi.enabled` | `true` | Enables VA-API playback. Required before Firefox 137 and harmless on newer releases. |
-| `media.hardware-video-decoding.force-enabled` | `true` | Enables hardware video decoding on Firefox 137 and later. |
-| `media.rdd-ffmpeg.enabled` | `true` | Keeps FFmpeg and VA-API decoding in the RDD process. Enabled by default on current releases. |
-| `gfx.x11-egl.force-enabled` | `true` | Ensures Firefox uses EGL on X11. Test with `MOZ_X11_EGL=1` before setting it permanently. |
-| `widget.dmabuf.force-enabled` | `true` | Required on NVIDIA 470 series drivers for DMA-BUF display. |
-
-To load the driver straight from the build directory, launch Firefox from a terminal with an absolute `LIBVA_DRIVERS_PATH`:
+**Ubuntu 26.04 or Debian with libva 2.23+** (Debian 13 ships [2.22](https://packages.debian.org/trixie/libva-dev))
 
 ```sh
-LIBVA_DRIVER_NAME=nvidia \
-LIBVA_DRIVERS_PATH="$PWD/build" \
-MOZ_DISABLE_RDD_SANDBOX=1 \
-NV_LOG=info \
-firefox
+sudo apt install git build-essential meson ninja-build python3 pkg-config libdrm-dev libva-dev
+# sudo apt install curl ffmpeg libegl-dev libgl-dev libgles-dev  # compatibility
+# sudo apt install libavutil-dev libgbm-dev vainfo libgstreamer-plugins-bad1.0-dev  # regression
 ```
 
-`MOZ_DISABLE_RDD_SANDBOX=1` is needed for that local path only because the RDD process's sandbox broker denies opening `nvidia_drv_video.so` from a home or build directory. The sandbox already permits the `/dev/dri` and `/dev/nvidia*` device nodes needed for direct submission. To keep the RDD sandbox enabled, put the module in a system VA driver directory, for example:
+**Arch Linux**
 
 ```sh
-driverdir=$(pkg-config --variable=driverdir libva)
-sudo install -Dm755 build/backend/nvidia_drv_video.so "$driverdir/nvidia_drv_video.so"
-LIBVA_DRIVER_NAME=nvidia NV_LOG=info firefox
+sudo pacman -S --needed git base-devel meson ninja python libdrm libva
+# sudo pacman -S --needed curl ffmpeg libglvnd  # compatibility
+# sudo pacman -S --needed mesa libva-utils gst-plugins-bad-libs  # regression
 ```
-
-This replaces the distribution's `nvidia_drv_video.so` in `driverdir`; back up the old file first. Paths under `/usr/lib` and `/usr/lib64` are readable by the RDD sandbox. On X11, add `MOZ_X11_EGL=1` for the first run to check that EGL works before changing `about:config`.
-
-To diagnose a sandbox failure, add `MOZ_SANDBOX_LOGGING=1` and `NV_LOG=debug`. Firefox prints denied opens from the broker, for example `SandboxBroker: denied op=open ... path=/home/.../build/backend/nvidia_drv_video.so`, followed by `libva info: va_openDriver() returns -1`; no `nv-va:` lines appear because the driver never loaded. The log is very verbose, so redirect stderr and grep for `SandboxBroker: denied`, `libva info:` and `nv-va:`.
-
-On Wayland, Firefox 162 can fail with `zwp_linux_buffer_params_v1 error 7` when `gfx.color_management.hdr` is set to `true`; the Linux default is `false`. That preference enables Firefox's native compositor and direct NV12 attachment. Mutter imports the chroma plane as `DRM_FORMAT_GR88`, which NVIDIA EGL rejects with `EGL_BAD_MATCH` because it only accepts `DRM_FORMAT_RG88`. Keep `gfx.color_management.hdr` at `false`, or set `gfx.webrender.compositor` to `false` if you need to keep the HDR preference, and restart Firefox. Firefox then uses its RGB WebRender path while still decoding through VA-API, with no Wayland protocol error. The same failure occurs with the distribution `nvidia_drv_video.so`, so it is not a driver regression. Newer Firefox builds contain the [NVIDIA YUV direct-composition workaround](https://bugzilla.mozilla.org/show_bug.cgi?id=2076178).
-
-`NV_LOG=info` prints the selected decode GPU and driver setup to stderr. Use `NV_LOG=debug` for per-picture calls and decoder selection. While a video plays, `nvidia-smi` should show a Firefox process using the decode engine (`C` in the `Type` column). On a multi-GPU system, `NVD_GPU=0` or `NVD_GPU=0x<gpu_id>` selects the decoder explicitly; otherwise the driver follows the NVIDIA DRM fd passed by Firefox. Set `NVD_SPLIT_PLANES=1` only if a Vulkan client displays corrupted colors with the default single DMA-BUF export.
-
-H.264, HEVC, VP8, VP9 and AV1 are the browser playback targets. Legacy VA-API profiles such as MPEG-2, MPEG-4, H.263 and VC-1 are implemented for VA clients and may be rejected by Firefox itself.
-
-### Chrome and Chromium setup
-
-Leave `NVD_SPLIT_PLANES` unset on X11. Chrome’s Vulkan importer expects both planes in one DMA-BUF. Separate objects can [crash the GPU process](docs/va-vulkan-import.md#chrome-x11-split-plane-crash).
-
-Chrome and Chromium on X11 use ANGLE's OpenGL backend by default. That backend cannot import the NV12 and P010 DMA-BUFs the driver exports, so Chrome tries its image processor and falls back to software. Enable ANGLE's Vulkan backend so the driver's native surfaces can be rendered zero-copy on X11. Do not pass `--use-angle=gl`; it overrides the Vulkan backend and returns to software decoding.
-
-Launch Chrome or Chromium from a terminal with the local driver selected:
-
-```sh
-LIBVA_DRIVER_NAME=nvidia \
-LIBVA_DRIVERS_PATH="$PWD/build" \
-NV_LOG=info \
-google-chrome \
-  --enable-features=Vulkan,DefaultANGLEVulkan,VulkanFromANGLE,AcceleratedVideoDecodeLinuxGL,AcceleratedVideoDecodeLinuxZeroCopyGL,VaapiOnNvidiaGPUs,VaapiIgnoreDriverChecks
-```
-
-Replace `google-chrome` with `chromium-browser` or `chromium` if that is the installed browser. The three Vulkan features are required on X11; `AcceleratedVideoDecodeLinuxGL` and `AcceleratedVideoDecodeLinuxZeroCopyGL` are kept for older Chrome builds even though current builds enable the first by default. No sandbox-disabling flag is needed when the Vulkan path is selected.
-
-On Wayland, do not use the ANGLE Vulkan flags above. Chrome 159 and Chromium 159 on NVIDIA render a black window with ANGLE Vulkan even though VA-API decoding runs. Use ANGLE's OpenGL backend instead:
-
-```sh
-LIBVA_DRIVER_NAME=nvidia \
-LIBVA_DRIVERS_PATH="$PWD/build" \
-NV_LOG=info \
-google-chrome \
-  --ozone-platform=wayland \
-  --use-gl=angle \
-  --use-angle=gl \
-  --disable-features=Vulkan \
-  --disable-gpu-sandbox \
-  --enable-features=AcceleratedVideoDecodeLinuxGL,AcceleratedVideoDecodeLinuxZeroCopyGL,VaapiOnNvidiaGPUs,VaapiIgnoreDriverChecks
-```
-
-The `--disable-gpu-sandbox` flag is required for this local driver's VAAPI path in the ANGLE GL configuration; renderer sandboxing is unchanged. Chrome may still log `'--ozone-platform=wayland' is not compatible with Vulkan`; the message is harmless with this configuration.
-
-`NV_LOG=debug` prints per-picture `vaBeginPicture`/`vaEndPicture` calls and the selected decoder. While a video plays, `nvidia-smi` should show the browser process using the decode engine (`C` in the `Type` column). On a multi-GPU system, `NVD_GPU` selects the decoder as described for Firefox above. Use the same generated codec test page described below.
-
-On GeForce RTX 5070 with driver 620.85.02 and an X11 session, Chrome 159.0.8154.58 decoded H.264 High 8-bit, HEVC Main 8-bit, VP8 8-bit, VP9 Profile 0 8-bit, VP9 Profile 2 10-bit and AV1 Main 8/10-bit through this driver. Chromium 159.0.8154.58 decoded H.264 High 8-bit through the same setup. H.264 High 10-bit fell back to software, and Chrome reported no supported stream for HEVC Main 10.
-
-On GNOME Wayland with Mutter 50.6 and the same driver, Chrome 159.0.8154.58 and Chromium 159.0.8154.58 both used the driver through the ANGLE GL command above for H.264 High 8-bit, HEVC Main 8-bit, VP8 8-bit, VP9 Profile 0 8-bit, VP9 Profile 2 10-bit and AV1 Main 8/10-bit. A captured H.264 High frame at 2 seconds matched the X11 hardware frame exactly for both browsers. H.264 High 10-bit did not use VA-API, and HEVC Main 10 reported no supported streams.
-
-To exercise the browser path, generate the standard fixtures and serve the test page. The page generator creates its own colour bars with FFmpeg. Set `VA_API_NVIDIA_SAMPLES` to reuse an existing directory of `smptebars_*` clips. The [full playback sample target](docs/va-playback.md#generate-the-full-inventory) also builds this page.
-
-```sh
-meson compile -C build codec-test
-python3 -m http.server -d build/codec-test 8000
-```
-
-Open `http://localhost:8000/` in the browser instance launched above and select a codec profile.
-
-## Run VA-API application playback tests
-
-Meson can run FFmpeg, GStreamer, Firefox and Chrome or Chromium against the
-VA-API driver built from this checkout. These tests are opt-in. Meson builds
-the driver and the runner selects it without a system-wide install.
-
-After [fetching the NVIDIA headers](#build), start with the three default
-clips (H.264, VP9 and AV1). The default route, `auto@128`, selects the
-NVIDIA decoder automatically and uses `/dev/dri/renderD128` for the VA
-display. Check the render node number on your machine before running.
-
-```sh
-b=build/playback
-meson setup "$b" -Dplayback_apps=ffmpeg,gstreamer,firefox,chrome
-meson test -C "$b" --suite playback --list
-meson test -C "$b" --suite ffmpeg --print-errorlogs
-```
-
-Use `--suite playback` to run all configured applications or replace
-`ffmpeg` with an application name. The `chrome` option also covers Chromium.
-Browser tests open temporary profiles on your desktop or start headless
-Weston when no desktop is available. **Use trusted clips.** The runner
-disables Firefox's RDD sandbox by default to load the build-tree driver.
-
-### Select GPUs, environment variables and clips
-
-Meson registers one test per combination. For example, to decode on
-`/dev/nvidia0` and test two presentation devices with and without split planes,
-run the following commands in the same shell.
-
-```sh
-meson setup --reconfigure "$b" \
-  -Dplayback_routes=0@129,0@128 \
-  -Dplayback_envs=default,split+NVD_SPLIT_PLANES=1 \
-  -Dplayback_samples=h264-ip.h264,vp9-inter.ivf
-meson test -C "$b" --suite playback --list
-meson test -C "$b" 'firefox-0@129-split-h264-ip.h264'
-```
-
-The number before `@` is the NVIDIA minor passed to `NVD_GPU`. The number
-after it is the DRM render node suffix. Each environment has a label followed
-by zero or more `+KEY=value` settings. Meson omits split-plane cases for
-Chrome and Chromium because of a [GPU process crash](docs/va-vulkan-import.md#chrome-x11-split-plane-crash).
-
-### Run the full sample set
-
-Meson registers the inventory at setup and builds the selected inputs automatically.
-
-```sh
-meson setup --reconfigure "$b" -Dplayback_samples=all
-meson test -C "$b" --suite playback --logbase playback
-```
-
-Cases run serially. Check `$b/meson-logs/playback.txt` for individual results.
-A pass requires successful hardware decode submissions on the requested
-route. Playback tests do not compare displayed pixels. See the
-[playback guide](docs/va-playback.md) for dependencies, sample downloads,
-per-application checks, private Xorg and Weston setup, and known failures.
 
 ## Run the VA-API hardware checks
 
-A default build runs the host tests without a GPU. Enable additional suites
-when configuring a build directory. Use `meson setup --reconfigure` for an
-existing directory. Meson builds the local module, clients, selected videos
-and references as needed. No sample preparation command is required.
+Enable NVIDIA DRM modesetting (`nvidia-drm.modeset=1`). Your user needs
+access to the NVIDIA devices and the DRM render node. Replace `128` with
+the suffix of your render node, such as `129` for `/dev/dri/renderD129`.
 
 ```sh
-b=build/gpu
-meson setup "$b" -Dtest_groups=compat,fixture,regression -Dtest_routes=auto@128
-meson test -C "$b" --suite compat --print-errorlogs
-meson test -C "$b" --suite regression --print-errorlogs
-meson test -C "$b" --suite regression-vp9
-meson test -C "$b" regression-vp9-small-10bit-long-egl
+meson setup --reconfigure build -Dtest_groups=compat -Dtest_routes=auto@128
+meson test -C build --suite compat --print-errorlogs
 ```
 
-For a new GPU, start with `-Dtest_groups=compat`. The eight short clips
-cover MPEG-2, MPEG-4 Part 2, VC-1, H.264, HEVC, VP8, VP9 and AV1. MPEG-2
-checks hardware decode and DRM export. The other cases compare displayed
-planes through EGL. Unsupported profiles are reported as skips. Review those
-separately from passes.
-
-Use a normal account with access to NVIDIA and DRM devices. Compatibility
-requires GL/EGL headers, FFmpeg with VA-API, libx264, libx265, libvpx,
-libaom and dav1d. VC-1 uses a checksum-verified FATE download via curl.
-Set `VC1_FATE_SAMPLE` to an absolute path to a cached `SA00050.vc1` for
-offline use. Regression also uses libxvid, SVT-AV1, GBM, libva-drm,
-additional pinned downloads and a working VDPAU display for MPEG-2.
-Install matching libavutil development headers or set `FFMPEG_INCLUDE`
-at setup for field cadence checks.
-
-Use `meson test -C "$b" --list` to see the configured cases. Plain
-`meson test` runs every registered suite. See the [testing guide](docs/testing-infrastructure.md)
-for fixtures, multi-GPU routes, optional RM tests and logs.
+Meson prepares eight short clips automatically, including a checksum-verified
+VC-1 download. The tests use the local build. MPEG-2 checks decode and DRM
+export. The other seven compare displayed pixels through EGL. Check which
+profiles were skipped. See the [testing guide](docs/testing-infrastructure.md)
+for multi-GPU routes and regression tests.
 
 ## Capture a trace and report a problem
 
-**Tracing works on Wayland and headless systems without X11 or XWayland.** It
-collects a GPU inventory and per-video RM/NVDEC traces in one archive. You can
-run it even on an unverified GPU.
-
-Tracing needs FFmpeg with CUDA/NVDEC acceleration and the NVIDIA driver's
-`libcuda` and `libnvcuvid` (or mpv), plus the headers fetched above. The VA
-driver and its direct tests do not depend on these libraries.
+Tracing works headlessly even when the VA driver fails. It requires FFmpeg
+with NVDEC support and NVIDIA's `libcuda` and `libnvcuvid`.
 
 ```sh
 meson compile -C build trace-compat
-# Use the new archive path printed by the target.
-tar -xOzf "build/compat-REPLACE_WITH_ID.tar.gz" report.txt capture.txt
 ```
 
-On multi-GPU systems the tracer runs each video once per reported NVIDIA GPU.
-To test and trace only `/dev/nvidia1`, use the following command.
+This prepares the same clips and prints the path to a new archive. To trace
+only `/dev/nvidia1`, prefix the command with `NV_TRACE_MINOR=1`.
+
+**Review the archive before sharing.** It can contain local paths, memory
+addresses and video fragments. Check `report.txt` and `capture.txt`, then
+[open a compatibility report](https://github.com/elFarto/nvdec-compat/issues/new?template=compatibility.yml)
+with the archive, distribution and test results. [Tracing details](docs/rm-tracer.md)
+
+## Run Firefox or Chrome
+
+Use a native browser package and close existing browser processes first.
+Run the commands from the repository root. To verify decoding, play a video
+and look for `vaEndPicture` lines with `-> 0` in the terminal.
+
+**Note:** This driver is named the same as the existing nvidia-vaapi-driver, so will 
+overwrite it if it's installed. Be sure to backup any existing files before copying the 
+new driver. 
+
+### Firefox setup
+
+In `about:config`, set `media.hardware-video-decoding.force-enabled` to
+`true`. Install the module in its own directory so Firefox's decoder sandbox
+can read it without replacing the distribution's driver.
 
 ```sh
-NV_TRACE_MINOR=1 meson compile -C build trace-compat
+driverdir="$(pkg-config --variable=driverdir libva)/nvdec-compat"
+sudo install -Dm755 build/nvidia_drv_video.so "$driverdir/nvidia_drv_video.so"
+LIBVA_DRIVER_NAME=nvidia LIBVA_DRIVERS_PATH="$driverdir" NV_LOG=debug firefox
 ```
 
-`report.txt` contains the GPU names, PCI addresses, RM device instances,
-architecture IDs and driver/build versions from `rmtrace-info`. Run
-`./build/rmtrace-info --minor 0` to inspect the global RM class list, classes
-advertised by each engine and raw NVDEC capability bytes. The
-`NV50_MEMORY_VIRTUAL` line reports class advertisement only. The tool does
-not attempt a virtual allocation or mapping. The tracer matches CUDA devices by
-PCI address and checks the GPU behind the captured decoder commands. It
-respects `CUDA_VISIBLE_DEVICES`. A hidden, ambiguous or mismatched GPU makes
-the batch `INCOMPLETE`. Check `capture.txt` and `cuda-devices.txt` in the
-archive.
+On X11, add `MOZ_X11_EGL=1` if Firefox is not using EGL.
 
-The target creates a fresh archive on each run. For a custom filename or input list, use [the trace launcher](docs/rm-tracer.md). If the tracer reports `INCOMPLETE`, it still
-keeps the archive. Check `report.txt` for GPU identity and `capture.txt` for
-the list of usable traces. A capture marked `PASS` means the commands were
-recorded successfully.
+### Chrome and Chromium setup
 
-**Review the archive before sharing it.** Logs can contain local paths, memory
-addresses and fragments of video data. Use the generated test videos to avoid
-sharing private recordings.
+Use `chromium` in place of `google-chrome` if appropriate. Leave
+`NVD_SPLIT_PLANES` unset to avoid a [GPU process crash](docs/va-vulkan-import.md#chrome-x11-split-plane-crash).
 
-[Open an issue](https://github.com/elFarto/nvdec-compat/issues/new?template=compatibility.yml),
-attach the reviewed archive, and mention your Linux distribution,
-the command you ran and any errors. If no archive was created, paste the
-terminal output instead.
+**X11**
 
-## Further reading
+```sh
+LIBVA_DRIVER_NAME=nvidia LIBVA_DRIVERS_PATH="$PWD/build" NV_LOG=debug \
+google-chrome --enable-features=Vulkan,DefaultANGLEVulkan,VulkanFromANGLE,AcceleratedVideoDecodeLinuxGL,AcceleratedVideoDecodeLinuxZeroCopyGL,VaapiOnNvidiaGPUs,VaapiIgnoreDriverChecks
+```
 
-- [Compatibility options, reference frames and tracing with mpv](docs/rm-tracer.md)
-- [Codec and feature coverage](docs/nvdec-codec-coverage.md)
-- [GPU and driver compatibility](docs/rm-portability.md)
-- [Proposed VA-API driver design and object lifetimes](docs/va-api-design.md)
+**Wayland**
+
+```sh
+LIBVA_DRIVER_NAME=nvidia LIBVA_DRIVERS_PATH="$PWD/build" NV_LOG=debug \
+google-chrome --ozone-platform=wayland --use-gl=angle --use-angle=gl --disable-features=Vulkan \
+    --enable-features=AcceleratedVideoDecodeLinuxGL,AcceleratedVideoDecodeLinuxZeroCopyGL,VaapiOnNvidiaGPUs,VaapiIgnoreDriverChecks
+```
+
+On Wayland, some builds also require `--disable-gpu-sandbox`. This reduces
+isolation. Use it only for [trusted local playback tests](docs/va-playback.md#interpret-results).

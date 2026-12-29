@@ -8,8 +8,8 @@ The former `nvdec_compat` compatibility tester and its direct decode report
 have been removed; the Meson compatibility and regression suites cover decoding now.
 
 From the repository root on Linux x86-64, fetch the NVIDIA headers and build
-with Meson 1.3 or later, Ninja, a GNU C23-capable compiler, libva, libdrm and
-EGL development headers. The optional VDPAU tracer needs libvdpau and X11
+with Meson 1.3 or later, Ninja, a GNU C23-capable compiler, and libva and libdrm
+development headers. The optional VDPAU tracer needs libvdpau and X11
 headers. FFmpeg with CUDA/NVDEC or mpv is needed at trace time.
 
 ```sh
@@ -22,7 +22,8 @@ meson test -C build --print-errorlogs
 Run `meson setup` once per build directory. The default build produces
 `nvidia_drv_video.so`, `rmtrace-info`, `rmtrace-cuvid.so` and `trace-nvdec`.
 When X11 and VDPAU development packages are available, Meson also builds
-the optional `rmtrace.so` VDPAU tracer and can build `mpeg1_vdpau_ref`. Use
+the optional `rmtrace.so` VDPAU tracer. Building `mpeg1_vdpau_ref` also requires
+the GStreamer codec parser development files. Use
 `-Dvdpau=disabled` to omit those tools.
 
 [`fetch-nvidia.sh`](../fetch-nvidia.sh) clones the latest commit from each default branch into `open-gpu-doc` and `open-gpu-kernel-modules` in the repository root. It skips existing directories containing the expected headers. To use checkouts elsewhere, skip the script and pass their paths at setup time.

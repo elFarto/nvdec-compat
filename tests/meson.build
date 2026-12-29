@@ -7,10 +7,9 @@ endif
 if 'fault' in groups
   test('rm-timeout', rm_tools[1], suite: 'fault', is_parallel: false, timeout: 90)
 endif
-if 'compat' not in groups and 'regression' not in groups
+if not hardware
   subdir_done()
 endif
-assert(gl.found(), 'Hardware checks require GL development files')
 build = meson.project_build_root()
 runner = files('hardware.py')
 routes = get_option('test_routes')

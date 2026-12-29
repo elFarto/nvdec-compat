@@ -86,6 +86,9 @@ exact names. The playback matrix uses its own `playback_routes` option.
 The RM copy and timeout executables read `NVD_GPU` directly.
 
 Install the [build and test dependencies](../README.md#run-the-va-api-hardware-checks).
+The `fixture` and `regression` groups require GStreamer codec parser headers.
+The `compat` group and host tests run without GStreamer. The optional
+MPEG-1 reference utility also needs the parsers, VDPAU and X11 headers.
 The VC-1 source can be supplied through `VC1_FATE_SAMPLE`. Set
 `VA_SAMPLE_CACHE` to the absolute directory containing `vc1-samples`,
 `h264-samples`, `hevc-samples` and `av1-samples` to share pinned downloads.

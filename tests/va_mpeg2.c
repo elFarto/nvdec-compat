@@ -3,8 +3,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define GST_USE_UNSTABLE_API
-#include <gst/codecparsers/gstmpegvideoparser.h>
 #include <drm_fourcc.h>
 
 #include "context.h"
@@ -149,6 +147,7 @@ static VAPictureParameterBufferMPEG2 parameters(void)
     return p;
 }
 
+#ifdef HAVE_MPEG2_TS
 static void fixture(const char *path)
 {
     struct mpeg2_reader reader = {0};
@@ -186,6 +185,7 @@ static void fixture(const char *path)
            path, frames, total);
     free(reader.data);
 }
+#endif
 
 static void check_assembly(nv_va_context *ctx)
 {
@@ -198,8 +198,18 @@ static void check_assembly(nv_va_context *ctx)
     for (unsigned i = 0; i < 64; ++i) {
         iq.intra_quantiser_matrix[i] = i + 1;
     }
-    gst_mpeg_video_quant_matrix_get_raster_from_zigzag(
-        expected.quant_mat_8x8intra, iq.intra_quantiser_matrix);
+    /* Raster order for the input values 1 through 64 in MPEG zigzag order. */
+    static const uint8_t raster[64] = {
+         1,  2,  6,  7, 15, 16, 28, 29,
+         3,  5,  8, 14, 17, 27, 30, 43,
+         4,  9, 13, 18, 26, 31, 42, 44,
+        10, 12, 19, 25, 32, 41, 45, 54,
+        11, 20, 24, 33, 40, 46, 53, 55,
+        21, 23, 34, 39, 47, 52, 56, 61,
+        22, 35, 38, 48, 51, 57, 60, 62,
+        36, 37, 49, 50, 58, 59, 63, 64,
+    };
+    memcpy(expected.quant_mat_8x8intra, raster, sizeof raster);
     memset(expected.quant_mat_8x8nonintra, 16, 64);
     memcpy(bytes, (uint8_t[]){0,0,1,1,42,43,0,0,1,0xb7,0,0,0,0,0,0,1,0xb7}, 18);
     offsets[1] = 6;
@@ -633,7 +643,12 @@ int main(int argc, char **argv)
     fake.retire = fake_retire;
     ctx->decoder.ops = &fake;
     if (argc > 1) {
+#ifdef HAVE_MPEG2_TS
         fixture(argv[1]);
+#else
+        fprintf(stderr, "%s: TS fixtures require GStreamer codec parsers\n", argv[0]);
+        return EXIT_FAILURE;
+#endif
     } else {
         check_assembly(ctx);
         check_display_target(ctx, &fake);

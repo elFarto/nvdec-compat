@@ -278,7 +278,7 @@ introduces padding. Passing a shorter size cannot correct those offsets.
 The [ASCII-only GPU name layout](https://github.com/NVIDIA/open-gpu-kernel-modules/blob/595.44.02/src/common/sdk/nvidia/inc/ctrl/ctrl2080/ctrl2080gpu.h#L312-L326)
 is already present in 595.44.02. Keep this decision independent of channel
 allocation. These checks establish header compatibility. Live test results
-are recorded separately in the [README](../README.md#gpu-support).
+are recorded separately under [Tested GPUs](#tested-gpus).
 
 ### DMA mapping before R580
 
@@ -675,3 +675,17 @@ bit 19 and MSPDEC bit 24 remains unknown. CUVID looks up an internal
 surface slot and shifts it left by 26 for MSPDEC. This driver uses the
 zero fallback and supplies the target and prediction addresses directly.
 The effect of the slot on error handling is unverified.
+
+## Tested GPUs
+
+These configurations have direct decode reports. See the [codec coverage matrix](nvdec-codec-coverage.md) for the features tested.
+
+| Architecture | GPU | Chip and Linux driver |
+| --- | --- | --- |
+| Blackwell | GeForce RTX 5070 | GB205 · `615.78.08`, `620.85.02` |
+| Blackwell | GeForce RTX 5080 | GB203 · [`620.85.02`](https://github.com/elFarto/nvdec-compat/issues/6) |
+| Ada Lovelace | GeForce RTX 4080 SUPER | AD103 · [`620.85.02`](https://github.com/elFarto/nvdec-compat/pull/5) |
+| Ampere | GeForce RTX 3090 | GA102 · `620.70.10` |
+| Ampere | GeForce RTX 3060 Ti | GA104 · [`620.85.02`](https://github.com/elFarto/nvdec-compat/issues/4) |
+| Pascal | GeForce GTX 1060 | GP106 · `580.196.11` |
+| Kepler | GeForce GTX 760 | GK104 · `470.256.02` |
