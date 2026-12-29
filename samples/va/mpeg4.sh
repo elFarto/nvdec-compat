@@ -1,7 +1,7 @@
-compare samples/compat/mpeg4-ip.m4v 640x360 12
-compare samples/compat/mpeg4-ipb.m4v 640x360 16
+compare "${NV_TEST_MEDIA:-samples/compat}/mpeg4-ip.m4v" 640x360 12
+compare "${NV_TEST_MEDIA:-samples/compat}/mpeg4-ipb.m4v" 640x360 16
 for tag in DIVX DX50; do
-    ffmpeg -nostdin -v error -i samples/compat/mpeg4-ipb.m4v -c:v copy -vtag "$tag" "$tmp/$tag.avi"
+    ffmpeg -nostdin -v error -i "${NV_TEST_MEDIA:-samples/compat}/mpeg4-ipb.m4v" -c:v copy -vtag "$tag" "$tmp/$tag.avi"
     compare "$tmp/$tag.avi" 640x360 16
 done
 ffmpeg -nostdin -v error -f lavfi -i testsrc2=size=352x288:rate=25 \

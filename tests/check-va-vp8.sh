@@ -4,7 +4,6 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 build=$(realpath "${1:-build}")
 node=${2:-/dev/dri/renderD128}
-meson compile -C "$build" va va-mpeg2-egl
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
@@ -13,10 +12,10 @@ probe=$(LIBVA_DRIVER_NAME=nvidia LIBVA_DRIVERS_PATH="$build" \
     ffmpeg -nostdin -v error -filter_threads 1 \
     -init_hw_device "drm=out:$node" -filter_hw_device out \
     -hwaccel vaapi -hwaccel_device "$node" -hwaccel_output_format vaapi \
-    -i samples/compat/vp8-ip.ivf -frames:v 1 -f null - 2>&1) || true
+    -i "$NV_TEST_MEDIA/vp8-ip.ivf" -frames:v 1 -f null - 2>&1) || true
 if grep -q "No support for codec vp8 profile" <<<"$probe"; then
     echo "Skipping VP8 fixtures (hardware does not advertise VAProfileVP8Version0_3)" >&2
-    exit 0
+    exit 77
 fi
 
 compare() {
@@ -41,7 +40,7 @@ verify_stream() {
     compare "$input" "$size" "$frames"
 }
 
-verify_stream samples/compat/vp8-ip.ivf 640x360 12
+verify_stream "$NV_TEST_MEDIA/vp8-ip.ivf" 640x360 12
 
 source samples/va/common.sh
 source samples/va/vp8.sh

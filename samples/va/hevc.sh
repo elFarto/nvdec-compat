@@ -14,7 +14,7 @@ encode() {
     fi
 }
 
-compare samples/compat/hevc-ip.hevc 640x360 12 nv12
+compare "${NV_TEST_MEDIA:-samples/compat}/hevc-ip.hevc" 640x360 12 nv12
 
 # Main profile with B pictures, multiple references and a keyframe boundary.
 encode main 640x360 48 yuv420p main nv12 \

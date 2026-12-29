@@ -39,7 +39,7 @@ body:
     attributes:
       label: Commands and observations
       description: Include any options, errors, or unexpected behaviour. On multi-GPU systems, mention the intended GPU and any CUDA visibility settings.
-      placeholder: tests/check-va-h264.sh build /dev/dri/renderD128
+      placeholder: meson test -C build --suite compat
   - type: textarea
     id: report
     attributes:
@@ -51,6 +51,6 @@ body:
     attributes:
       label: Reviewed trace archive
       description: |
-        For failed or untested configurations, run `./build/trace-nvdec -o nvdec-traces.tar.gz` with the generated samples.
+        For failed or untested configurations, run `meson compile -C build trace-compat`. The target prepares the samples and prints the archive path.
         Drag the archive here. It already contains report.txt and capture.txt.
         **Review before uploading.** Public traces can include local paths, memory addresses and video fragments. Avoid private recordings.

@@ -98,7 +98,7 @@ The same VDPAU capture and `cmp` procedure passed for all 36 frames of that stre
 
 ## Progressive VA coding tools
 
-Run `tests/check-va-mpeg2-tools.sh build/backend /dev/dri/renderD128` with
+Run `meson test -C build/backend regression-mpeg2-tools` with
 a working NVIDIA VDPAU display. Use `NVD_GPU` to select the decoder and
 adjust the render node for the target GPU. The script generates fresh
 streams and VDPAU references, then compares the exported Y and UV planes
@@ -223,7 +223,7 @@ from +1 to −1 half-sample unit halfway across each slice. Vertical vectors
 use ±2 or ±1 half-sample units. The fixtures use `f_code = 1`, leaving
 larger ranges and predictor wraparound untested.
 
-Run `tests/check-va-mpeg2-tools.sh build/backend /dev/dri/renderD128`
+Run `meson test -C build/backend regression-mpeg2-tools`
 with a matching VDPAU display. The same ten clips matched VDPAU exactly
 on the RTX 5070 (620.85.02), GTX 1060 and GTX 760 (470.256.02), including
 both visible NV12 planes and all 120 frames per GPU. The cadence probe
@@ -287,7 +287,7 @@ All five clips share the same compressed slices.
   one, two and three frame periods per picture. FFmpeg reports
   `repeat_pict` values of 0, 2 and 4 for 24 frame periods in total.
 
-Run `tests/check-va-mpeg2-tools.sh build/backend /dev/dri/renderD128`
+Run `meson test -C build/backend regression-mpeg2-tools`
 with matching libavutil headers and a VDPAU display. The checker compares
 12 decoded images per clip against VDPAU. The [cadence probe](../tests/va_cadence.c)
 also records the progressive/interlaced flag, top-field-first bit and
@@ -358,14 +358,12 @@ The former compatibility application imported the three decode surfaces into EGL
 
 ```sh
 ./fetch-nvidia.sh
-meson setup build
-meson compile -C build
-meson compile -C build compat-samples
-sh samples/gencompat.sh --vdpau
-bash tests/check-va-mpeg2.sh build /dev/dri/renderD128
+meson setup build -Dtest_groups=regression
+meson test -C build --suite regression-mpeg2
 ```
 
-`check-va-mpeg2.sh` requires `samples/compat/*.vdpau.nv12` from `gencompat.sh --vdpau`.
+Meson generates the two MPEG-2 streams and their VDPAU references on demand.
+Reference generation needs a working VDPAU display.
 
 The original standalone X11 preview used a GL fence per surface to gate NVDEC overwrite and paced playback at 30 fps. The current offscreen comparison reads the rendered differences back before surface reuse.
 

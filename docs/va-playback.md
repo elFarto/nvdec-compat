@@ -2,12 +2,11 @@
 
 Use a separate build directory to opt in. The regular build only runs the
 hardware-independent runner checks. Meson builds the local driver as a test
-dependency. Generate the clips once if they are missing.
+dependency. Selected clips are built automatically.
 
 ```sh
 b=build/playback
 meson setup "$b" -Dplayback_apps=ffmpeg,gstreamer,firefox,chrome
-meson compile -C "$b" compat-samples
 meson test -C "$b" --suite playback --list
 meson test -C "$b" --suite playback --logbase playback
 ```
@@ -20,29 +19,26 @@ identifies the application, GPU pair, environment and file. For example,
 
 ## Generate the full inventory
 
-Keep `compat-samples` for the compact standard fixture set. For the complete
-application matrix, use one build directory for generation and testing.
-Meson reads the inventory at configuration time, so reconfigure after
-generating or adding clips.
+The inventory comes from the fixture catalogue, `tests/playback/streams.txt`
+and the browser page. Meson registers it even in an empty build. To prepare
+everything in advance, optionally run `meson compile -C "$b" playback-samples`.
 
 ```sh
 b=build/playback
-meson compile -C "$b" playback-samples
 meson setup --reconfigure "$b" -Dplayback_samples=all
-python3 tests/playback/playback.py --list "$b"
 meson test -C "$b" --suite playback --list
 meson test -C "$b" --suite ffmpeg
 ```
 
-The target generates the following inputs.
+The playback targets generate the following inputs.
 
-- `samples/compat` contains the standard clips and AV1 variants, including
+- `$b/tests/fixtures` contains the standard clips and AV1 variants, including
   edge cases with verified headers. MPEG-1 has no VA profile and is excluded.
-- `$b/va-samples` contains the extra streams from the codec checks. The scripts
+- `$b/tests/playback` contains the extra streams from the codec checks. The scripts
   in `samples/va` share the same recipes with `tests/check-va-*.sh`. Generation
   includes high-depth profiles, field variants and range mapping regardless
-  of local decoder capabilities. The HEVC multi-slice case needs NVENC.
-- `$b/codec-test/videos` contains browser-ready clips. Serve the interactive
+  of local decoder capabilities. The optional NVENC multi-slice case runs in HEVC regression.
+- `meson compile -C "$b" codec-test` creates the interactive browser page. Serve the
   page with `python3 -m http.server -d "$b/codec-test" 8000`.
 
 Use Bash, Python 3, curl, sha256sum and FFmpeg with libx264, libx265, libxvid,
@@ -50,7 +46,8 @@ libvpx, libaom, SVT-AV1 and dav1d. The first run downloads checksum-pinned
 H.264 and VC-1/WMV3 streams. To reuse an existing cache, set
 `VA_SAMPLE_CACHE` to the absolute path of the build directory containing
 `h264-samples` and `vc1-samples`. The target needs no display or VA device.
-Run generation separately from other writers to `samples/compat`.
+Use `python3 tests/playback/playback.py --list "$b"` to list generated files.
+The Meson `--list` command shows configured cases even before the files exist.
 
 ## Choose cases
 
@@ -90,7 +87,9 @@ best effort. Wrong devices, software-only playback and missing submission
 diagnostics fail the test.
 
 - FFmpeg uses VA hardware frames and exports them to DRM PRIME through
-  `hwmap`. Empty output and FFmpeg errors fail the case.
+  `hwmap`. Automatic output scaling is disabled so resolution changes do not
+  insert a software scaler after DRM export. Empty output and FFmpeg errors
+  fail the case.
 - GStreamer needs `gst-inspect-1.0`, `gst-launch-1.0`, the `va` plugin,
   `fakevideosink` and the appropriate parsers. Each case uses a fresh registry
   and defaults to `GST_VA_ALL_DRIVERS=1`. It selects a VA decoder by device
@@ -186,7 +185,22 @@ stack are failures.
 Inspect `meson-logs/playback.txt` and `meson-logs/playback.json` under the build
 directory when using `--logbase playback`. These smoke tests cannot rule out
 partial software fallback, dropped frames or pixel corruption. Keep using
-the codec-specific `tests/check-va-*.sh` scripts for exact output and cadence.
+the Meson regression suites for exact output and cadence.
+
+## FFmpeg 8.1.4 on RTX 5070
+
+With driver 620.85.02 and `auto@128`, the 315-case playback inventory
+passed 302 cases. All three AV1 resolution-change cases completed with
+automatic scaling disabled. The remaining failures are visible in Meson.
+
+- Three H.264 High 4:2:2 streams failed filter negotiation before any VA
+  submission. The [direct H.264 client](h264-nvdec.md#ffmpeg-814-high-422-playback)
+  exercises this format separately.
+- Seven HEVC 4:2:2 and three high-depth HEVC 4:4:4 streams reported invalid
+  VA surfaces. This includes paired fields and the RExt PCM stream. The
+  [HEVC regression probe](hevc-nvdec.md#ffmpeg-814-surface-negotiation)
+  translates format requests for pixel comparisons. The playback runner
+  leaves the client's format negotiation unchanged.
 
 ## Firefox 162.0 on GTX 1060 with headless Weston
 

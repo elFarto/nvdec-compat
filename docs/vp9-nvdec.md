@@ -5,17 +5,17 @@ fixtures into NV12 and moving 10-bit and 12-bit Profile 2 fixtures into P010
 and P012 through the NVIDIA kernel driver. It built the descriptor,
 probability table and tile record from the IVF input without saved pushbuffers,
 VDPAU or captured probabilities. The compatibility executable has been
-removed; the fixtures remain in `samples/compat` for the current VA checks.
+removed; the fixtures remain in `build/tests/fixtures` for the current VA checks.
 
 ```sh
-meson compile -C build compat-samples
-tests/check-va-vp9.sh build /dev/dri/renderD128
+meson setup --reconfigure build -Dtest_groups=regression
+meson test -C build --suite regression-vp9
 ```
 
 ## Pascal and Blackwell traces
 
 Use a working VDPAU display to generate the optional Profile 0 reference files.
-`./samples/gencompat.sh --vdpau` produces them for the historical comparisons
+`meson compile -C build vdpau-references` produces them for the historical comparisons
 below. The current VA-API path uses libvpx references and native EGL sampling.
 
 The same five 640×360 inputs produced 97 pairs of VDPAU picture submissions. The host acquire and the two Blackwell scratch bindings account for the command sequence differences after reassembling split ring entries. The host parser uses a single address word in 256-byte units for each binding on both GPUs. The firmware parser keeps its two-word address packets.
@@ -366,8 +366,8 @@ Profile 2 10/12-bit media on `vp9_nvdec`. Frames sampled from 640×360 clips at
 five positions matched Firefox software playback within GPU/CPU conversion
 differences (worst channel delta 14, PSNR at least 34 dB).
 
-The [native EGL comparison](../tests/check-va-vp9.sh) decodes the five Profile 0
-the original fixtures plus generated 284×160, 398×258, 1920×1080, repeated
+The [native EGL comparison](../tests/hardware.py) decodes the five original Profile 0
+fixtures plus generated 284×160, 398×258, 1920×1080, repeated
 keyframe and error-resilient streams, and Profile 2 10-bit and 12-bit streams
 at 640×360 and 284×160. The RTX 5070 (GB205, driver 620.85.02) matched all 261
 displayed frames against libvpx with zero differing samples through native
@@ -378,6 +378,12 @@ skipped because that installation does not advertise it. The 640×360 Profile
 0 fixture also passed with split-plane exports (`NVD_SPLIT_PLANES=1`) on the
 RTX 5070. Linear and cross-GPU Profile 2 presentation remain unverified.
 Other grid shapes and malformed streams need targeted fixtures.
+
+The Meson `regression-vp9` suite matched 361 displayed frames in 32 cases
+on the RTX 5070 with driver 620.85.02. This includes repeated modes and a
+24-frame 284×160 Profile 2 P010 stream with GOP 12. The longer run covers
+the frame range where the [historical small-surface test](nvdec-small-surfaces.md)
+diverged. The original failing bitstream has not been established as identical.
 
 ### Additional VA reference and tile fixtures
 

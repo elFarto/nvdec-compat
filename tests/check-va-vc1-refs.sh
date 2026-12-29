@@ -4,9 +4,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 build=$(realpath "${1:-build}")
 node=${2:-/dev/dri/renderD128}
-samples=${3:-$build/vc1-samples}
+samples=${3:-${VA_SAMPLE_CACHE:-$build}/vc1-samples}
 mkdir -p "$samples"
-meson compile -C "$build" va va-mpeg2-egl
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
@@ -94,7 +93,9 @@ compare_cuvid() {
     compare_reference "$input" "$size" "$frames" "$ref" CUVID
 }
 
-if [[ -n $vdpau_available || -n $cuda_available ]]; then
+if [[ -z $vdpau_available && -z $cuda_available ]]; then
+    exit 77
+else
     for spec in \
         "$samples/SA00040.vc1 176x144 15" \
         "$samples/SA00050.vc1 320x240 30" \

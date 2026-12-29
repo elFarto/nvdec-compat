@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Bundle GPU inventory and headless NVDEC captures in one archive."""
 import argparse
+import hashlib
+import uuid
 from dataclasses import dataclass
 import os
 from pathlib import Path
@@ -175,6 +177,12 @@ def collect(args, videos, tracer, stream):
         selected = targets(args, gpus, tracer, root, summary)
         for warning in summary[1:]:
             print(warning, flush=True)
+        for video in videos:
+            digest = hashlib.sha256()
+            with video.open("rb") as src:
+                for block in iter(lambda: src.read(1024 * 1024), b""):
+                    digest.update(block)
+            summary.append(f"sha256={digest.hexdigest()} file={video.name!r}")
         expected = len(gpus) if args.backend == "nvdec" else 1
         passed = count = 0
         with tarfile.open(fileobj=stream, mode="w:gz") as archive:
@@ -201,7 +209,9 @@ def collect(args, videos, tracer, stream):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("-o", "--output", required=True, type=Path, help="new .tar.gz archive")
+    destination = parser.add_mutually_exclusive_group(required=True)
+    destination.add_argument("-o", "--output", type=Path, help="new .tar.gz archive")
+    destination.add_argument("--auto-output", action="store_true", help="create a unique archive in the build directory")
     parser.add_argument("--backend", choices=("nvdec", "vdpau"), default="nvdec",
                         help="headless NVDEC (default) or optional X11 VDPAU")
     parser.add_argument("--client", choices=("ffmpeg", "mpv"), default="ffmpeg")
@@ -217,9 +227,8 @@ def main():
                       help="ignored; retained for compatibility with older scripts")
     mode.add_argument("--full-report", action="store_true",
                       help="ignored; retained for compatibility with older scripts")
-    parser.add_argument("--samples", type=Path, default=Path("samples/compat"),
-                        help="fixture directory (default samples/compat)")
-    parser.add_argument("videos", type=Path, nargs="*", help="local files, default all fixture videos")
+    parser.add_argument("--samples", type=Path, help="scan a custom fixture directory")
+    parser.add_argument("videos", type=Path, nargs="*", help="local files, default compatibility manifest")
     args = parser.parse_args()
     if args.test_timeout > 86400:
         parser.error("--test-timeout must be at most 86400 seconds")
@@ -232,14 +241,33 @@ def main():
         parser.error("invalid GPU minor")
     if not shutil.which(args.client):
         parser.error(f"{args.client} is not in PATH")
-    videos = args.videos or sorted(p for p in args.samples.iterdir()
-                                   if p.is_file() and p.suffix.lower() in VIDEO_SUFFIXES
-                                   and p.name != "mpeg1-ipb.ts")
+    if args.auto_output:
+        args.output = build / f"compat-{uuid.uuid4().hex}.tar.gz"
+        if args.minor is None and "NV_TRACE_MINOR" in os.environ:
+            try:
+                args.minor = int(os.environ["NV_TRACE_MINOR"])
+            except ValueError:
+                parser.error("NV_TRACE_MINOR must be a decimal NVIDIA minor")
+            if not 0 <= args.minor <= 0xffffffff:
+                parser.error("invalid NV_TRACE_MINOR")
+        print(f"Capture archive: {args.output}", flush=True)
+    videos = args.videos
+    if not videos and args.samples is not None:
+        if not args.samples.is_dir():
+            parser.error(f"not a sample directory: {args.samples}")
+        videos = sorted(p for p in args.samples.iterdir()
+                        if p.is_file() and p.suffix.lower() in VIDEO_SUFFIXES and p.name != "mpeg1-ipb.ts")
+    elif not videos:
+        directory = build / "tests/fixtures"
+        manifest = directory / "compat.txt"
+        if not manifest.is_file():
+            parser.error("missing compatibility manifest, reconfigure the build or supply video files")
+        videos = [directory / name for name in manifest.read_text().splitlines()]
     if not videos:
         parser.error("no videos found, provide files or run meson compile -C build compat-samples")
     for video in videos:
         if not video.is_file():
-            parser.error(f"not a local video file: {video}")
+            parser.error(f"not a local video file: {video} (use the trace-compat target for automatic generation)")
     videos = [video.absolute() for video in videos]
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     os.umask(0o077)

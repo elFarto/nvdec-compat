@@ -4,15 +4,15 @@ The former compatibility suite decoded two generated 640×360 progressive 8-bit
 4:2:0 elementary streams: a Simple Profile fixture with one I-VOP and 11
 P-VOPs, and an Advanced Simple Profile fixture with two I-VOPs, four P-VOPs
 and ten B-VOPs. The compatibility executable has been removed. The fixtures
-remain in `samples/compat` and the VA hardware check uses the broader set
+remain in `build/tests/fixtures` and the VA hardware check uses the broader set
 described under [Verification](#verification).
 
 ```sh
-meson compile -C build compat-samples
-tests/check-va-mpeg4.sh build /dev/dri/renderD128
+meson setup --reconfigure build -Dtest_groups=regression
+meson test -C build --suite regression-mpeg4
 ```
 
-`./samples/gencompat.sh --av1-variants --vdpau` still generates the fixtures
+`meson compile -C build vdpau-references` still generates the fixtures
 and historical VDPAU references on a working VDPAU display.
 
 ## Pascal and Blackwell traces
@@ -99,10 +99,10 @@ Damaged-stream checks run separately from the pixel comparisons:
 Run the [EGL check](../tests/check-va-mpeg4.sh) after generating the test samples. It needs Python 3 and FFmpeg with the libxvid encoder.
 
 ```sh
-tests/check-va-mpeg4.sh build /dev/dri/renderD128
-tests/check-va-mpeg4-tools.sh build /dev/dri/renderD128
+meson test -C build --suite regression-mpeg4
+meson test -C build regression-mpeg4-tools
 # Optional exact comparison of two more field-predicted B streams on a single NVIDIA GPU
-NV_TEST_MPEG4_FIELD_B=cuvid tests/check-va-mpeg4.sh build /dev/dri/renderD128
+NV_TEST_MPEG4_FIELD_B=cuvid meson test -C build --suite regression-mpeg4
 ```
 
 The default suite checks every visible byte of both EGL-imported planes in display order against single-thread FFmpeg software decoding with `-idct xvid`. The maximum allowed difference is 3 out of 255. Other codecs retain exact comparison by default. All 326 frames passed locally on each of the RTX 5070, GTX 1060 and GTX 760. The asynchronous NVDEC path was rechecked with the full suite on the RTX 5070; the asynchronous MSPDEC path still needs a GTX 760 rerun. The original 266 frames also passed with the 1060 and 760 exporting to one another and to Intel HD 4600.

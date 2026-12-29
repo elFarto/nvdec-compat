@@ -473,7 +473,7 @@ from the modifier's GOB height (2–16 GOBs); two-GOB local VRAM is shared
 directly with NVDEC, while higher-GOB or linear NV12 destinations use the
 copy path and other formats remain direct-only where supported. Legacy
 `VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME` is rejected because its missing
-modifier does not establish a safe layout. `tests/check-va-import.sh` uses a
+modifier does not establish a safe layout. The `regression-import` suite uses a
 test interposer to import GBM 16-GOB allocations and exported NV12/P010/P012
 surfaces through FFmpeg; all checked fixtures matched software after
 `hwdownload` on the RTX 5070.
@@ -1214,7 +1214,7 @@ The destination is always anchored at the image origin and uses the copy
 context's rectangle support for crops; no staging allocation or per-codec
 MSPPP recipe is required. `vaDestroyImage`, `vaMapBuffer`/`vaUnmapBuffer`
 and image buffer info are wired to the image backing. `vaPutImage`,
-`vaDeriveImage` and subpictures remain unsupported. `tests/check-va-image.sh`
+`vaDeriveImage` and subpictures remain unsupported. The `regression-image` suite
 covers FFmpeg `hwdownload` against software references for NV12, P010 and
 P012, including split-plane NV12, and matched on the RTX 5070.
 
@@ -1529,16 +1529,15 @@ linear output.
 
 On a system with NVIDIA DRM modesetting, the GL development files and
 FFmpeg VA-API support, run the following from the repository root.
-Generate the two MPEG-2 streams and VDPAU references once with
-`sh samples/gencompat.sh --vdpau` if missing. Reference generation needs
-a working VDPAU display. The actual EGL check runs headlessly.
+Meson generates the MPEG-2 streams and references on demand. Reference
+generation needs a working VDPAU display. EGL checks run headlessly.
 
 ```sh
-tests/check-va-mpeg2.sh build /dev/dri/renderD128
-NVD_SPLIT_PLANES=1 tests/check-va-mpeg2.sh build /dev/dri/renderD128
+meson setup --reconfigure build -Dtest_groups=regression
+meson test -C build --suite regression-mpeg2
 ```
 
-Client DMA-BUF import is checked with `tests/check-va-import.sh build /dev/dri/renderD128`.
+Client DMA-BUF import is checked with `meson test -C build --suite regression-import`.
 Its interposer passes GBM allocations (16-GOB block-linear NV12) and freshly
 exported NV12/P010/P012 surfaces through `vaCreateSurfaces` while FFmpeg
 decodes into them and downloads the frames for byte comparison.
@@ -1564,11 +1563,8 @@ the decoder and the render node selects the EGL importer. `NV_TEST_LINEAR`
 affects only the verifier.
 
 ```sh
-tests/check-va-mpeg2.sh build /dev/dri/renderD130
-NV_TEST_LINEAR=1 NVD_GPU=0 tests/check-va-mpeg2.sh build /dev/dri/renderD130
-NV_TEST_LINEAR=1 NVD_GPU=1 tests/check-va-mpeg2.sh build /dev/dri/renderD129
-NV_TEST_LINEAR=1 NVD_GPU=1 tests/check-va-mpeg2.sh build /dev/dri/renderD128
-NV_TEST_LINEAR=1 NVD_GPU=0 tests/check-va-mpeg2.sh build /dev/dri/renderD128
+meson configure build -Dtest_routes=1@130+linear,0@130+linear,1@129+linear,1@128+linear,0@128+linear
+meson test -C build --suite regression-mpeg2
 ```
 
 The same-GPU GTX 760 path exports native block-linear NV12 with modifier
@@ -1614,7 +1610,7 @@ node=/dev/dri/renderD128
 LIBVA_DRIVER_NAME=nvidia LIBVA_DRIVERS_PATH="$PWD/build" \
 ffmpeg -xerror -init_hw_device "drm=out:$node" -filter_hw_device out \
     -hwaccel vaapi -hwaccel_device "$node" -hwaccel_output_format vaapi \
-    -i samples/compat/mpeg2-ipb.ts -vf hwmap=mode=read,format=drm_prime -f null -
+    -i build/tests/fixtures/mpeg2-ipb.ts -vf hwmap=mode=read,format=drm_prime -f null -
 ```
 
 ### Additional lifecycle and hardware tests
@@ -1642,7 +1638,7 @@ ffmpeg -xerror -init_hw_device "drm=out:$node" -filter_hw_device out \
 - Exercise imported surfaces, repeated exports, partial allocation failures
   and termination with live objects. Check RM handles, mappings and fd
   counts across repeated create/destroy cycles on Pascal and Blackwell.
-- Run `tests/check-rm-timeout.sh build/backend` to stall a live NVDEC
+- Run `meson test -C build/backend --suite fault` to stall a live NVDEC
   channel with an unsatisfied host acquire, observe the 2 s wait timeout,
   confirm `STOP_CHANNEL` stops it without quarantine and verify a fresh
   channel completes a host release. Verified on RTX 5070 with 620.85.02 and

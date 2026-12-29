@@ -6,15 +6,15 @@ pictures, one active past reference and no display reordering. The Linux
 NVIDIA kernel driver submitted the pictures to NVDEC without CUVID or VDPAU.
 The current VA-API coverage, including high depth, 4:2:2 and 4:4:4, is under
 [VA-API driver](#va-api-driver). The compatibility executable has been
-removed; its fixture remains in `samples/compat` for the VA checks.
+removed; its fixture remains in `build/tests/fixtures` for the VA checks.
 
 ```sh
-meson compile -C build compat-samples
-tests/check-va-hevc.sh build /dev/dri/renderD128
+meson setup --reconfigure build -Dtest_groups=regression
+meson test -C build --suite regression-hevc
 ```
 
-`./samples/gencompat.sh --vdpau` still generates the historical VDPAU reference
-in `samples/compat/hevc-ip.vdpau.nv12`.
+`meson compile -C build vdpau-references` still generates the historical VDPAU reference
+in `build/tests/fixtures/hevc-ip.vdpau.nv12`.
 
 ## Pascal and Blackwell traces
 

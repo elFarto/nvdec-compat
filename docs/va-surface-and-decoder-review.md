@@ -275,7 +275,7 @@ for first export after decode.
    no additional copies on repeated exports. Keep imports disabled until
    their exact layouts, object lifetimes and synchronisation are validated.
 
-At each step rerun [both MPEG-2 fixtures](../tests/check-va-mpeg2.sh)
+At each step rerun [both MPEG-2 fixtures](../tests/hardware.py)
 and the [EGL comparison](../tests/va_mpeg2_egl.c) on the available direct,
 MSPPP and copy paths. Include 284×160 and padded 640×360 cases to catch
 accidental coupling of coded dimensions, pitch and exposed extent.

@@ -168,7 +168,7 @@ GOB-height field is established. Imported storage remains exportable by
 duplicating the retained client fds. Legacy PRIME without modifiers is
 rejected rather than guessing a GOB height.
 
-`tests/check-va-import.sh` verified the local RTX 5070 (GB205, 620.85.02)
+The `regression-import` suite verified the local RTX 5070 (GB205, 620.85.02)
 with GBM 16-GOB NV12 H.264/HEVC/AV1 and exported NV12, P010 and P012
 surfaces, including split-plane and separate-layer exports. All checked
 frames matched FFmpeg software through `vaGetImage`/`hwdownload`. Pascal,

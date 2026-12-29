@@ -4,8 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 build=$(realpath "${1:-build}")
 node=${2:-/dev/dri/renderD128}
-samples=${3:-"$build/av1-samples"}
-meson compile -C "$build" va va-mpeg2-egl
+samples=${3:-"${VA_SAMPLE_CACHE:-$build}/av1-samples"}
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
@@ -72,42 +71,5 @@ compare_resize() {
     echo "Matched $frames ${format^^} resized frames"
 }
 
-verify_fixture() {
-    local name=$1 size=$2 frames=$3 format=$4
-    local input="samples/compat/$name.ivf"
-    if [[ ! -f $input ]]; then
-        echo "Skipping AV1 $name fixture (missing $input)" >&2
-        return
-    fi
-    compare "$input" "$size" "$frames" "$format"
-}
-
-verify_fixture av1-key 640x360 1 nv12
-verify_fixture av1-key-10bit 640x360 1 p010
-verify_fixture av1-key-10bit-q3 640x360 1 p010
-verify_fixture av1-inter-8bit 640x360 24 nv12
-verify_fixture av1-inter-10bit 640x360 24 p010
-verify_fixture av1-segmentation 640x360 24 nv12
-verify_fixture av1-segmentation-temporal 640x360 20 nv12
-verify_fixture av1-restoration 640x360 24 nv12
-verify_fixture av1-superres 640x360 24 nv12
-verify_fixture av1-grain 640x360 24 nv12
-verify_fixture av1-grain-10bit 640x360 24 p010
-
-verify_fixture av1-128sb-8bit 640x360 12 nv12
-verify_fixture av1-128sb-10bit 320x180 8 p010
-verify_fixture av1-tiles-nonuniform-8bit 640x448 8 nv12
-verify_fixture av1-restoration-10bit 640x360 16 p010
-verify_fixture av1-qm-deltaq-8bit 640x360 12 nv12
-verify_fixture av1-lossless-8bit 320x180 4 nv12
-verify_fixture av1-cdf-disabled-8bit 320x180 12 nv12
-verify_fixture av1-sframes-8bit 640x360 24 nv12
-verify_fixture av1-reduced-refs-8bit 384x216 32 nv12
-verify_fixture av1-four-columns-10bit 1024x320 8 p010
-
 source samples/va/common.sh
 source samples/va/av1.sh
-
-if [[ -f samples/compat/av1-inter-8bit.ivf ]]; then
-    compare samples/compat/av1-inter-8bit.ivf 640x360 24 nv12 split
-fi

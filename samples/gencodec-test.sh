@@ -5,7 +5,7 @@ set -eu
 root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 out=${1:-"$root/build/codec-test"}
 sibling=${VA_API_NVIDIA_SAMPLES:-}
-compat="$root/samples/compat"
+compat=${NV_TEST_MEDIA:-"$root/samples/compat"}
 ffmpeg=${FFMPEG:-ffmpeg}
 videos="$out/videos"
 
@@ -28,7 +28,7 @@ bars() {
 require_compat() {
     name=$1
     if [ ! -f "$compat/$name" ]; then
-        echo "missing test sample: $compat/$name (run samples/gencompat.sh first)" >&2
+        echo "missing test sample: $compat/$name (use the codec-test target)" >&2
         exit 1
     fi
 }

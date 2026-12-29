@@ -7,14 +7,14 @@ eleven P pictures, so it displays in decode order. GStreamer parsed the SPS,
 PPS and slice headers in the tester; the current VA frontend parses the VA
 buffers instead. FFmpeg supplied the NV12 reference by default or VDPAU with
 the old `--vdpau-reference` option. The compatibility executable has been
-removed; its fixture remains in `samples/compat` for the VA checks.
+removed; its fixture remains in `build/tests/fixtures` for the VA checks.
 
 ```sh
-meson compile -C build compat-samples
-tests/check-va-h264.sh build /dev/dri/renderD128
+meson setup --reconfigure build -Dtest_groups=regression
+meson test -C build --suite regression-h264
 ```
 
-`./samples/gencompat.sh --vdpau` still generates the historical VDPAU reference
+`meson compile -C build vdpau-references` still generates the historical VDPAU reference
 files on a system with a working VDPAU display.
 
 ## Kepler on R470
@@ -266,7 +266,7 @@ delayed pictures. The following checks are opt-in because the raw reference
 files can each take hundreds of megabytes.
 
 ```sh
-NV_TEST_H264_8K=1 tests/check-va-h264.sh build /dev/dri/renderD128
+NV_TEST_H264_8K=1 meson test -C build --suite regression-h264
 ```
 
 | Coded size | Profile | Output | Slices per picture | Frames |
@@ -331,12 +331,12 @@ H.264 decoding. The script downloads checksum-pinned
 [FFmpeg conformance streams](https://fate-suite.ffmpeg.org/h264-conformance/)
 and [twofields_packet.mp4](https://fate-suite.ffmpeg.org/h264/twofields_packet.mp4)
 on first use. The cache defaults to `build/h264-samples` and can be overridden
-with a third argument. Install matching libavutil headers or set
+with `VA_SAMPLE_CACHE` pointing to the parent of `h264-samples`. Install matching libavutil headers or set
 `FFMPEG_INCLUDE` to enable the frame and field metadata comparison.
 
 ```sh
-tests/check-va-h264.sh build /dev/dri/renderD128
-NVD_SPLIT_PLANES=1 tests/check-va-h264.sh build /dev/dri/renderD128
+meson test -C build --suite regression-h264
+NVD_SPLIT_PLANES=1 meson test -C build --suite regression-h264
 ```
 
 On RTX 5070 with 620.85.02, all 1,259 displayed frames passed through EGL in
@@ -463,10 +463,9 @@ The DRM render node selected the presentation device and EGL renderer.
 Check the NVIDIA minor numbers and DRM nodes before reusing these commands.
 
 ```sh
-NVD_GPU=0 tests/check-va-h264.sh build /dev/dri/renderD129
-NVD_GPU=0 NVD_SPLIT_PLANES=1 tests/check-va-h264.sh build /dev/dri/renderD129
-NVD_GPU=0 NV_TEST_LINEAR=1 tests/check-va-h264.sh build /dev/dri/renderD128
-NVD_GPU=0 NV_TEST_LINEAR=1 tests/check-va-h264.sh build /dev/dri/renderD130
+meson configure build -Dtest_routes=0@129,0@128+linear,0@130+linear
+meson test -C build --suite regression-h264
+NVD_SPLIT_PLANES=1 meson test -C build regression-h264-0@129
 ```
 
 The 1060 sampled the original tiled NV12 reconstruction. For another
@@ -534,7 +533,6 @@ the cross-NVIDIA block-linear check and the cross-Intel linear check as
 follows:
 
 ```sh
-NVD_GPU=1 tests/check-va-h264.sh build /dev/dri/renderD130 || exit 1
-NVD_GPU=1 tests/check-va-h264.sh build /dev/dri/renderD129 || exit 1
-NVD_GPU=1 NV_TEST_LINEAR=1 tests/check-va-h264.sh build /dev/dri/renderD128 || exit 1
+meson configure build -Dtest_routes=1@130+linear,1@129+linear,1@128+linear
+meson test -C build --suite regression-h264
 ```

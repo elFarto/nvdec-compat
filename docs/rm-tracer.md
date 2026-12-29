@@ -5,8 +5,7 @@ and NVDEC submissions from CUVID or VDPAU clients. `trace-nvdec` (kept under
 its old `trace-vdpau` launcher name as well) runs FFmpeg or mpv headlessly
 against generated clips and bundles the capture logs with a GPU inventory.
 The former `nvdec_compat` compatibility tester and its direct decode report
-have been removed; the VA-API driver regression tests and `tests/check-va-*`
-scripts cover decoding now.
+have been removed; the Meson compatibility and regression suites cover decoding now.
 
 From the repository root on Linux x86-64, fetch the NVIDIA headers and build
 with Meson 1.3 or later, Ninja, a GNU C23-capable compiler, libva, libdrm and
@@ -63,17 +62,20 @@ same expected instance. Check `minor`, `pci`, `rm-instance`, `cuda` and
 mismatches produce `INCOMPLETE`, with the observed instances logged.
 
 ```sh
-# All generated videos in samples/compat, one archive
+# Automatic generation and capture with a unique archive name
+meson compile -C build trace-compat
+# Reuse the prepared inputs and choose the archive name
 ./build/trace-nvdec -o traces.tar.gz
 # Just the requested inputs
-./build/trace-nvdec --frames 8 -o short.tar.gz samples/compat/mpeg2-ipb.ts samples/compat/hevc-ip.hevc
+./build/trace-nvdec --frames 8 -o short.tar.gz build/tests/fixtures/mpeg2-ipb.ts build/tests/fixtures/hevc-ip.hevc
 # Alternative headless client
 ./build/trace-nvdec --client mpv --samples /path/to/videos -o mpv.tar.gz
 tar -xOzf traces.tar.gz report.txt capture.txt
 ```
 
-With no explicit files the script selects videos by suffix in the sample
-directory, excluding sidecars and the retired `mpeg1-ipb.ts` fixture.
+With no explicit files the launcher reads `build/tests/fixtures/compat.txt`.
+Only `--samples DIR` scans the directory by suffix, excluding sidecars and
+the retired `mpeg1-ipb.ts` fixture.
 It does not recurse. Explicit local files can have other extensions.
 Each capture starts a fresh process with the tracer preloaded. Defaults
 are 16 output frames and a 60-second timeout per trace client. Adjust with
@@ -127,10 +129,11 @@ After building and generating the samples, collect the six inputs that
 FFmpeg decoded on the GTX 760 in [issue 3](https://github.com/elFarto/nvdec-compat/issues/3).
 
 ```sh
+meson compile -C build compat-samples fixture-mpeg2-ip fixture-mpeg4-ip
 ./build/trace-nvdec --info-only -o gtx760-kepler.tar.gz \
-  samples/compat/h264-ip.h264 samples/compat/mpeg2-ip.ts \
-  samples/compat/mpeg2-ipb.ts samples/compat/mpeg4-ip.m4v \
-  samples/compat/mpeg4-ipb.m4v samples/compat/vc1-ip.vc1
+  build/tests/fixtures/h264-ip.h264 build/tests/fixtures/mpeg2-ip.ts \
+  build/tests/fixtures/mpeg2-ipb.ts build/tests/fixtures/mpeg4-ip.m4v \
+  build/tests/fixtures/mpeg4-ipb.m4v build/tests/fixtures/vc1-ip.vc1
 ```
 
 `--info-only` is accepted as a legacy no-op; GPU identification and all six
@@ -193,22 +196,18 @@ The tracer checks for delayed submissions after `cuvidMapVideoFrame64`
 show pushbuffers from all three engines and readable setups from both
 MSVLD and MSPDEC. The [GK104 VA-API backends](../src/va/nvdec/mspdec.c)
 implement the split MSVLD/MSPDEC/MSPPP path for MPEG-2, H.264, MPEG-4 Part 2
-and VC-1. Current hardware checks use the `tests/check-va-*.sh` scripts.
+and VC-1. Run the Meson regression suite for hardware checks.
 
 
 
 ## Test fixtures
 
-`meson compile -C build compat-samples` generates the test fixtures from
-FFmpeg’s `testsrc2` source, including the three AV1 keyframes and all VP9
-fixtures. The 8-bit keyframe uses cropped and tiled frames to exercise IntraBC.
-To generate the same set directly, run `./samples/gencompat.sh --av1-variants`.
-
-The same command prepares the VC-1 fixture from FFmpeg FATE using curl and
-SHA-256 verification. Set `VC1_FATE_SAMPLE` to the absolute path of a local
-`SA00050.vc1` to skip the download. `gencompat.sh --vdpau` also generates the
-VC-1 hardware reference. Use `sh samples/genvc1.sh --vdpau` to generate just
-the VC-1 fixture and its two references. [VC-1 sample details](vc1-nvdec.md)
+`trace-compat` builds the eight compressed inputs without generating any pixel
+references. `compat-samples` can prepare them separately. The archive includes
+input SHA-256 hashes in `capture.txt`. Use `VC1_FATE_SAMPLE` to supply a local
+copy of the checksum-pinned FFmpeg FATE stream `SA00050.vc1`. The optional
+`vdpau-references` target requires a working VDPAU display.
+[VC-1 sample details](vc1-nvdec.md)
 
 IVF stores compressed AV1, VP8 and VP9 packets and their timestamps. The
 generated `.ts`, `.h264`, `.hevc`, `.vc1`, `.m4v` and `.ivf` streams and the
@@ -217,7 +216,7 @@ The only files tracked under `samples/compat` are `av1-key.cdf` and
 `av1-default-q3.cdf`, 12 KiB each. They contain packed NVDEC default entropy
 tables for quantizer categories 2 and 3. [AV1 firmware and seed notes](av1-nvdec.md)
 
-The generated fixtures feed the VA-API hardware checks (`tests/check-va-*.sh`)
+The generated fixtures feed the [VA hardware suites](testing-infrastructure.md)
 and the [playback tests](va-playback.md). See the
 [codec feature coverage matrix](nvdec-codec-coverage.md) for the current
 driver coverage and remaining fixture gaps.

@@ -6,18 +6,18 @@ Profile elementary stream with one I picture, six coded P pictures and five
 skipped pictures. The current VA-API coverage is under
 [VA-API on RTX 5070](#va-api-on-rtx-5070) and [VA-API on GTX 760](#va-api-on-gtx-760).
 The compatibility executable has been removed; the fixture remains in
-`samples/compat` for the VA checks. [FFmpeg FATE VC-1 samples](https://fate-suite.ffmpeg.org/vc1/)
+`build/tests/fixtures` for the VA checks. [FFmpeg FATE VC-1 samples](https://fate-suite.ffmpeg.org/vc1/)
 
 ```sh
-meson compile -C build compat-samples
-tests/check-va-vc1.sh build /dev/dri/renderD128
+meson setup --reconfigure build -Dtest_groups=regression
+meson test -C build --suite regression-vc1
 ```
 
 The sample target checks the downloaded source by SHA-256, extracts 12
 pictures with stream copy and generates the independent pixel reference. Set
 `VC1_FATE_SAMPLE` to a local copy of `SA00050.vc1` for offline generation.
-Generated media live in `samples/compat` and are ignored by Git.
-`sh samples/genvc1.sh --vdpau` still generates the historical VDPAU reference.
+Generated media live in `build/tests/fixtures` and are ignored by Git.
+`meson compile -C build vdpau-references` still generates the historical VDPAU reference.
 
 ## Pascal and Blackwell traces
 
@@ -90,8 +90,8 @@ and its matching development headers. GPU 1 is the GTX 760. The importer
 is selected by render node.
 
 ```sh
-NVD_GPU=1 NV_TEST_VC1_UV_ONLY=1 \
-    bash tests/check-va-vc1.sh build /dev/dri/renderD130
+meson configure build -Dtest_routes=1@130+linear
+NV_TEST_VC1_UV_ONLY=1 meson test -C build regression-vc1
 ```
 
 The same-GPU GTX 760 exports native block-linear NV12 with modifier
@@ -370,9 +370,9 @@ later implements mapping.
 Run from the repository root with a configured Meson build directory.
 
 ```sh
-bash tests/check-va-vc1.sh build /dev/dri/renderD128
-NVD_SPLIT_PLANES=1 bash tests/check-va-vc1.sh build /dev/dri/renderD128
-bash tests/check-va-vc1-refs.sh build /dev/dri/renderD128
+meson test -C build --suite regression-vc1
+NVD_SPLIT_PLANES=1 meson test -C build --suite regression-vc1
+meson test -C build regression-vc1-refs
 ```
 
 The [test](../tests/check-va-vc1.sh) downloads and checksums missing FFmpeg
@@ -399,7 +399,7 @@ interlaced I/I, P/I, BI and bottom-first combinations.
 
 ### Independent reference comparisons
 
-Run `tests/check-va-vc1-refs.sh build /dev/dri/renderD128` when a VDPAU
+Run `meson test -C build regression-vc1-refs` when a VDPAU
 display or CUDA decode is available. It compares VA EGL readbacks with
 independent VDPAU and CUVID downloads without applying the software
 luma/chroma transform. On the RTX 5070 with driver 620.85.02:

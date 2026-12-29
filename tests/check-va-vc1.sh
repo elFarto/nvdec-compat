@@ -4,19 +4,11 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 build=$(realpath "${1:-build}")
 node=${2:-/dev/dri/renderD128}
-samples=${3:-$build/vc1-samples}
+samples=${3:-${VA_SAMPLE_CACHE:-$build}/vc1-samples}
 mkdir -p "$samples"
-meson compile -C "$build" va va-mpeg2-egl
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-cadence=
-if [[ -n ${FFMPEG_INCLUDE:-} ]] || pkg-config --exists libavutil; then
-    include=${FFMPEG_INCLUDE:-$(pkg-config --variable=includedir libavutil)}
-    cadence=$tmp/cadence.so
-    "${CC:-cc}" -I"$include" -shared -fPIC tests/va_cadence.c -ldl -o "$cadence"
-else
-    echo "Skipping field metadata checks (install libavutil headers or set FFMPEG_INCLUDE)" >&2
-fi
+cadence=${NV_TEST_CADENCE_MODULE:-}
 
 compare() {
     local input=$1 output probe=

@@ -43,8 +43,9 @@ def decode(name, out, env, node):
         capture_output=True, text=True, env=env, timeout=30)
     (out / (name + '.log')).write_text(result.stderr)
     submissions = re.findall(r'vaEndPicture context (0x\w+) -> 0 \(decode (\d+), DRM (\d+)\)', result.stderr)
-    expected = (env['NVD_GPU'], Path(node).name.removeprefix('renderD'))
-    if result.returncode or len(set(submissions)) != 1 or submissions[0][1:] != expected:
+    expected = (env.get('NVD_GPU'), Path(node).name.removeprefix('renderD'))
+    if result.returncode or len(set(submissions)) != 1 or submissions[0][2] != expected[1] or (
+            expected[0] and submissions[0][1] != expected[0]):
         raise RuntimeError(f'{name}: unexpected status or VA route; see {out}/{name}.log')
     return [line.rsplit(',', 1)[1].strip() for line in result.stdout.splitlines() if line and not line.startswith('#')]
 
@@ -58,7 +59,11 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     generate(out)
     env = dict(os.environ, LIBVA_DRIVERS_PATH=str(Path(args.build).resolve()),
-               LIBVA_DRIVER_NAME='nvidia', NVD_GPU=args.gpu, NV_LOG='debug')
+               LIBVA_DRIVER_NAME='nvidia', NV_LOG='debug')
+    if args.gpu != 'auto':
+        env['NVD_GPU'] = args.gpu
+    else:
+        env.pop('NVD_GPU', None)
     control, prefix, suffix = [decode(n, out, env, args.node) for n in ('control', 'prefix', 'suffix')]
     assert len(control) == 24 and len(prefix) > 1 and len(suffix) > 1
     assert control[:len(prefix)] == prefix and control[-len(suffix):] == suffix

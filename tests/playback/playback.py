@@ -15,9 +15,9 @@ import tempfile
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-SAMPLES = Path(__file__).resolve().parents[2] / 'samples/compat'
+SAMPLES = Path('tests/fixtures')
 VIDEO = re.compile(r'(mpeg2|mpeg4|h263|vc1|wmv3|h264|hevc|vp8|vp9|av1)-[\w-]+'
-                   r'\.(ts|m2v|m4v|vc1|h264|hevc|ivf|mp4|webm|avi|3gp|rcv)')
+                   r'\.(ts|m2v|m4v|vc1|h264|hevc|bit|ivf|mp4|webm|avi|3gp|rcv)')
 SUBMISSION = re.compile(r'vaEndPicture context 0x[\da-f]+ -> 0 \(decode (\d+), DRM (\d+)\)')
 
 # VAProfile values from va.h. Keep the name for the skip diagnostic.
@@ -71,12 +71,17 @@ os.close(fd)
 
 def inventory(build):
     videos = {}
-    for directory in (SAMPLES, build / 'va-samples', build / 'codec-test/videos'):
+    # Old prepared directories may coexist with the new Meson outputs.
+    # Prefer declared outputs over stale copies with the same filename.
+    generated = (build / SAMPLES, build / 'tests/playback')
+    for directory in (*generated, build / 'va-samples', build / 'codec-test/videos'):
         if not directory.is_dir():
             continue
         for path in directory.iterdir():
             if VIDEO.fullmatch(path.name) and path.is_file():
                 if path.name in videos:
+                    if directory not in generated and videos[path.name].parent == build / 'tests/playback':
+                        continue
                     raise ValueError(f'Duplicate playback sample {path.name}')
                 videos[path.name] = path
     return videos
@@ -216,11 +221,13 @@ def verify(log, gpu, node, minimum_frames=0):
 def ffmpeg(sample, codec, device):
     # FFmpeg 8.1 can feed software frames to hwmap after falling back
     # (e.g. H.264 High 4:2:2). Require VA frames before DRM export.
+    # Keep frames at their decoded size. Automatic scaling cannot consume
+    # DRM PRIME when a stream changes resolution.
     decoder = {'mpeg2': 'mpeg2video'}.get(codec, codec)
     return [program('ffmpeg'), '-nostdin', '-v', 'error', '-xerror', '-abort_on', 'empty_output',
             '-init_hw_device', f'drm=out:{device}', '-filter_hw_device', 'out',
             '-hwaccel', 'vaapi', '-hwaccel_device', device, '-hwaccel_output_format', 'vaapi',
-            '-c:v', decoder, '-i', str(sample), '-an',
+            '-c:v', decoder, '-i', str(sample), '-an', '-noautoscale',
             '-vf', 'format=vaapi,hwmap=mode=read,format=drm_prime', '-fps_mode', 'passthrough', '-f', 'null', '-']
 
 
@@ -538,7 +545,7 @@ def browser(app, sample, codec, device, env, tmp, log, name):
             stop_process(proc)
 
 
-def main(app, route, variant, filename, module):
+def main(app, route, variant, filename, module, generated=None):
     driver = Path(module)
     env, gpu, node = environment(route, variant, driver)
     if app == 'chrome' and env.get('NVD_SPLIT_PLANES') == '1':
@@ -548,7 +555,7 @@ def main(app, route, variant, filename, module):
     if not match:
         raise ValueError(f'Unknown sample video {filename}')
     codec = match[1]
-    sample = inventory(driver.parent).get(filename)
+    sample = Path(generated).resolve() if generated else inventory(driver.parent).get(filename)
     if sample is None:
         raise RuntimeError(f'Missing {filename}, build playback-samples first')
     if codec in ('mpeg4', 'h263', 'vc1', 'wmv3') and app != 'ffmpeg':

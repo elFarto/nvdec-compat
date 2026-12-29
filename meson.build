@@ -20,10 +20,12 @@ nv_headers = include_directories(
 )
 headers = include_directories('src/trace', 'src/common')
 
+python = find_program('python3')
+bash = find_program('bash')
 build_info = custom_target('build-info',
   input: 'src/trace/build_info.py',
   output: 'build_info.h',
-  command: [find_program('python3'), '@INPUT@', '@OUTPUT@', root, gpu_doc, kernel],
+  command: [python, '@INPUT@', '@OUTPUT@', root, gpu_doc, kernel],
   build_always_stale: true,
 )
 rmtrace_info = executable('rmtrace-info', 'src/trace/inventory.c', build_info,
@@ -68,18 +70,17 @@ endif
 
 # Keep the old launcher name for existing checkouts and scripts.
 foreach launcher : ['trace-nvdec', 'trace-vdpau']
-  custom_target(launcher,
+  launcher_target = custom_target(launcher,
     input: 'src/trace/trace-vdpau.py',
     output: launcher,
     command: [find_program('install'), '-m', '755', '@INPUT@', '@OUTPUT@'],
     depends: trace_deps,
     build_by_default: true,
   )
+  if launcher == 'trace-nvdec'
+    trace_launcher = launcher_target
+  endif
 endforeach
-
-sh = find_program('sh')
-run_target('playback-samples', command: [find_program('bash'), files('samples/genplayback.sh'), meson.project_build_root()])
-run_target('compat-samples', command: [sh, files('samples/gencompat.sh'), '--av1-variants'])
 
 abi = executable('rm-abi', 'tests/rm_abi.c',
   include_directories: [headers, nv_headers],
@@ -194,12 +195,12 @@ msppp_probe = executable('msppp_probe', 'tests/msppp_probe.c',
 )
 alias_target('tools', egl_modifiers, rm_tools, msppp_probe)
 
-test('rm-abi', abi)
+test('rm-abi', abi, suite: 'unit')
 test('rm-layers', executable('rm-layers', 'tests/rm_layers.c',
   include_directories: headers,
   dependencies: va_dep,
   build_by_default: false,
-))
+), suite: 'unit')
 foreach name : [
   'va-profiles', 'va-mpeg4', 'va-vc1', 'va-h264', 'va-hevc', 'va-vp8', 'va-vp9', 'va-av1',
   'bitreader', 'va-gpu-select', 'va-surfaces', 'va-pools', 'va-export',
@@ -207,27 +208,19 @@ foreach name : [
   test(name, executable(name, 'tests/' + name.replace('-', '_') + '.c',
     dependencies: va_dep,
     build_by_default: false,
-  ))
+  ), suite: 'unit')
 endforeach
-test('trace-kepler', executable('trace-kepler', 'tests/trace_kepler.c', link_with: trace_core, build_by_default: false))
-test('trace-nvdec', find_program('python3'), args: files('tests/test_trace_vdpau.py'))
+test('trace-kepler', executable('trace-kepler', 'tests/trace_kepler.c', link_with: trace_core, build_by_default: false), suite: 'unit')
+test('trace-nvdec', python, args: files('tests/test_trace_vdpau.py'), suite: 'unit')
 va_mpeg2 = executable('va-mpeg2',
   'tests/va_mpeg2.c', 'tests/mpeg2_ts.c',
   dependencies: [va_dep, dependency('gstreamer-codecparsers-1.0')],
   build_by_default: false,
 )
-test('va-mpeg2', va_mpeg2)
-foreach fixture : ['mpeg2-ip', 'mpeg2-ipb']
-  sample = root / 'samples/compat' / (fixture + '.ts')
-  if fs.exists(sample)
-    test('va-' + fixture, va_mpeg2, args: [sample])
-  endif
-endforeach
-
-# Optional hardware test, run with tests/check-va-mpeg2.sh.
+test('va-mpeg2', va_mpeg2, suite: 'unit')
 gbm_dep = dependency('gbm', required: false)
 if gbm_dep.found()
-  shared_module('va-import-client', 'tests/va_import.c',
+  import_client = shared_module('va-import-client', 'tests/va_import.c',
     dependencies: [gbm_dep, dependency('libva'), dependency('libdrm'), dl],
     c_args: ['-D_GNU_SOURCE'],
     build_by_default: false,
@@ -236,7 +229,7 @@ endif
 
 gl = dependency('gl', required: false)
 if gl.found()
-  shared_module('va-mpeg2-egl', 'tests/va_mpeg2_egl.c',
+  egl_client = shared_module('va-mpeg2-egl', 'tests/va_mpeg2_egl.c',
     dependencies: [gl, dependency('egl'), dependency('libdrm'), dependency('libva'),
                    cc.find_library('dl')],
     c_args: ['-D_GNU_SOURCE'],
@@ -244,7 +237,7 @@ if gl.found()
   )
   vaapi_drm = dependency('libva-drm', required: false)
   if vaapi_drm.found()
-    executable('va-h264-422-egl', 'tests/va_h264_422_egl.c',
+    h264_client = executable('va-h264-422-egl', 'tests/va_h264_422_egl.c',
       dependencies: [gl, dependency('egl'), dependency('libdrm'), dependency('libva'),
                      vaapi_drm, dependency('gstreamer-codecparsers-1.0')],
       c_args: ['-D_GNU_SOURCE'],
@@ -253,7 +246,8 @@ if gl.found()
   endif
 endif
 
-test('playback-runner', find_program('python3'), args: ['-B', files('tests/playback/test_playback.py')])
-if get_option('playback_apps').length() > 0
-  subdir('tests/playback')
-endif
+test('playback-runner', python, args: ['-B', files('tests/playback/test_playback.py')], suite: 'unit')
+groups = get_option('test_groups')
+subdir('tests/fixtures')
+subdir('tests')
+subdir('tests/playback')

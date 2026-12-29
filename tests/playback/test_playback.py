@@ -37,6 +37,7 @@ class Playback(unittest.TestCase):
     def test_ffmpeg_requires_va_frames(self, _program):
         cmd = ffmpeg(Path('h264-high422.mp4'), 'h264', '/dev/dri/renderD128')
         self.assertEqual(cmd[cmd.index('-vf') + 1], 'format=vaapi,hwmap=mode=read,format=drm_prime')
+        self.assertIn('-noautoscale', cmd)
 
     @patch('playback.program', side_effect=lambda name: name)
     @patch('playback.subprocess.run')

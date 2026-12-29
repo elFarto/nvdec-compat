@@ -65,7 +65,7 @@ int main(void)
     if (ops != &nv_mpeg2_nvdec_ops) {
         printf("skipped: rm-timeout requires the NVDEC path, got %s\n",
                ops->name);
-        rc = 0;
+        rc = 77;
         goto out;
     }
     printf("backend: %s\n", ops->name);

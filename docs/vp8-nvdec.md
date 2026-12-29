@@ -3,12 +3,12 @@
 The former compatibility suite generated a moving 640×360 VP8 version 0 IVF
 stream from `testsrc2` using libvpx: one keyframe and eleven inter frames. The
 compatibility executable has been removed; its fixture remains in
-`samples/compat` for the current VA checks under
-[VA-API on RTX 5070](#va-api-on-rtx-5070). [Fixture generator](../samples/gencompat.sh) · [VP8 bitstream specification](https://www.rfc-editor.org/rfc/rfc6386.html)
+`build/tests/fixtures` for the current VA checks under
+[VA-API on RTX 5070](#va-api-on-rtx-5070). [Fixture generator](../tests/fixtures/media.py) · [VP8 bitstream specification](https://www.rfc-editor.org/rfc/rfc6386.html)
 
 ```sh
-meson compile -C build compat-samples
-tests/check-va-vp8.sh build /dev/dri/renderD128
+meson setup --reconfigure build -Dtest_groups=regression
+meson test -C build --suite regression-vp8
 ```
 
 ## Submission and state on CFB0
@@ -123,7 +123,7 @@ reports VP8's maximum as 4096×4096, not 8192×8192.
 Run the native EGL comparison after generating the test samples:
 
 ```sh
-tests/check-va-vp8.sh build /dev/dri/renderD128
+meson test -C build --suite regression-vp8
 ```
 
 On the RTX 5070 (GB205, driver 620.85.02, modifier

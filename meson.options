@@ -14,3 +14,9 @@ option('playback_envs', type: 'array', value: ['default'],
        description: 'Named environment sets, e.g. default,split+NVD_SPLIT_PLANES=1')
 option('playback_samples', type: 'array', value: ['h264-ip.h264', 'vp9-inter.ivf', 'av1-inter-8bit.ivf'],
        description: 'Playback video filenames, or all for the generated inventory')
+
+option('test_groups', type: 'array', value: [],
+       choices: ['fixture', 'compat', 'regression', 'rm', 'fault'],
+       description: 'Additional test suites to register alongside host tests')
+option('test_routes', type: 'array', value: ['auto@128'],
+       description: 'Decoder minor or auto @ DRM render node, optionally followed by +linear')

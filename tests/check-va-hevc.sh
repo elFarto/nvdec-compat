@@ -4,8 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 build=$(realpath "${1:-build}")
 node=${2:-/dev/dri/renderD128}
-samples=${3:-$build/hevc-samples}
-meson compile -C "$build" va va-mpeg2-egl
+samples=${3:-${VA_SAMPLE_CACHE:-$build}/hevc-samples}
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 

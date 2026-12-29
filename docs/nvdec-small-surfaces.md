@@ -64,7 +64,7 @@ layout and does not certify every low bit of P010 or P012.
 | VP9 with firmware parser | NV12, P010, P012 | 24 each | libvpx |
 | AV1 | NV12, P010 | 24 each | dav1d |
 
-The moving fixtures follow the [generator](../samples/gencompat.sh) at
+The moving fixtures follow the [generator](../tests/fixtures/media.py) at
 284×160. VC-1 used a synthetic DC pattern with independently varying
 luma and chroma, adapted from the FATE sequence and entry headers. It
 does not exercise coded P pictures at this size. A separate 284×160
@@ -76,8 +76,10 @@ interval of 8. With the original interval of 12, the first 18 frames
 matched and the final six differed by 12,815 rendered pixels in total at
 each of 2, 4, 8 and 16 GOBs. The host parser reproduced the failure at
 2 GOBs. FFmpeg's CUDA hardware decode matched libvpx byte for byte.
-This remains an open direct-decoder issue independent of the observed
-32-GOB cutoff.
+The [current VA regression](vp9-nvdec.md) matched all 24 frames on the
+RTX 5070 with a newly generated GOP-12 stream. Recheck the original bytes
+before closing the historical discrepancy. It was independent of the
+observed 32-GOB cutoff.
 
 ## Separate EGL images from one DMA-BUF
 

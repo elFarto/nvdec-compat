@@ -127,7 +127,7 @@ int main(void)
     }
     if (!copy_name || !copy_engine) {
         printf("skipped: no supported DMA copy class on this GPU\n");
-        rc = 0;
+        rc = 77;
         goto out;
     }
     printf("card minor %u, copy class %s (%#x), engine %#x, driver %s\n",

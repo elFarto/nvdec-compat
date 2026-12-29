@@ -167,6 +167,8 @@ VAStatus vaCreateSurfaces(VADisplay dpy, unsigned format, unsigned width, unsign
    VAStatus status = real(dpy, format, width, height, ids, count, import_attrs, 2);
    if (status != VA_STATUS_SUCCESS) {
       fprintf(stderr, "import test vaCreateSurfaces failed: %d\n", status);
+   } else {
+      fprintf(stderr, "Imported %u surfaces via %s\n", count, mode);
    }
    for (unsigned i = 0; i < count; ++i) {
       if (use_export) {

@@ -105,6 +105,24 @@ printf '\\n  picture setup va=0x1 bytes=0 unavailable\\n  picture setup va=0x2 b
             self.assertIn(b"+cuda", archive.extractfile("004/client.log").read())
             self.assertNotIn("reference.nv12", summary)
 
+    def test_default_manifest(self):
+        fixtures = self.root / "tests/fixtures"
+        fixtures.mkdir(parents=True)
+        (fixtures / "compat.txt").write_text("vp9-inter.ivf\nh264-ip.h264\n")
+        (fixtures / "unrelated.ivf").touch()
+        (fixtures / "vp9-inter.ivf").touch()
+        self.assertNotEqual(self.launch().returncode, 0)
+        self.assertFalse(self.archive.exists())
+        (fixtures / "h264-ip.h264").touch()
+        result = self.launch()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        with tarfile.open(self.archive) as archive:
+            summary = archive.extractfile("capture.txt").read().decode()
+            self.assertIn("captures=2 passed=2", summary)
+            self.assertIn("001 PASS 'vp9-inter.ivf'", summary)
+            self.assertEqual(summary.count("sha256="), 2)
+            self.assertNotIn("unrelated", summary)
+
     def test_render_node_denied_keeps_nvdec_capture(self):
         self.program("rmtrace-info", f'echo "{GPU1}"\necho "inventory ready"')
         (self.root / "av1.ivf").touch()

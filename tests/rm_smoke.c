@@ -102,7 +102,7 @@ int main(void)
     }
     if (!inventory.count) {
         printf("no NVIDIA cards found\n");
-        return 0;
+        return 77;
     }
 
     int failures = 0;

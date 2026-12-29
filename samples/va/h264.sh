@@ -1,5 +1,5 @@
 fate_url=https://fate-suite.ffmpeg.org/h264-conformance
-compare samples/compat/h264-ip.h264 640x360 12
+compare "${NV_TEST_MEDIA:-samples/compat}/h264-ip.h264" 640x360 12
 for profile in main high; do
     ffmpeg -nostdin -v error -f lavfi -i testsrc2=size=640x360:rate=24 \
         -frames:v 48 -c:v libx264 -profile:v "$profile" -threads 1 \
