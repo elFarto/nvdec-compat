@@ -30,7 +30,7 @@ typedef struct nv_decode_codec_caps {
    bool supported;
    uint32_t max_width;  /* maximum coded picture width */
    uint32_t max_height; /* maximum coded picture height */
-   /* Backend surface limits are not known separately yet. */
+   uint32_t max_mbs;    /* 16x16 blocks per coded picture, independent of surface padding */
    uint32_t max_surface_width;
    uint32_t max_surface_height;
    uint8_t max_bit_depth;
@@ -38,11 +38,11 @@ typedef struct nv_decode_codec_caps {
 } nv_decode_codec_caps;
 
 typedef struct nv_decode_caps {
-   uint8_t version; /* PureVideo decode version 1-11; 0 unknown. */
    nv_decode_codec_caps codecs[NV_DECODE_CODEC_COUNT];
 } nv_decode_caps;
 
-int rm_decode_caps_resolve(uint8_t version, const uint8_t* bsp_caps, size_t bsp_caps_size, nv_decode_caps* out);
+bool nv_decode_picture_fits(const nv_decode_codec_caps* caps, uint32_t width, uint32_t height);
+int rm_decode_caps_resolve(uint32_t decoder, const uint8_t* bsp_caps, size_t bsp_caps_size, nv_decode_caps* out);
 int rm_decode_caps_query(rm_device* dev, nv_decode_caps* out);
 
 #endif

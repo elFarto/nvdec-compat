@@ -589,16 +589,16 @@ static void check_syntax_rejections(nv_driver* drv, VASurfaceID nv12, VASurfaceI
     CHECK(send(drv, VAProfileH264High, 8, NV_DECODE_CHROMA_420, VA_RT_FORMAT_YUV420, nv12, &params) == VA_STATUS_ERROR_INVALID_PARAMETER);
 }
 
-static VAStatus try_slice(nv_driver* drv, VASurfaceID nv12,
-                          VASliceParameterBufferH264* slices, unsigned slice_count,
-                          const uint8_t* data, size_t size)
+static VAStatus try_picture_slices(nv_driver* drv, VASurfaceID nv12, unsigned width, unsigned height,
+                                   VASliceParameterBufferH264* slices, unsigned slice_count,
+                                   const uint8_t* data, size_t size)
 {
     nv_va_context ctx;
     init_test_context(&ctx, drv, VAProfileH264High, 8, NV_DECODE_CHROMA_420, VA_RT_FORMAT_YUV420,
-                      448, 288, nv12);
+                      width, height, nv12);
     const VAPictureH264 invalid = { .flags = VA_PICTURE_H264_INVALID };
     VAPictureParameterBufferH264 params = {
-        .picture_width_in_mbs_minus1 = 1, .picture_height_in_mbs_minus1 = 1,
+        .picture_width_in_mbs_minus1 = width / 16 - 1, .picture_height_in_mbs_minus1 = height / 16 - 1,
         .seq_fields.bits = { .chroma_format_idc = 1, .frame_mbs_only_flag = 1 },
         .pic_fields.bits = { .reference_pic_flag = 1 },
         .CurrPic = { .picture_id = nv12 },
@@ -623,6 +623,34 @@ static VAStatus try_slice(nv_driver* drv, VASurfaceID nv12,
     }
     destroy_test_context(&ctx);
     return status;
+}
+
+static VAStatus try_slice(nv_driver* drv, VASurfaceID nv12,
+                          VASliceParameterBufferH264* slices, unsigned slice_count,
+                          const uint8_t* data, size_t size)
+{
+    return try_picture_slices(drv, nv12, 32, 32, slices, slice_count, data, size);
+}
+
+static void check_large_slices(nv_driver* drv, VASurfaceID nv12)
+{
+    /* The second slice starts at MB 65536, encoded as ue(65536).
+     * Both VA fields are zero. This only exercises the frontend. */
+    uint8_t data[] = { 0x61, 0x80, 0x61, 0, 0, 0x80, 0, 0x80 };
+    VASliceParameterBufferH264 slices[] = {
+        { .slice_data_size = 2, .slice_type = 1 },
+        { .slice_data_offset = 2, .slice_data_size = 6, .slice_type = 1 },
+    };
+    CHECK(try_picture_slices(drv, nv12, 7680, 4320, slices, 2, data, sizeof data) == VA_STATUS_SUCCESS);
+    slices[1].first_mb_in_slice = 1;
+    CHECK(try_picture_slices(drv, nv12, 7680, 4320, slices, 2, data, sizeof data) == VA_STATUS_ERROR_INVALID_PARAMETER);
+    slices[1].first_mb_in_slice = 0;
+    slices[1].slice_data_size = 5;
+    CHECK(try_picture_slices(drv, nv12, 7680, 4320, slices, 2, data, sizeof data) == VA_STATUS_ERROR_INVALID_PARAMETER);
+    slices[1].slice_data_size = 6;
+    data[5] = 0x40;
+    data[7] = 0x20; /* ue(131072) exceeds 480 x 270 macroblocks. */
+    CHECK(try_picture_slices(drv, nv12, 7680, 4320, slices, 2, data, sizeof data) == VA_STATUS_ERROR_INVALID_PARAMETER);
 }
 
 static void check_slice_rejections(nv_driver* drv, VASurfaceID nv12)
@@ -709,6 +737,7 @@ int main(void)
     check_config_boundaries(&drv, ids[0], p010, nv16, p210);
     check_syntax_rejections(&drv, ids[0], ids[1]);
     check_slice_rejections(&drv, ids[0]);
+    check_large_slices(&drv, ids[0]);
     nv_va_context ctx = { .config.desc.profile = VAProfileH264High, .config.desc.bit_depth = 8,
                           .config.desc.chroma = NV_DECODE_CHROMA_420, .config.desc.rt_formats = VA_RT_FORMAT_YUV420,
                           .drv = &drv, .codec = &nv_va_h264_ops, .width = 400, .height = 272 };

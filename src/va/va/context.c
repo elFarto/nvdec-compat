@@ -136,7 +136,7 @@ VAStatus nv_va_context_pool_create(nv_driver* drv, VAConfigID config_id, uint32_
       return status;
    }
    const nv_decode_codec_caps* caps = &drv->profiles.hardware.codecs[config.desc.codec];
-   if (width > caps->max_width || height > caps->max_height) {
+   if (!nv_decode_picture_fits(caps, width, height)) {
       return VA_STATUS_ERROR_RESOLUTION_NOT_SUPPORTED;
    }
 

@@ -417,7 +417,7 @@ VAStatus nv_va_submit_picture(nv_va_context* ctx, const nv_picture* pic) {
    nv_decoder* dec = &ctx->decoder;
    nv_surface* outputs[] = {pic->target, pic->display_target};
    const nv_decode_codec_caps* caps = &ctx->drv->profiles.hardware.codecs[ctx->config.desc.codec];
-   if (pic->coded.width > caps->max_width || pic->coded.height > caps->max_height) {
+   if (!nv_decode_picture_fits(caps, pic->coded.width, pic->coded.height)) {
       return VA_STATUS_ERROR_RESOLUTION_NOT_SUPPORTED;
    }
    if (dec->failed) {

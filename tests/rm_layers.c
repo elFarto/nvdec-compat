@@ -536,7 +536,6 @@ static int test_profile_and_backend(void)
     CHECK(profile.copy_engine == NV2080_ENGINE_TYPE_COPY0);
     CHECK(profile.usermode == HOPPER_USERMODE_A);
     CHECK(profile.virtual_ranges);
-    CHECK(profile.video_version == 11);
     CHECK(profile.video.chroma_422);
     CHECK(profile.video.chroma_444);
     CHECK(profile.surface_fourcc_count == 15);
@@ -568,13 +567,11 @@ static int test_profile_and_backend(void)
     CHECK_RC(rm_profile_select(&caps, &profile));
     CHECK(profile.fifo == TURING_CHANNEL_GPFIFO_A);
     CHECK(profile.decoder == NVC4B0_VIDEO_DECODER);
-    CHECK(profile.video_version == 9);
 
     volta_caps(&caps);
     CHECK_RC(rm_profile_select(&caps, &profile));
     CHECK(profile.fifo == VOLTA_CHANNEL_GPFIFO_A);
     CHECK(profile.decoder == NVC3B0_VIDEO_DECODER);
-    CHECK(profile.video_version == 9);
 
     pascal_c1b0_caps(&caps);
     CHECK_RC(rm_profile_select(&caps, &profile));

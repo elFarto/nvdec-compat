@@ -1206,6 +1206,11 @@ P012, including split-plane NV12, and matched on the RTX 5070.
 
 ### Capability, status and error contracts
 
+The [selected decoder class and RM capability bytes](nvdec-capabilities.md#driver-policy)
+determine coded dimensions and the maximum number of 16×16 blocks per picture.
+Both context creation and submission enforce these limits. Surface dimensions
+are checked independently so a padded target does not consume extra blocks.
+
 `vaQuerySurfaceAttributes` reports the codec frontend's pixel formats filtered
 by the selected device profile, together with the minimum and maximum surface
 dimensions, supported memory types (`VA`, `DRM_PRIME_2` and `DRM_PRIME_3`) and

@@ -440,6 +440,9 @@ To add a class, verify its methods and descriptor against a trace and extend
 the corresponding table. Exercise mixed class sets in `tests/rm_layers.c`
 and check the displayed pixels on hardware before claiming codec coverage.
 
+See [decoder capability bits and surface limits](nvdec-capabilities.md) for the
+CUVID and VDPAU size calculations and their differences across classes.
+
 ### VA-API profile coverage
 
 The direct VA-API driver selects decoder profiles from the advertised RM

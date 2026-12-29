@@ -84,3 +84,39 @@ compare422() {
 
 source samples/va/common.sh
 source samples/va/h264.sh
+
+# Large software references are opt-in. Four slices cross the 16-bit
+# first_mb_in_slice boundary in the VA slice parameter buffer.
+if [[ ${NV_TEST_H264_8K:-0} == 1 ]]; then
+    for depth in 8 10; do
+        pix_fmt=yuv420p
+        check=compare
+        if [[ $depth == 10 ]]; then
+            pix_fmt=yuv420p10le
+            check=compare10
+        fi
+        ffmpeg -nostdin -v error -f lavfi -i testsrc2=size=7680x4320:rate=24 \
+            -frames:v 6 -pix_fmt "$pix_fmt" -c:v libx264 -threads 4 -preset veryfast \
+            -x264-params 'bframes=2:b-adapt=0:ref=2:slices=4:keyint=24:scenecut=0' \
+            "$tmp/8k-$depth.mp4"
+        "$check" "$tmp/8k-$depth.mp4" 7680x4320 6
+    done
+    ffmpeg -nostdin -v error -f lavfi -i testsrc2=size=8192x8192:rate=24 \
+        -frames:v 3 -c:v libx264 -threads 4 -preset veryfast \
+        -x264-params 'bframes=1:b-adapt=0:ref=2:slices=1:keyint=24:scenecut=0' \
+        "$tmp/8192-square.mp4"
+    compare "$tmp/8192-square.mp4" 8192x8192 3
+
+    # FFmpeg's VA client does not expose H.264 High 4:2:2.
+    for format in p208 p210; do
+        pix_fmt=yuv422p
+        if [[ $format == p210 ]]; then
+            pix_fmt=yuv422p10le
+        fi
+        ffmpeg -nostdin -v error -xerror -f lavfi -i testsrc2=size=7680x4320:rate=24 \
+            -frames:v 4 -pix_fmt "$pix_fmt" -c:v libx264 -profile:v high422 -threads 4 -preset veryfast \
+            -x264-params 'bframes=0:ref=1:slices=1:keyint=4:min-keyint=4:scenecut=0' \
+            "$tmp/8k-$format.h264"
+        compare422 "$tmp/8k-$format.h264" 7680 4320 4 "$format"
+    done
+fi

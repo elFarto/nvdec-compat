@@ -77,7 +77,6 @@ int rm_profile_select(const rm_capabilities* caps, rm_profile* out) {
          }
       }
       profile.decoder = video->decoder;
-      profile.video_version = video->version;
       profile.video = video->video;
       profile.surface_fourccs = video->formats;
       profile.surface_fourcc_count = video->format_count;

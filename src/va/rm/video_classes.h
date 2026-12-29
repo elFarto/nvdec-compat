@@ -28,7 +28,6 @@ enum {
 
 typedef struct nv_video_class {
    uint32_t decoder, reconstruction, presentation;
-   uint8_t version;
    uint32_t max_surface_size;
    const uint32_t* formats;
    uint32_t format_count;
@@ -37,6 +36,7 @@ typedef struct nv_video_class {
 
 extern const nv_video_class nv_video_classes[];
 extern const uint32_t nv_copy_classes[];
+const nv_video_class* nv_video_class_find(uint32_t decoder);
 bool nvdec_class_supported(uint32_t cls);
 
 #endif

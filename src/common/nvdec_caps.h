@@ -17,14 +17,22 @@ static inline bool nvdec_caps_hevc_disabled(const uint8_t* caps) {
    return (caps[1] & 0x01u) != 0;
 }
 
-/* libnvcuvid 470 cuvidGetDecoderCaps and the 620 per-NVDEC codec filter both
- * require caps[0] bit 0 and caps[4] bit 2 for VP8. */
+/* R470 skips this VP8 gate for C1B0. The class resolver handles that case. */
 static inline bool nvdec_caps_vp8_supported(const uint8_t* caps) {
    return (caps[0] & 0x01u) && (caps[4] & 0x04u);
 }
 
 static inline bool nvdec_caps_vp9_high_supported(const uint8_t* caps) {
    return (caps[0] & 0x01u) && (caps[4] & 0x10u);
+}
+
+/* C9B0 and CFB0 per-engine disable flags in libnvcuvid 620. */
+static inline bool nvdec_caps_av1_disabled(const uint8_t* caps) {
+   return (caps[3] & 0x01u) != 0;
+}
+
+static inline bool nvdec_caps_vp9_disabled(const uint8_t* caps) {
+   return !(caps[0] & 0x01u) || (caps[3] & 0x02u);
 }
 
 #endif

@@ -131,7 +131,7 @@ int nv_driver_open(VADriverContextP ctx, nv_driver** out) {
    nv_decode_caps decode_caps = {0};
    rc = rm_decode_caps_query(rm, &decode_caps);
    if (rc) {
-      NV_LOG(NV_LOG_ERROR, "no decode capabilities for PureVideo version %u: %s", rm->profile.video_version, rm_error_string(rc));
+      NV_LOG(NV_LOG_ERROR, "no decode capabilities for decoder %#x: %s", rm->profile.decoder, rm_error_string(rc));
       rm_close(rm);
       return rc;
    }
@@ -188,8 +188,8 @@ int nv_driver_open(VADriverContextP ctx, nv_driver** out) {
           rm->profile.architecture, rm->profile.implementation, rm->profile.fifo, rm->profile.usermode,
           rm->profile.engine, rm->profile.decoder, rm->profile.copy_engine, rm->profile.copy_class, rm->profile.reconstruction_engine,
           rm->profile.reconstruction_class, rm->profile.presentation_engine, rm->profile.presentation_class);
-   NV_LOG(NV_LOG_INFO, "opened gpu_id 0x%x: FIFO %#x, decoder 0x%x, VP%u, driver %u; presentation %s",
-          selection.card->gpu_id, rm->profile.fifo, rm->profile.decoder, decode_caps.version, rm->driver.major,
+   NV_LOG(NV_LOG_INFO, "opened gpu_id 0x%x: FIFO %#x, decoder 0x%x, driver %u; presentation %s",
+          selection.card->gpu_id, rm->profile.fifo, rm->profile.decoder, rm->driver.major,
           nv_presentation_mode_name(selection.presentation));
    if (rm->unified_memory) {
       NV_LOG(NV_LOG_INFO, "unified memory GPU: local allocations use system memory%s", rm->fully_coherent ? " (fully coherent)" : "");

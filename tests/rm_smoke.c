@@ -19,9 +19,9 @@ static void print_profile(const rm_device *dev)
     printf("  copy=%#x reconstruction=%#x virtual_ranges=%s\n",
            profile->copy_class, profile->reconstruction_class,
            profile->virtual_ranges ? "yes" : "no");
-    printf("  video_version=%u video: native_nv12=%u intra_top=%u "
+    printf("  video: native_nv12=%u intra_top=%u "
            "scratch_4dc=%u wide_addr=%u extended=%u\n",
-           (uint32_t)profile->video_version, (uint32_t)profile->video.native_nv12,
+           (uint32_t)profile->video.native_nv12,
            (uint32_t)profile->video.intra_top,
            (uint32_t)profile->video.scratch_4dc,
            (uint32_t)profile->video.wide_addresses,

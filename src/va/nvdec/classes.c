@@ -30,22 +30,21 @@ static const uint32_t formats_blackwell[] = {
 
 #define NV_ARRAY_SIZE(a) (sizeof(a) / sizeof *(a))
 
-/* Preferred classes first. The version selects the base codec capabilities,
- * while the format list and setup flags describe the implemented backend. */
+/* Preferred classes first. Keep allocation limits separate from coded picture limits. */
 #define SURFACES(size, list) .max_surface_size = size, .formats = list, .format_count = NV_ARRAY_SIZE(list)
 const nv_video_class nv_video_classes[] = {
-    {.decoder = NVCFB0_VIDEO_DECODER, .version = 11, SURFACES(8192, formats_blackwell),
+    {.decoder = NVCFB0_VIDEO_DECODER, SURFACES(8192, formats_blackwell),
      .video = {.native_nv12 = 9, .intra_top = true, .scratch_4dc = true, .wide_addresses = true,
                .extended_setup = true, .chroma_422 = true, .chroma_444 = true}},
-    {.decoder = NVC9B0_VIDEO_DECODER, .version = 11, SURFACES(8192, formats_modern), .video.intra_top = true},
-    {.decoder = NVC7B0_VIDEO_DECODER, .version = 11, SURFACES(8192, formats_modern), .video.intra_top = true},
-    {.decoder = NVC6B0_VIDEO_DECODER, .version = 10, SURFACES(8192, formats_modern), .video.intra_top = true},
-    {.decoder = NVB8B0_VIDEO_DECODER, .version = 10, SURFACES(8192, formats_modern), .video.intra_top = true},
-    {.decoder = NVC4B0_VIDEO_DECODER, .version = 9, SURFACES(8192, formats_nv12)},
-    {.decoder = NVC3B0_VIDEO_DECODER, .version = 9, SURFACES(8192, formats_nv12)},
-    {.decoder = NVC2B0_VIDEO_DECODER, .version = 8, SURFACES(8192, formats_c2b0)},
-    {.decoder = NVC1B0_VIDEO_DECODER, .version = 8, SURFACES(8192, formats_nv12)},
-    {.decoder = GK104_MSVLD, .reconstruction = GK104_MSPDEC, .presentation = GF100_MSPPP, .version = 5, SURFACES(4096, formats_nv12)},
+    {.decoder = NVC9B0_VIDEO_DECODER, SURFACES(8192, formats_modern), .video.intra_top = true},
+    {.decoder = NVC7B0_VIDEO_DECODER, SURFACES(8192, formats_modern), .video.intra_top = true},
+    {.decoder = NVC6B0_VIDEO_DECODER, SURFACES(8192, formats_modern), .video.intra_top = true},
+    {.decoder = NVB8B0_VIDEO_DECODER, SURFACES(8192, formats_modern), .video.intra_top = true},
+    {.decoder = NVC4B0_VIDEO_DECODER, SURFACES(8192, formats_nv12)},
+    {.decoder = NVC3B0_VIDEO_DECODER, SURFACES(8192, formats_nv12)},
+    {.decoder = NVC2B0_VIDEO_DECODER, SURFACES(8192, formats_c2b0)},
+    {.decoder = NVC1B0_VIDEO_DECODER, SURFACES(4096, formats_nv12)},
+    {.decoder = GK104_MSVLD, .reconstruction = GK104_MSPDEC, .presentation = GF100_MSPPP, SURFACES(4096, formats_nv12)},
     {0},
 };
 #undef SURFACES
@@ -61,11 +60,16 @@ bool nv_copy_class_supported(uint32_t cls) {
    return false;
 }
 
-bool nvdec_class_supported(uint32_t cls) {
+const nv_video_class* nv_video_class_find(uint32_t cls) {
    for (const nv_video_class* video = nv_video_classes; video->decoder; ++video) {
       if (video->decoder == cls) {
-         return !video->reconstruction;
+         return video;
       }
    }
-   return false;
+   return NULL;
+}
+
+bool nvdec_class_supported(uint32_t cls) {
+   const nv_video_class* video = nv_video_class_find(cls);
+   return video && !video->reconstruction;
 }

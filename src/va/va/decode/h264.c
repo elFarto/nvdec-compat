@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "bitreader.h"
 #include "bitstream.h"
 #include "drm/layout.h"
 #include "driver.h"
@@ -21,7 +22,7 @@ typedef struct h264_picture {
    VASliceParameterBufferH264* slices;
    size_t count;
    unsigned slices_seen;
-   uint16_t last_first_mb;
+   uint32_t last_first_mb;
    bool have_iq;
    VASurfaceID id;
 } h264_picture;
@@ -259,12 +260,6 @@ static VAStatus slice_data(h264_picture* pic, const uint8_t* data, size_t size) 
       if (s->slice_data_flag != VA_SLICE_DATA_FLAG_ALL || s->slice_type % 5 > 2) {
          return VA_STATUS_ERROR_UNIMPLEMENTED;
       }
-      if (!pic->slices_seen && s->first_mb_in_slice) {
-         return VA_STATUS_ERROR_UNIMPLEMENTED;
-      }
-      if (pic->slices_seen && s->first_mb_in_slice <= pic->last_first_mb) {
-         return s->first_mb_in_slice == pic->last_first_mb ? VA_STATUS_ERROR_INVALID_PARAMETER : VA_STATUS_ERROR_UNIMPLEMENTED;
-      }
       /* VA normally supplies the escaped NAL starting with its header. */
       const uint8_t* nal = data + offset;
       if (len >= 4 && !nal[0] && !memcmp(nal + 1, prefix, 3)) {
@@ -285,6 +280,31 @@ static VAStatus slice_data(h264_picture* pic, const uint8_t* data, size_t size) 
       if (len < 2 || (nal_type != 1 && nal_type != 5) || ((nal[0] & 0x60) != 0) != (pic->hw.setup.ref_pic_flag != 0)) {
          return VA_STATUS_ERROR_INVALID_PARAMETER;
       }
+      unsigned first_mb = s->first_mb_in_slice;
+      if (max_mb > UINT16_MAX + 1u) {
+         /* VA carries only the low 16 bits. Read first_mb_in_slice (ue)
+          * from the NAL to validate ordering across a wrap. At most 18
+          * leading zeros fit in an 8192-square picture, so the code cannot
+          * contain an emulation prevention byte. */
+         nv_bitreader bits;
+         nv_bitreader_init(&bits, nal + 1, len - 1);
+         unsigned zeros = 0;
+         while (!nv_bitreader_read(&bits, 1)) {
+            if (bits.failed || ++zeros > 18) {
+               return VA_STATUS_ERROR_INVALID_PARAMETER;
+            }
+         }
+         first_mb = (1u << zeros) - 1u + nv_bitreader_read(&bits, zeros);
+         if (bits.failed || first_mb >= max_mb || (uint16_t)first_mb != s->first_mb_in_slice) {
+            return VA_STATUS_ERROR_INVALID_PARAMETER;
+         }
+      }
+      if (!pic->slices_seen && first_mb) {
+         return VA_STATUS_ERROR_UNIMPLEMENTED;
+      }
+      if (pic->slices_seen && first_mb <= pic->last_first_mb) {
+         return first_mb == pic->last_first_mb ? VA_STATUS_ERROR_INVALID_PARAMETER : VA_STATUS_ERROR_UNIMPLEMENTED;
+      }
       if (!stream->count) {
          pic->hw.setup.num_ref_idx_l0_active_minus1 = s->num_ref_idx_l0_active_minus1;
          pic->hw.setup.num_ref_idx_l1_active_minus1 = s->num_ref_idx_l1_active_minus1;
@@ -299,7 +319,7 @@ static VAStatus slice_data(h264_picture* pic, const uint8_t* data, size_t size) 
       if (status) {
          return status;
       }
-      pic->last_first_mb = s->first_mb_in_slice;
+      pic->last_first_mb = first_mb;
       ++pic->slices_seen;
    }
    pic->count = 0;

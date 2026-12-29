@@ -9,8 +9,6 @@ typedef struct rm_device rm_device;
 #define RM_MAX_CLASSES 256u
 #define RM_MAX_ENGINES 128u
 
-#define RM_MAX_VIDEO_VERSION 11u
-
 /* Observed NVDEC packet and descriptor differences. */
 typedef struct nvdec_config {
    uint8_t native_nv12; /* HEVC reserved6 and VP9 reserved5 */
@@ -25,7 +23,6 @@ typedef struct nvdec_config {
 /* Plain data selected from the advertised card capabilities. */
 typedef struct rm_profile {
    uint32_t architecture, implementation; /* Diagnostics only. */
-   uint8_t video_version; /* PureVideo decode version 1-11; 0 unknown. */
    uint32_t fifo, usermode, decoder, engine, copy_class, copy_engine;
    uint32_t reconstruction_engine, presentation_engine;
    uint32_t reconstruction_class; /* Separate MSPDEC channel on GK104. */

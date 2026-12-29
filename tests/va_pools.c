@@ -220,8 +220,24 @@ int main(void)
                                 &stale) == VA_STATUS_ERROR_INVALID_CONFIG);
     check_buffers(&ctx, context);
 
+    /* Both dimensions fit, but the last partial row takes the picture
+     * beyond MPEG-4's 8192 macroblocks. Reject it before touching a target. */
+    CHECK(rm_decode_caps_resolve(dev.profile.decoder, NULL, 0, &caps) == 0);
+    CHECK(nv_va_profiles_resolve(&drv.profiles, &dev.profile, &caps, false) == 0);
+    CHECK(table.vaCreateConfig(&ctx, VAProfileMPEG4Simple, VAEntrypointVLD,
+                               NULL, 0, &config) == VA_STATUS_SUCCESS);
+    CHECK(table.vaCreateContext(&ctx, config, 2048, 1025, 0, NULL, 0,
+                                &context) == VA_STATUS_ERROR_RESOLUTION_NOT_SUPPORTED);
+    CHECK(table.vaCreateContext(&ctx, config, 2048, 1024, 0, NULL, 0,
+                                &context) == VA_STATUS_SUCCESS);
+    nv_va_context *mpeg4 = nv_va_pool_get(&drv.contexts, context);
+    nv_picture over_budget = { .coded = { 2048, 1025 } };
+    CHECK(nv_va_submit_picture(mpeg4, &over_budget) == VA_STATUS_ERROR_RESOLUTION_NOT_SUPPORTED);
+    CHECK(table.vaDestroyContext(&ctx, context) == VA_STATUS_SUCCESS);
+    CHECK(table.vaDestroyConfig(&ctx, config) == VA_STATUS_SUCCESS);
+
     /* Config and surface queries must both report the device capabilities. */
-    CHECK(rm_decode_caps_resolve(5, NULL, 0, &caps) == 0);
+    CHECK(rm_decode_caps_resolve(GK104_MSVLD, NULL, 0, &caps) == 0);
     dev.profile.decoder = GK104_MSVLD;
     dev.profile.reconstruction_class = GK104_MSPDEC;
     dev.profile.presentation_class = GF100_MSPPP;
@@ -264,13 +280,13 @@ int main(void)
                 have_minw = attrs[i].value.value.i == 1;
                 break;
             case VASurfaceAttribMaxWidth:
-                have_maxw = attrs[i].value.value.i == 4032;
+                have_maxw = attrs[i].value.value.i == 4096;
                 break;
             case VASurfaceAttribMinHeight:
                 have_minh = attrs[i].value.value.i == 1;
                 break;
             case VASurfaceAttribMaxHeight:
-                have_maxh = attrs[i].value.value.i == 4048;
+                have_maxh = attrs[i].value.value.i == 4096;
                 break;
             case VASurfaceAttribMemoryType:
                 have_memory = (attrs[i].value.value.i &
@@ -313,7 +329,7 @@ int main(void)
     CHECK(table.vaGetSurfaceAttributes(&ctx, config, legacy, 9) ==
           VA_STATUS_SUCCESS);
     CHECK(legacy[0].value.value.i == 1 && legacy[1].value.value.i == 1);
-    CHECK(legacy[2].value.value.i == 4032 && legacy[3].value.value.i == 4048);
+    CHECK(legacy[2].value.value.i == 4096 && legacy[3].value.value.i == 4096);
     CHECK(legacy[4].value.value.i ==
           (VA_SURFACE_ATTRIB_MEM_TYPE_VA |
            VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2 |

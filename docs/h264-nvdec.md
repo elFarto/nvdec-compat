@@ -234,8 +234,8 @@ the next 64 KiB boundary. Filter scratch is at offset zero, intra-top at
 workspace size overlapped the third colocated slot and produced
 `error_status=13` on later PAFF pictures.
 
-High 10 uses 10-bit P010 surfaces and is advertised only when the decode
-capabilities report H.264 version 11 with a 10-bit maximum. On Blackwell the
+High 10 requires a decoder class with 10-bit H.264 support and a backend
+that can output P010. On Blackwell the
 same backend also handles progressive High 4:2:2 with 8-bit P208/NV16 and
 10-bit P210 surfaces; `VAProfileH264High422` is advertised when the chroma
 capability and both surface formats exist. The adapter accepts 1 or 2 in
@@ -256,6 +256,35 @@ does not report `VAProfileH264High10` or `VAProfileH264High422`; set
 `NV_TEST_HIGH_DEPTH=1` or `NV_TEST_HIGH_422=1` to force them. FFmpeg 8.1 does
 not expose VA-API for H.264 4:2:2, so the High 4:2:2 fixtures use the direct
 VA-API client in `tests/va_h264_422_egl.c`.
+
+#### 8K H.264 on CFB0
+
+CFB0 advertises up to 8192 pixels on each axis and 262,144 macroblocks.
+On the RTX 5070 with driver 620.85.02, native EGL import matched both visible
+planes against FFmpeg software decode for every displayed frame, including
+delayed pictures. The following checks are opt-in because the raw reference
+files can each take hundreds of megabytes.
+
+```sh
+NV_TEST_H264_8K=1 tests/check-va-h264.sh build /dev/dri/renderD128
+```
+
+| Coded size | Profile | Output | Slices per picture | Frames |
+|---|---|---|---:|---:|
+| 7680×4320 | High | NV12 | 4 | 6 |
+| 7680×4320 | High 10 | P010 | 4 | 6 |
+| 7680×4320 | High 4:2:2, 8-bit | P208/NV16 | 1 | 4 |
+| 7680×4320 | High 4:2:2, 10-bit | P210 | 1 | 4 |
+| 8192×8192 | High | NV12 | 1 | 3 |
+
+The four-slice fixture starts slices at macroblocks 0, 32640, 64800
+and 97440. The last address becomes 31904 in libva's 16-bit
+`first_mb_in_slice`, which previously triggered the out-of-order check.
+For pictures with more than 65536 addressable macroblocks, the frontend
+reads the first unsigned Exp-Golomb value from each slice NAL. It checks
+the low 16 bits against VA, then checks the full address against picture
+bounds and the previous slice. Field and MBAFF pictures use half the
+frame's address count. These hardware checks cover progressive pictures.
 
 #### High-depth profile boundaries
 

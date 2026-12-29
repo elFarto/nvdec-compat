@@ -76,16 +76,33 @@ int main(void)
     CHECK(rm_decode_caps_query(&dev, NULL) == -EINVAL);
     CHECK(rm_decode_caps_resolve(0, NULL, 0, &caps) == -ENOTSUP);
     CHECK(rm_decode_caps_resolve(2, NULL, 0, &caps) == -ENOTSUP);
-    CHECK(rm_decode_caps_resolve(RM_MAX_VIDEO_VERSION + 1, NULL, 0, &caps) == -ENOTSUP);
-    CHECK(rm_decode_caps_resolve(5, NULL, 0, NULL) == -EINVAL);
+    CHECK(rm_decode_caps_resolve(0xdeadbeef, NULL, 0, &caps) == -ENOTSUP);
+    CHECK(rm_decode_caps_resolve(GK104_MSVLD, NULL, 0, NULL) == -EINVAL);
 
-    CHECK(rm_decode_caps_resolve(5, NULL, 0, &caps) == 0);
-    CHECK(caps.version == 5);
+    for (const nv_video_class *video = nv_video_classes; video->decoder; ++video) {
+        CHECK(rm_decode_caps_resolve(video->decoder, NULL, 0, &caps) == 0);
+        for (unsigned i = 0; i < NV_DECODE_CODEC_COUNT; ++i) {
+            const nv_decode_codec_caps *c = &caps.codecs[i];
+            if (!c->supported)
+                continue;
+            CHECK(c->max_mbs && c->max_width <= c->max_surface_width && c->max_height <= c->max_surface_height);
+            CHECK(c->max_surface_width == video->max_surface_size);
+        }
+    }
+    CHECK(rm_decode_caps_resolve(NVC1B0_VIDEO_DECODER, NULL, 0, &caps) == 0);
+    CHECK(caps.codecs[NV_DECODE_CODEC_HEVC].max_width == 4096);
+    CHECK(caps.codecs[NV_DECODE_CODEC_VP9].max_bit_depth == 8);
+    CHECK(caps.codecs[NV_DECODE_CODEC_VP9].max_surface_width == 4096);
+    CHECK(nv_decode_picture_fits(&caps.codecs[NV_DECODE_CODEC_VC1], 2016, 1040));
+    CHECK(!nv_decode_picture_fits(&caps.codecs[NV_DECODE_CODEC_VC1], 2017, 1040));
+    CHECK(!nv_decode_picture_fits(&caps.codecs[NV_DECODE_CODEC_VC1], 2048, 1024));
+
+    CHECK(rm_decode_caps_resolve(GK104_MSVLD, NULL, 0, &caps) == 0);
     CHECK(caps.codecs[NV_DECODE_CODEC_MPEG2].supported);
     CHECK(caps.codecs[NV_DECODE_CODEC_MPEG2].max_width == 4032);
     CHECK(caps.codecs[NV_DECODE_CODEC_MPEG2].max_height == 4048);
-    CHECK(caps.codecs[NV_DECODE_CODEC_MPEG2].max_surface_width == 4032);
-    CHECK(caps.codecs[NV_DECODE_CODEC_MPEG2].max_surface_height == 4048);
+    CHECK(caps.codecs[NV_DECODE_CODEC_MPEG2].max_surface_width == 4096);
+    CHECK(caps.codecs[NV_DECODE_CODEC_MPEG2].max_surface_height == 4096);
     CHECK(caps.codecs[NV_DECODE_CODEC_H264].max_width == 4032);
     CHECK(caps.codecs[NV_DECODE_CODEC_H264].max_height == 4080);
     CHECK(!caps.codecs[NV_DECODE_CODEC_HEVC].supported);
@@ -151,7 +168,7 @@ int main(void)
 
     dev.profile = (rm_profile){ .decoder = NVC2B0_VIDEO_DECODER };
     set_formats(&dev.profile, nv12_formats, 1);
-    CHECK(rm_decode_caps_resolve(8, NULL, 0, &caps) == 0);
+    CHECK(rm_decode_caps_resolve(NVC2B0_VIDEO_DECODER, NULL, 0, &caps) == 0);
     CHECK(nv_va_profiles_resolve(&profiles, &dev.profile, &caps, true) == 0);
     CHECK(!profiles.count);
     dev.profile.copy_class = PASCAL_DMA_COPY_B;
@@ -213,13 +230,13 @@ int main(void)
         CHECK(value == 0);
     }
 
-    CHECK(rm_decode_caps_resolve(10, NULL, 0, &caps) == 0);
+    CHECK(rm_decode_caps_resolve(NVC6B0_VIDEO_DECODER, NULL, 0, &caps) == 0);
     CHECK(caps.codecs[NV_DECODE_CODEC_HEVC].chroma ==
-          (NV_DECODE_CHROMA_420 | NV_DECODE_CHROMA_422 | NV_DECODE_CHROMA_444));
+          (NV_DECODE_CHROMA_420 | NV_DECODE_CHROMA_444));
     CHECK(caps.codecs[NV_DECODE_CODEC_HEVC].max_width == 8192);
     CHECK(!caps.codecs[NV_DECODE_CODEC_AV1].supported);
 
-    dev.profile = (rm_profile){ .decoder = NVC9B0_VIDEO_DECODER };
+    dev.profile = (rm_profile){ .decoder = NVC6B0_VIDEO_DECODER };
     set_formats(&dev.profile, modern_formats, 8);
     CHECK(nv_va_profiles_resolve(&profiles, &dev.profile, &caps, false) == 0);
     CHECK(profiles.count == 17);
@@ -310,9 +327,16 @@ int main(void)
         CHECK(value == VA_ATTRIB_NOT_SUPPORTED);
     }
 
-    dev.profile.decoder = NVCFB0_VIDEO_DECODER;
-    CHECK(rm_decode_caps_resolve(11, NULL, 0, &caps) == 0);
+    CHECK(rm_decode_caps_resolve(NVC7B0_VIDEO_DECODER, NULL, 0, &caps) == 0);
+    CHECK(caps.codecs[NV_DECODE_CODEC_AV1].supported);
     CHECK(caps.codecs[NV_DECODE_CODEC_H264].max_width == 4096);
+    CHECK(caps.codecs[NV_DECODE_CODEC_H264].max_bit_depth == 8);
+    CHECK(caps.codecs[NV_DECODE_CODEC_H264].max_surface_width == 8192);
+    dev.profile.decoder = NVCFB0_VIDEO_DECODER;
+    CHECK(rm_decode_caps_resolve(NVCFB0_VIDEO_DECODER, NULL, 0, &caps) == 0);
+    CHECK(caps.codecs[NV_DECODE_CODEC_H264].max_width == 8192);
+    CHECK(nv_decode_picture_fits(&caps.codecs[NV_DECODE_CODEC_H264], 8192, 8192));
+    CHECK(!nv_decode_picture_fits(&caps.codecs[NV_DECODE_CODEC_H264], 8193, 16));
     CHECK(caps.codecs[NV_DECODE_CODEC_H264].chroma ==
           (NV_DECODE_CHROMA_420 | NV_DECODE_CHROMA_422));
     CHECK(caps.codecs[NV_DECODE_CODEC_HEVC].chroma ==
@@ -353,7 +377,14 @@ int main(void)
     {
         const nv_va_profile_desc *av1 = nv_va_profile_find(VAProfileAV1Profile0,
                                                            VAEntrypointVLD);
+        const nv_va_profile_desc *high = nv_va_profile_find(VAProfileH264High, VAEntrypointVLD);
         uint32_t value = 0;
+        CHECK(nv_va_config_attrib_value(high, &dev.profile, &caps,
+                                        VAConfigAttribMaxPictureWidth, &value) == 0);
+        CHECK(value == 8192);
+        CHECK(nv_va_config_attrib_value(high, &dev.profile, &caps,
+                                        VAConfigAttribMaxPictureHeight, &value) == 0);
+        CHECK(value == 8192);
         CHECK(av1 != NULL);
         CHECK(nv_va_config_attrib_value(av1, &dev.profile, &caps,
                                         VAConfigAttribRTFormat, &value) == 0);
@@ -463,6 +494,19 @@ int main(void)
     }
 
     {
+        uint8_t flags[5] = {1, 0, 0, 1, 0x14};
+        CHECK(rm_decode_caps_resolve(NVC9B0_VIDEO_DECODER, flags, sizeof flags, &caps) == 0);
+        CHECK(!caps.codecs[NV_DECODE_CODEC_AV1].supported && caps.codecs[NV_DECODE_CODEC_VP9].supported);
+        flags[3] = 2;
+        CHECK(rm_decode_caps_resolve(NVCFB0_VIDEO_DECODER, flags, sizeof flags, &caps) == 0);
+        CHECK(caps.codecs[NV_DECODE_CODEC_AV1].supported && !caps.codecs[NV_DECODE_CODEC_VP9].supported);
+        flags[3] = 3;
+        CHECK(rm_decode_caps_resolve(NVC7B0_VIDEO_DECODER, flags, sizeof flags, &caps) == 0);
+        CHECK(caps.codecs[NV_DECODE_CODEC_AV1].supported && caps.codecs[NV_DECODE_CODEC_VP9].supported);
+        flags[0] = flags[3] = 0;
+        CHECK(rm_decode_caps_resolve(NVCFB0_VIDEO_DECODER, flags, sizeof flags, &caps) == 0);
+        CHECK(!caps.codecs[NV_DECODE_CODEC_VP9].supported);
+
         const uint8_t bsp_all[5] = {0x01, 0x00, 0x00, 0x00, 0x14};
         const uint8_t bsp_no_h264[5] = {0x01, 0x00, 0x01, 0x00, 0x14};
         const uint8_t bsp_no_hevc[5] = {0x01, 0x01, 0x00, 0x00, 0x14};
@@ -472,41 +516,41 @@ int main(void)
         const uint8_t bsp_no_vp8[5] = {0x01, 0x00, 0x00, 0x00, 0x10};
         const uint8_t bsp_no_vp8_base[5] = {0x00, 0x00, 0x00, 0x00, 0x14};
 
-        CHECK(rm_decode_caps_resolve(10, bsp_all, sizeof bsp_all, &caps) == 0);
+        CHECK(rm_decode_caps_resolve(NVC6B0_VIDEO_DECODER, bsp_all, sizeof bsp_all, &caps) == 0);
         CHECK(caps.codecs[NV_DECODE_CODEC_H264].supported);
         CHECK(caps.codecs[NV_DECODE_CODEC_HEVC].supported);
         CHECK(caps.codecs[NV_DECODE_CODEC_VP8].supported);
         CHECK(caps.codecs[NV_DECODE_CODEC_VP9].max_bit_depth == 12);
-        CHECK(rm_decode_caps_resolve(10, bsp_vp8, sizeof bsp_vp8, &caps) == 0);
+        CHECK(rm_decode_caps_resolve(NVC6B0_VIDEO_DECODER, bsp_vp8, sizeof bsp_vp8, &caps) == 0);
         CHECK(caps.codecs[NV_DECODE_CODEC_VP8].supported);
-        CHECK(rm_decode_caps_resolve(10, bsp_no_vp8, sizeof bsp_no_vp8, &caps) == 0);
+        CHECK(rm_decode_caps_resolve(NVC6B0_VIDEO_DECODER, bsp_no_vp8, sizeof bsp_no_vp8, &caps) == 0);
         CHECK(!caps.codecs[NV_DECODE_CODEC_VP8].supported);
-        CHECK(rm_decode_caps_resolve(10, bsp_no_vp8_base, sizeof bsp_no_vp8_base, &caps) == 0);
+        CHECK(rm_decode_caps_resolve(NVC6B0_VIDEO_DECODER, bsp_no_vp8_base, sizeof bsp_no_vp8_base, &caps) == 0);
         CHECK(!caps.codecs[NV_DECODE_CODEC_VP8].supported);
-        CHECK(rm_decode_caps_resolve(8, bsp_vp8, sizeof bsp_vp8, &caps) == 0);
+        CHECK(rm_decode_caps_resolve(NVC2B0_VIDEO_DECODER, bsp_vp8, sizeof bsp_vp8, &caps) == 0);
         CHECK(caps.codecs[NV_DECODE_CODEC_VP8].supported);
-        CHECK(rm_decode_caps_resolve(8, bsp_no_vp8, sizeof bsp_no_vp8, &caps) == 0);
+        CHECK(rm_decode_caps_resolve(NVC2B0_VIDEO_DECODER, bsp_no_vp8, sizeof bsp_no_vp8, &caps) == 0);
         CHECK(!caps.codecs[NV_DECODE_CODEC_VP8].supported);
 
-        CHECK(rm_decode_caps_resolve(10, bsp_no_h264, sizeof bsp_no_h264, &caps) == 0);
+        CHECK(rm_decode_caps_resolve(NVC6B0_VIDEO_DECODER, bsp_no_h264, sizeof bsp_no_h264, &caps) == 0);
         CHECK(!caps.codecs[NV_DECODE_CODEC_H264].supported);
         CHECK(caps.codecs[NV_DECODE_CODEC_HEVC].supported);
 
-        CHECK(rm_decode_caps_resolve(10, bsp_no_hevc, sizeof bsp_no_hevc, &caps) == 0);
+        CHECK(rm_decode_caps_resolve(NVC6B0_VIDEO_DECODER, bsp_no_hevc, sizeof bsp_no_hevc, &caps) == 0);
         CHECK(caps.codecs[NV_DECODE_CODEC_H264].supported);
         CHECK(!caps.codecs[NV_DECODE_CODEC_HEVC].supported);
 
-        CHECK(rm_decode_caps_resolve(10, bsp_no_vp9_high,
+        CHECK(rm_decode_caps_resolve(NVC6B0_VIDEO_DECODER, bsp_no_vp9_high,
                                      sizeof bsp_no_vp9_high, &caps) == 0);
         CHECK(caps.codecs[NV_DECODE_CODEC_VP9].supported);
         CHECK(caps.codecs[NV_DECODE_CODEC_VP9].max_bit_depth == 8);
         CHECK(caps.codecs[NV_DECODE_CODEC_VP9].chroma == NV_DECODE_CHROMA_420);
 
-        CHECK(rm_decode_caps_resolve(10, bsp_no_vp9_high_caps4,
+        CHECK(rm_decode_caps_resolve(NVC6B0_VIDEO_DECODER, bsp_no_vp9_high_caps4,
                                      sizeof bsp_no_vp9_high_caps4, &caps) == 0);
         CHECK(caps.codecs[NV_DECODE_CODEC_VP9].max_bit_depth == 8);
 
-        CHECK(rm_decode_caps_resolve(10, bsp_all, 4, &caps) == -EINVAL);
+        CHECK(rm_decode_caps_resolve(NVC6B0_VIDEO_DECODER, bsp_all, 4, &caps) == -EINVAL);
     }
 
     CHECK(nv_va_profiles_resolve(NULL, &dev.profile, &caps, false) == -EINVAL);
@@ -523,8 +567,7 @@ int main(void)
         CHECK(rm_profile_select(&gpu_caps, &profile) == 0);
         CHECK(profile.fifo == PASCAL_CHANNEL_GPFIFO_A);
         CHECK(profile.decoder == NVC2B0_VIDEO_DECODER);
-        CHECK(profile.video_version == 8);
-        CHECK(rm_decode_caps_resolve(profile.video_version, NULL, 0, &caps) == 0);
+        CHECK(rm_decode_caps_resolve(profile.decoder, NULL, 0, &caps) == 0);
         CHECK(nv_va_profiles_resolve(&profiles, &profile, &caps, false) == 0);
         CHECK(has_profile(&profiles, VAProfileHEVCMain10));
         CHECK(has_profile(&profiles, VAProfileHEVCMain12));

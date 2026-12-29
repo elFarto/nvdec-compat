@@ -8,195 +8,106 @@
 #include "../../common/nvdec_caps.h"
 #include "device.h"
 #include "transport.h"
+#include "video_classes.h"
 
-#define DECODE_CAP(width, height, depth, chroma_mask) \
-   {.supported = true,                                \
-    .max_width = (width),                             \
-    .max_height = (height),                           \
-    .max_surface_width = (width),                     \
-    .max_surface_height = (height),                   \
-    .max_bit_depth = (depth),                         \
-    .chroma = (chroma_mask)}
-
-#define CHROMA_420 NV_DECODE_CHROMA_420
-#define CHROMA_420_422 (NV_DECODE_CHROMA_420 | NV_DECODE_CHROMA_422)
-#define CHROMA_420_422_444 (NV_DECODE_CHROMA_420 | NV_DECODE_CHROMA_422 | NV_DECODE_CHROMA_444)
-
-_Static_assert(NV_DECODE_CODEC_COUNT == 9, "decode capability table needs every codec");
-
-/*
- * Capabilities are keyed by PureVideo decode version, not GPU generation.
- * Version 0 means unknown; versions 1-3 are not supported by current
- * drivers. The mapping is VP2=A, VP3=B, VP4=C, VP5=D, VP6=E, VP7=F,
- * VP8=H, VP9=I, VP10=J, VP11=K. The limits below follow NVIDIA's VDPAU
- * decoder table. Individual product differences are filtered from the
- * NVDEC capability table when it is available.
- */
-static const nv_decode_caps
-    decode_caps_table[RM_MAX_VIDEO_VERSION + 1] =
-        {
-            [4] =
-                {
-                    .version = 4,
-                    .codecs =
-                        {
-                            [NV_DECODE_CODEC_MPEG1] = DECODE_CAP(2048, 2048, 8, CHROMA_420),
-                            [NV_DECODE_CODEC_MPEG2] = DECODE_CAP(2048, 2048, 8, CHROMA_420),
-                            [NV_DECODE_CODEC_MPEG4] = DECODE_CAP(2048, 2048, 8, CHROMA_420),
-                            [NV_DECODE_CODEC_VC1] = DECODE_CAP(2048, 2048, 8, CHROMA_420),
-                            [NV_DECODE_CODEC_H264] = DECODE_CAP(2048, 2048, 8, CHROMA_420),
-                        },
-                },
-            [5] =
-                {
-                    .version = 5,
-                    .codecs =
-                        {
-                            [NV_DECODE_CODEC_MPEG1] = DECODE_CAP(4032, 4048, 8, CHROMA_420),
-                            [NV_DECODE_CODEC_MPEG2] = DECODE_CAP(4032, 4048, 8, CHROMA_420),
-                            [NV_DECODE_CODEC_MPEG4] = DECODE_CAP(2048, 2048, 8, CHROMA_420),
-                            [NV_DECODE_CODEC_VC1] = DECODE_CAP(2048, 2048, 8, CHROMA_420),
-                            [NV_DECODE_CODEC_H264] = DECODE_CAP(4032, 4080, 8, CHROMA_420),
-                        },
-                },
-            [6] =
-                {
-                    .version = 6,
-                    .codecs =
-                        {
-                            [NV_DECODE_CODEC_MPEG1] = DECODE_CAP(4080, 4080, 8, CHROMA_420),
-                            [NV_DECODE_CODEC_MPEG2] = DECODE_CAP(4080, 4080, 8, CHROMA_420),
-                            [NV_DECODE_CODEC_MPEG4] = DECODE_CAP(2048, 2048, 8, CHROMA_420),
-                            [NV_DECODE_CODEC_VC1] = DECODE_CAP(2048, 2048, 8, CHROMA_420),
-                            [NV_DECODE_CODEC_H264] = DECODE_CAP(4096, 4096, 8, CHROMA_420),
-                        },
-                },
-            [7] =
-                {
-                    .version = 7,
-                    .codecs =
-                        {
-                            [NV_DECODE_CODEC_MPEG1] = DECODE_CAP(4080, 4080, 8, CHROMA_420),
-                            [NV_DECODE_CODEC_MPEG2] = DECODE_CAP(4080, 4080, 8, CHROMA_420),
-                            [NV_DECODE_CODEC_MPEG4] = DECODE_CAP(2048, 2048, 8, CHROMA_420),
-                            [NV_DECODE_CODEC_VC1] = DECODE_CAP(2048, 2048, 8, CHROMA_420),
-                            [NV_DECODE_CODEC_H264] = DECODE_CAP(4096, 4096, 8, CHROMA_420),
-                            [NV_DECODE_CODEC_HEVC] = DECODE_CAP(4096, 2304, 10, CHROMA_420),
-                            [NV_DECODE_CODEC_VP9] = DECODE_CAP(4096, 2304, 8, CHROMA_420),
-                        },
-                },
-            [8] =
-                {
-                    .version = 8,
-                    .codecs =
-                        {
-                            [NV_DECODE_CODEC_MPEG1] = DECODE_CAP(4080, 4080, 8, CHROMA_420),
-                            [NV_DECODE_CODEC_MPEG2] = DECODE_CAP(4080, 4080, 8, CHROMA_420),
-                            [NV_DECODE_CODEC_MPEG4] = DECODE_CAP(2048, 2048, 8, CHROMA_420),
-                            [NV_DECODE_CODEC_VC1] = DECODE_CAP(2048, 2048, 8, CHROMA_420),
-                            [NV_DECODE_CODEC_H264] = DECODE_CAP(4096, 4096, 8, CHROMA_420),
-                            [NV_DECODE_CODEC_HEVC] = DECODE_CAP(8192, 8192, 12, CHROMA_420),
-                            /* Product support is filtered by caps[4] bit 2. */
-                            [NV_DECODE_CODEC_VP8] = DECODE_CAP(4096, 4096, 8, CHROMA_420),
-                            [NV_DECODE_CODEC_VP9] = DECODE_CAP(8192, 8192, 12, CHROMA_420),
-                        },
-                },
-            [9] =
-                {
-                    .version = 9,
-                    .codecs =
-                        {
-                            [NV_DECODE_CODEC_MPEG1] = DECODE_CAP(4080, 4080, 8, CHROMA_420),
-                            [NV_DECODE_CODEC_MPEG2] = DECODE_CAP(4080, 4080, 8, CHROMA_420),
-                            [NV_DECODE_CODEC_MPEG4] = DECODE_CAP(2048, 2048, 8, CHROMA_420),
-                            [NV_DECODE_CODEC_VC1] = DECODE_CAP(2048, 2048, 8, CHROMA_420),
-                            [NV_DECODE_CODEC_H264] = DECODE_CAP(4096, 4096, 8, CHROMA_420),
-                            [NV_DECODE_CODEC_HEVC] = DECODE_CAP(8192, 8192, 12, CHROMA_420),
-                            [NV_DECODE_CODEC_VP8] = DECODE_CAP(4096, 4096, 8, CHROMA_420),
-                            [NV_DECODE_CODEC_VP9] = DECODE_CAP(8192, 8192, 12, CHROMA_420),
-                        },
-                },
-            [10] =
-                {
-                    .version = 10,
-                    .codecs =
-                        {
-                            [NV_DECODE_CODEC_MPEG1] = DECODE_CAP(4080, 4080, 8, CHROMA_420),
-                            [NV_DECODE_CODEC_MPEG2] = DECODE_CAP(4080, 4080, 8, CHROMA_420),
-                            [NV_DECODE_CODEC_MPEG4] = DECODE_CAP(2048, 2048, 8, CHROMA_420),
-                            [NV_DECODE_CODEC_VC1] = DECODE_CAP(2048, 2048, 8, CHROMA_420),
-                            [NV_DECODE_CODEC_H264] = DECODE_CAP(4096, 4096, 8, CHROMA_420),
-                            [NV_DECODE_CODEC_HEVC] = DECODE_CAP(8192, 8192, 12, CHROMA_420_422_444),
-                            [NV_DECODE_CODEC_VP8] = DECODE_CAP(4096, 4096, 8, CHROMA_420),
-                            [NV_DECODE_CODEC_VP9] = DECODE_CAP(8192, 8192, 12, CHROMA_420),
-                        },
-                },
-            [11] =
-                {
-                    .version = 11,
-                    .codecs =
-                        {
-                            [NV_DECODE_CODEC_MPEG1] = DECODE_CAP(4080, 4080, 8, CHROMA_420),
-                            [NV_DECODE_CODEC_MPEG2] = DECODE_CAP(4080, 4080, 8, CHROMA_420),
-                            [NV_DECODE_CODEC_MPEG4] = DECODE_CAP(2048, 2048, 8, CHROMA_420),
-                            [NV_DECODE_CODEC_VC1] = DECODE_CAP(2048, 2048, 8, CHROMA_420),
-                            [NV_DECODE_CODEC_H264] = DECODE_CAP(4096, 4096, 10, CHROMA_420_422),
-                            [NV_DECODE_CODEC_HEVC] = DECODE_CAP(8192, 8192, 12, CHROMA_420_422_444),
-                            [NV_DECODE_CODEC_VP8] = DECODE_CAP(4096, 4096, 8, CHROMA_420),
-                            [NV_DECODE_CODEC_VP9] = DECODE_CAP(8192, 8192, 12, CHROMA_420),
-                            [NV_DECODE_CODEC_AV1] = DECODE_CAP(8192, 8192, 10, CHROMA_420),
-                        },
-                },
-};
-
-static void apply_bsp_caps(nv_decode_caps* out, const uint8_t* caps) {
-   if (nvdec_caps_h264_disabled(caps)) {
-      out->codecs[NV_DECODE_CODEC_H264] = (nv_decode_codec_caps){0};
+bool nv_decode_picture_fits(const nv_decode_codec_caps* caps, uint32_t width, uint32_t height) {
+   if (!width || !height || width > caps->max_width || height > caps->max_height) {
+      return false;
    }
-   if (nvdec_caps_hevc_disabled(caps)) {
-      out->codecs[NV_DECODE_CODEC_HEVC] = (nv_decode_codec_caps){0};
+   uint64_t columns = (width + 15ull) / 16;
+   uint64_t rows = (height + 15ull) / 16;
+   return !caps->max_mbs || columns * rows <= caps->max_mbs;
+}
+
+static nv_decode_codec_caps picture_limits(uint32_t width, uint32_t height, uint32_t mbs, uint8_t depth) {
+   return (nv_decode_codec_caps){
+       .supported = true,
+       .max_width = width,
+       .max_height = height,
+       .max_mbs = mbs,
+       .max_bit_depth = depth,
+       .chroma = NV_DECODE_CHROMA_420,
+   };
+}
+
+/* Class branches and the differences between CUVID and VDPAU are recorded
+ * in docs/nvdec-capabilities.md. Keep the split decoder's tighter limits. */
+static void class_limits(const nv_video_class* video, nv_decode_codec_caps* codecs) {
+   codecs[NV_DECODE_CODEC_MPEG4] = picture_limits(2048, 2048, 8192, 8);
+   codecs[NV_DECODE_CODEC_VC1] = picture_limits(2048, 2048, 8190, 8);
+   if (video->reconstruction) {
+      codecs[NV_DECODE_CODEC_MPEG1] = codecs[NV_DECODE_CODEC_MPEG2] = picture_limits(4032, 4048, 65536, 8);
+      codecs[NV_DECODE_CODEC_H264] = picture_limits(4032, 4080, 65536, 8);
+      return;
    }
-   if (!nvdec_caps_vp8_supported(caps)) {
-      out->codecs[NV_DECODE_CODEC_VP8] = (nv_decode_codec_caps){0};
+
+   codecs[NV_DECODE_CODEC_MPEG1] = codecs[NV_DECODE_CODEC_MPEG2] = picture_limits(4080, 4080, 65280, 8);
+   if (video->decoder == NVCFB0_VIDEO_DECODER) {
+      codecs[NV_DECODE_CODEC_H264] = picture_limits(8192, 8192, 262144, 10);
+      codecs[NV_DECODE_CODEC_H264].chroma |= NV_DECODE_CHROMA_422;
+   } else {
+      codecs[NV_DECODE_CODEC_H264] = picture_limits(4096, 4096, 65536, 8);
    }
-   if (!nvdec_caps_vp9_high_supported(caps)) {
-      nv_decode_codec_caps* vp9 = &out->codecs[NV_DECODE_CODEC_VP9];
-      if (vp9->supported && vp9->max_bit_depth > 8u) {
-         vp9->max_bit_depth = 8u;
-         vp9->chroma = NV_DECODE_CHROMA_420;
-      }
+   codecs[NV_DECODE_CODEC_VP8] = picture_limits(4096, 4096, 65536, 8);
+   if (video->decoder == NVC1B0_VIDEO_DECODER) {
+      codecs[NV_DECODE_CODEC_HEVC] = picture_limits(4096, 4096, 65536, 12);
+      codecs[NV_DECODE_CODEC_VP9] = picture_limits(4096, 4096, 65536, 8);
+   } else {
+      codecs[NV_DECODE_CODEC_HEVC] = picture_limits(8192, 8192, 262144, 12);
+      codecs[NV_DECODE_CODEC_VP9] = picture_limits(8192, 8192, 262144, 12);
+   }
+   if (video->decoder != NVC1B0_VIDEO_DECODER && video->decoder != NVC2B0_VIDEO_DECODER && video->decoder != NVC3B0_VIDEO_DECODER) {
+      codecs[NV_DECODE_CODEC_HEVC].chroma |= NV_DECODE_CHROMA_444;
+   }
+   if (video->video.chroma_422) {
+      codecs[NV_DECODE_CODEC_HEVC].chroma |= NV_DECODE_CHROMA_422;
+   }
+   if (video->decoder >= NVC7B0_VIDEO_DECODER) {
+      codecs[NV_DECODE_CODEC_AV1] = picture_limits(8192, 8192, 262144, 10);
    }
 }
 
-int rm_decode_caps_resolve(uint8_t version, const uint8_t* bsp_caps, size_t bsp_caps_size, nv_decode_caps* out) {
+static void apply_bsp_caps(const nv_video_class* video, nv_decode_codec_caps* codecs, const uint8_t* caps) {
+   if (nvdec_caps_h264_disabled(caps)) {
+      codecs[NV_DECODE_CODEC_H264] = (nv_decode_codec_caps){0};
+   }
+   if (nvdec_caps_hevc_disabled(caps)) {
+      codecs[NV_DECODE_CODEC_HEVC] = (nv_decode_codec_caps){0};
+   }
+   if (video->decoder != NVC1B0_VIDEO_DECODER && !nvdec_caps_vp8_supported(caps)) {
+      codecs[NV_DECODE_CODEC_VP8] = (nv_decode_codec_caps){0};
+   }
+   if (video->decoder >= NVC9B0_VIDEO_DECODER && nvdec_caps_av1_disabled(caps)) {
+      codecs[NV_DECODE_CODEC_AV1] = (nv_decode_codec_caps){0};
+   }
+   if (video->decoder >= NVC9B0_VIDEO_DECODER && nvdec_caps_vp9_disabled(caps)) {
+      codecs[NV_DECODE_CODEC_VP9] = (nv_decode_codec_caps){0};
+   } else if (codecs[NV_DECODE_CODEC_VP9].supported && !nvdec_caps_vp9_high_supported(caps)) {
+      codecs[NV_DECODE_CODEC_VP9].max_bit_depth = 8;
+   }
+}
+
+int rm_decode_caps_resolve(uint32_t decoder, const uint8_t* bsp_caps, size_t bsp_caps_size, nv_decode_caps* out) {
    if (!out) {
       return -EINVAL;
    }
    *out = (nv_decode_caps){0};
-
-   if (!version || version > RM_MAX_VIDEO_VERSION) {
+   const nv_video_class* video = nv_video_class_find(decoder);
+   if (!video) {
       return -ENOTSUP;
    }
    if (bsp_caps && bsp_caps_size < 5) {
       return -EINVAL;
    }
-
-   const nv_decode_caps* caps = &decode_caps_table[version];
-   bool any_supported = false;
-   for (size_t i = 0; i < NV_DECODE_CODEC_COUNT; ++i) {
-      if (caps->codecs[i].supported) {
-         any_supported = true;
-         break;
-      }
-   }
-   if (!any_supported) {
-      return -ENOTSUP;
-   }
-
-   *out = *caps;
-   out->version = version;
+   class_limits(video, out->codecs);
    if (bsp_caps) {
-      apply_bsp_caps(out, bsp_caps);
+      apply_bsp_caps(video, out->codecs, bsp_caps);
+   }
+   for (size_t i = 0; i < NV_DECODE_CODEC_COUNT; ++i) {
+      if (out->codecs[i].supported) {
+         out->codecs[i].max_surface_width = video->max_surface_size;
+         out->codecs[i].max_surface_height = video->max_surface_size;
+      }
    }
    return 0;
 }
@@ -222,5 +133,5 @@ int rm_decode_caps_query(rm_device* dev, nv_decode_caps* out) {
       }
    }
 
-   return rm_decode_caps_resolve(dev->profile.video_version, caps.capsTbl, sizeof caps.capsTbl, out);
+   return rm_decode_caps_resolve(dev->profile.decoder, caps.capsTbl, sizeof caps.capsTbl, out);
 }
