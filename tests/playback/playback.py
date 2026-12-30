@@ -184,7 +184,7 @@ def environment(route, variant, driver):
     for key in ['NVD_GPU', 'NVD_SPLIT_PLANES']:
         env.pop(key, None)
     env.update(LIBVA_DRIVER_NAME='nvidia', LIBVA_DRIVERS_PATH=str(driver.parent),
-               NV_LOG='debug', GST_VA_ALL_DRIVERS='1')
+               NVD_LOG='debug', GST_VA_ALL_DRIVERS='1')
     if gpu != 'auto':
         env['NVD_GPU'] = gpu
     label, *settings = variant.split('+')
@@ -193,7 +193,7 @@ def environment(route, variant, driver):
     for setting in settings:
         key, sep, value = setting.partition('=')
         if not sep or not re.fullmatch(r'[A-Za-z_]\w*', key) or key in (
-                'LIBVA_DRIVER_NAME', 'LIBVA_DRIVERS_PATH', 'NV_LOG', 'NVD_GPU'):
+                'LIBVA_DRIVER_NAME', 'LIBVA_DRIVERS_PATH', 'NVD_LOG', 'NVD_GPU'):
             raise ValueError(f'Invalid or reserved setting {key}')
         env[key] = value
     return env, gpu, node

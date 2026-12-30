@@ -107,7 +107,7 @@ can read it without replacing the distribution's driver.
 ```sh
 driverdir="$(pkg-config --variable=driverdir libva)/nvdec-compat"
 sudo install -Dm755 build/nvidia_drv_video.so "$driverdir/nvidia_drv_video.so"
-LIBVA_DRIVER_NAME=nvidia LIBVA_DRIVERS_PATH="$driverdir" NV_LOG=debug firefox
+LIBVA_DRIVER_NAME=nvidia LIBVA_DRIVERS_PATH="$driverdir" NVD_LOG=debug firefox
 ```
 
 On X11, add `MOZ_X11_EGL=1` if Firefox is not using EGL.
@@ -120,14 +120,14 @@ Use `chromium` in place of `google-chrome` if appropriate. Leave
 **X11**
 
 ```sh
-LIBVA_DRIVER_NAME=nvidia LIBVA_DRIVERS_PATH="$PWD/build" NV_LOG=debug \
+LIBVA_DRIVER_NAME=nvidia LIBVA_DRIVERS_PATH="$PWD/build" NVD_LOG=debug \
 google-chrome --enable-features=Vulkan,DefaultANGLEVulkan,VulkanFromANGLE,AcceleratedVideoDecodeLinuxGL,AcceleratedVideoDecodeLinuxZeroCopyGL,VaapiOnNvidiaGPUs,VaapiIgnoreDriverChecks
 ```
 
 **Wayland**
 
 ```sh
-LIBVA_DRIVER_NAME=nvidia LIBVA_DRIVERS_PATH="$PWD/build" NV_LOG=debug \
+LIBVA_DRIVER_NAME=nvidia LIBVA_DRIVERS_PATH="$PWD/build" NVD_LOG=debug \
 google-chrome --ozone-platform=wayland --use-gl=angle --use-angle=gl --disable-features=Vulkan \
     --enable-features=AcceleratedVideoDecodeLinuxGL,AcceleratedVideoDecodeLinuxZeroCopyGL,VaapiOnNvidiaGPUs,VaapiIgnoreDriverChecks
 ```

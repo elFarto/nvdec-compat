@@ -518,7 +518,7 @@ For H.264 the 3090 uses application 3, as in our direct implementation,
 while the local Blackwell CUVID capture uses application 8. Retain the
 existing direct H.264, MPEG-2, MPEG-4 and VC-1 submissions for testing.
 Capture success alone says nothing about the direct decoder's output or
-EGL import. Retest with `NV_LOG=debug` and the `tests/check-va-*.sh` scripts,
+EGL import. Retest with `NVD_LOG=debug` and the `tests/check-va-*.sh` scripts,
 checking for C56F/C7B0, token submission, per-fixture results and DMA-BUF
 export.
 

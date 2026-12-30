@@ -51,7 +51,7 @@ static nv_log_level parse_log_level(const char* value) {
 }
 
 static void log_configure(void) {
-   atomic_store_explicit(&log_level, parse_log_level(getenv("NV_LOG")), memory_order_relaxed);
+   atomic_store_explicit(&log_level, parse_log_level(getenv("NVD_LOG")), memory_order_relaxed);
 }
 
 void nv_log_init(void) {

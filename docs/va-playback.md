@@ -74,7 +74,7 @@ Each environment has a unique label followed by optional `+KEY=value` entries,
 for example `split-debug+NVD_SPLIT_PLANES=1+GST_DEBUG=2`. Commas separate
 variants. Avoid secrets since Meson records arguments and the environment.
 The runner clears inherited `NVD_GPU` and `NVD_SPLIT_PLANES`, sets the requested
-route, forces the local NVIDIA module and enables `NV_LOG=debug`. It inherits
+route, forces the local NVIDIA module and enables `NVD_LOG=debug`. It inherits
 other variables. Split planes are a request and only affect eligible layouts.
 
 ## Interpret results

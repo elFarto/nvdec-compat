@@ -59,7 +59,7 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     generate(out)
     env = dict(os.environ, LIBVA_DRIVERS_PATH=str(Path(args.build).resolve()),
-               LIBVA_DRIVER_NAME='nvidia', NV_LOG='debug')
+               LIBVA_DRIVER_NAME='nvidia', NVD_LOG='debug')
     if args.gpu != 'auto':
         env['NVD_GPU'] = args.gpu
     else:

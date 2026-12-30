@@ -65,7 +65,7 @@ frame_bytes = width * height * 3 // 2
 va_env = os.environ | {
     'LIBVA_DRIVER_NAME': 'nvidia',
     'LIBVA_DRIVERS_PATH': build,
-    'NV_LOG': 'error',
+    'NVD_LOG': 'error',
 }
 
 

@@ -233,7 +233,7 @@ class Playback(unittest.TestCase):
         self.assertEqual(env['LIBVA_DRIVERS_PATH'], '/build')
 
     def test_invalid_configuration(self):
-        for route, variant in [('0', 'default'), ('0@129', 'bad+NVD_GPU=1'), ('1@128', 'bad+NV_LOG=off')]:
+        for route, variant in [('0', 'default'), ('0@129', 'bad+NVD_GPU=1'), ('1@128', 'bad+NVD_LOG=off')]:
             with self.assertRaises(ValueError):
                 environment(route, variant, self.module)
 
